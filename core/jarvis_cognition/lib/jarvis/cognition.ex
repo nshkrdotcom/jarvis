@@ -147,7 +147,9 @@ defmodule Jarvis.Cognition do
          Inference.Capability.supported?(
            Inference.capabilities(route.client),
            :response_format_json_schema
-         ), do: :ok, else: {:error, :structured_output_unavailable}
+         ),
+       do: :ok,
+       else: {:error, :structured_output_unavailable}
   end
 
   defp format_supported(_, _), do: :ok
