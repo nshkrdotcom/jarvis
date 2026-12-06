@@ -20,6 +20,7 @@ jobs:
       - name: Compile and test source checkout
         working-directory: apps/jarvis
         run: |
+          mix format --check-formatted
           mix compile --warnings-as-errors
           mix test
       - name: Stage self-contained package
@@ -27,5 +28,7 @@ jobs:
       - name: Compile and test staged source
         working-directory: dist/jarvis
         run: |
+          mix deps.get --only dev
+          mix format --check-formatted
           mix compile --warnings-as-errors
           mix test

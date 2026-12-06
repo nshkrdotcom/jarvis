@@ -12,7 +12,7 @@ defmodule Jarvis.MixProject do
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: source_paths(),
-      deps: [],
+      deps: deps(),
       description: "Platform-independent deterministic cognitive runtime for Elixir hosts.",
       package: package(),
       docs: docs(),
@@ -29,6 +29,10 @@ defmodule Jarvis.MixProject do
   end
 
   defp staged?, do: File.dir?(Path.join(__DIR__, "core/jarvis_core/lib"))
+
+  defp deps do
+    if staged?(), do: [{:ex_doc, "~> 0.40.5", only: :dev, runtime: false}], else: []
+  end
 
   defp package do
     [
