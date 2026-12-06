@@ -221,3 +221,16 @@ claim of an installed Windows desktop product or completed release verification.
 ## License
 
 MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
+
+### Coarse host activity stream
+
+`Jarvis.Host.Stream.open/3`, `sample/2`, and `close/1` adapt an explicitly
+pinned project and active/idle snapshots to canonical observations. Serialize
+calls in one trusted host owner, discard the binding after failure, and reopen
+only after a fresh authenticated and consented connection. The samples do not
+establish foreground focus or work performed. `Jarvis.activity_history/2`
+returns bounded durable intervals (not raw input). `Jarvis.Host.Stream.brief/4`
+submits only the latest closed episode to an explicit configured local route;
+check the correlated job/receipt with `Jarvis.job/2`. Commentary remains
+volatile and separate from durable facts. No model-directed file access or
+execution is enabled by this adapter.

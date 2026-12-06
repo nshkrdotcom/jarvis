@@ -182,6 +182,18 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
+  def handle_call({:activity_history, project}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects) do
+        {:ok,
+         state.ledger["episodes"]
+         |> Enum.filter(&(&1["project_id"] == project))
+         |> Enum.sort_by(&{&1["ended_at_ms"], &1["id"]}, :desc)}
+      end
+
+    {:reply, reply, state}
+  end
+
   def handle_call({:enroll, id}, _from, state) do
     with :ok <- running(state),
          true <- Contract.id?(id) || {:error, :invalid_project},

@@ -22,6 +22,8 @@ defmodule Jarvis do
   def command(server, command), do: call(server, {:command, command})
   def enroll_project(server, id), do: call(server, {:enroll, id})
   def recall(server, project), do: call(server, {:recall, project})
+  @doc "Return bounded, durable closed activity intervals, newest first."
+  def activity_history(server, project), do: call(server, {:activity_history, project})
   def scan(server, operation_id, project), do: call(server, {:scan, operation_id, project})
 
   def prepare(server, operation_id, capability, version, args),
