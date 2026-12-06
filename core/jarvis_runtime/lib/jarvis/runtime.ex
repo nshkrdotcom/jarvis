@@ -188,7 +188,7 @@ defmodule Jarvis.Runtime do
         {:ok,
          state.ledger["episodes"]
          |> Enum.filter(&(&1["project_id"] == project))
-         |> Enum.sort_by(&{&1["ended_at_ms"], &1["id"]}, :desc)}
+         |> Enum.sort_by(& &1["ended_at_ms"], :desc)}
       end
 
     {:reply, reply, state}
