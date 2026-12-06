@@ -32,9 +32,9 @@ for example `mix test --project apps/jarvis -- test/world_test.exs`. `mix qualit
 checks formatting, compiles with warnings as errors, and runs the suite.
 `mix quality --release` also compiles in production mode.
 
-Weld verifies the self-contained package produced by the existing staging
-script. Use a fresh staging directory outside the Git checkout so Weld sees
-the package as the workspace root.
+Weld verifies the self-contained package produced by the staging script. Give
+Weld its own fresh stage outside the Git checkout. Weld resolves the staged
+lock itself, so run manual staged builds in a separate directory.
 
 ```sh
 stage_dir="$(mktemp -d)/jarvis"
