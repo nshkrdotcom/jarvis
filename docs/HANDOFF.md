@@ -822,8 +822,8 @@ mix test
 Generate and review the app dependency lock after resolution; keep the lock in
 source control according to the maintainer policy. Direct versions are explicit;
 transitive resolution was not run in the implementation environment. Run
-`mix format` before the existing formatting gate. CI retains Windows and Linux
-source/staged compile and test checks and formatting verification.
+`mix format` before the existing formatting gate. Run source and staged package
+checks locally using the commands below.
 
 Tests cover pure replay, gap/lock/stale generation, atomic batch, explicit
 engagement, heartbeat expiration, typed input rejection, read-only scan,
