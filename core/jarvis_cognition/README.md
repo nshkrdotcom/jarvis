@@ -1,5 +1,12 @@
 # jarvis_cognition
 
-Provider-neutral contracts for optional inference. Cognitive tasks describe intended results and locality requirements. The initial scaffold does not invoke models, build prompts from private memory, or dispatch cloud requests. Future adapters may use `inference`, `ollixir_sdk` and `llama_cpp_sdk` without putting those dependencies into the functional core.
+Purpose-bound request envelopes, configured Inference 0.6.0 clients, restricted
+route qualification, bounded context compilation, completion and structured
+result validation. Local requests require a qualified loopback endpoint and
+`require_local: true`; cloud Codex requires explicit field selection, an exact
+preview approval and demonstrated completion-only support. Antigravity remains
+unavailable. A test-only route uses Inference's mock adapter.
 
-Depends on contracts only. Model output is data, never authority.
+Model results are ephemeral commentary or validated draft recipes. They do not
+change authoritative state or grant effects. The host installs provider SDKs,
+qualifies deployments, and owns credentials. No direct SDK calls are in Jarvis.

@@ -1,5 +1,10 @@
 # jarvis_core
 
-The pure functional core: admission policy, deterministic world-state transitions, bounded episodes and command decisions. All time and generations enter as explicit values. State is ordinary immutable Elixir data. No GenServer, file, network, model or OS calls.
+Deterministic, platform-neutral reducers and policies. `World` owns source
+sessions, pins and observed-focus intervals. `Ledger` owns JSON-safe durable
+records, atomic logical transitions, idempotency and restart recovery.
+`Workflow` validates bounded linear recipes and resolves stable project
+references before authorization. No clock reads, IO, provider SDKs, OS APIs,
+processes or implicit execution authority. All time and input are explicit.
 
-Depends only on `jarvis_contracts`. Compiled into the single `:jarvis` application.
+Compiled into `apps/jarvis`; not an independently published application.

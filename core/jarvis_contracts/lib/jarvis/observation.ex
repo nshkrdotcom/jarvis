@@ -10,7 +10,7 @@ defmodule Jarvis.Observation do
   @enforce_keys [:source_id, :generation, :sequence, :kind, :data]
   defstruct @enforce_keys
 
-  @type kind :: :session | :workspace | :activity
+  @type kind :: :session | :workspace | :activity | :heartbeat
   @type t :: %__MODULE__{
           source_id: String.t(),
           generation: String.t(),
@@ -44,6 +44,8 @@ defmodule Jarvis.Observation do
   defp valid_data?(:activity, data) do
     Contract.keys?(data, [:engaged]) and is_boolean(data.engaged)
   end
+
+  defp valid_data?(:heartbeat, data), do: Contract.keys?(data, [])
 
   defp valid_data?(_, _), do: false
 end

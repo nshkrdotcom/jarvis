@@ -20,15 +20,16 @@ jobs:
       - name: Compile and test source checkout
         working-directory: apps/jarvis
         run: |
-          mix format --check-formatted
+          mix deps.get
           mix compile --warnings-as-errors
           mix test
+          mix format --check-formatted
       - name: Stage self-contained package
         run: elixir scripts/stage_hex.exs
       - name: Compile and test staged source
         working-directory: dist/jarvis
         run: |
-          mix deps.get --only dev
-          mix format --check-formatted
+          mix deps.get
           mix compile --warnings-as-errors
           mix test
+          mix format --check-formatted

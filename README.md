@@ -22,6 +22,7 @@ the application checks in its own Mix project.
 
 ```sh
 mix deps.get
+(cd apps/jarvis && mix deps.get)
 mix blitz.workspace format
 mix blitz.workspace compile
 mix blitz.workspace test

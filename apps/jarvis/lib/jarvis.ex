@@ -1,18 +1,7 @@
 defmodule Jarvis do
-  @moduledoc """
-  A host-embedded, platform-independent cognitive runtime.
-
-  V0 owns only deterministic, volatile state. The host owns authentication,
-  sensor lifecycles, presentation, native capabilities and execution. This API
-  is for trusted Elixir code, not a wire protocol or isolation mechanism.
-
-  Start an instance explicitly (prefer a host supervision tree). Each instance
-  has its own registered sources, projects and bounded history.
-  """
+  @moduledoc "Platform-neutral, explicitly hosted cognitive runtime. This trusted in-VM API is not a wire protocol or security sandbox."
   @type server :: GenServer.server()
-  @type result :: :ok | {:error, atom()}
 
-  @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
     %{
       id: Keyword.get(opts, :id, Keyword.get(opts, :name, __MODULE__)),
@@ -21,36 +10,58 @@ defmodule Jarvis do
     }
   end
 
-  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: Jarvis.Runtime.start_link(opts)
+  def connect_source(server, source_id), do: call(server, {:connect, source_id})
 
-  @doc "Open a registered source and obtain a fresh runtime-issued generation."
-  @spec connect_source(server(), String.t()) :: {:ok, String.t()} | {:error, atom()}
-  def connect_source(server, source_id), do: GenServer.call(server, {:connect, source_id})
-
-  @doc "Invalidate a source generation and close its observed focus interval."
-  @spec disconnect_source(server(), String.t(), String.t()) :: result()
   def disconnect_source(server, source_id, generation),
-    do: GenServer.call(server, {:disconnect, source_id, generation})
+    do: call(server, {:disconnect, source_id, generation})
 
-  @doc "Admit a canonical observation. No raw capture payloads are accepted."
-  @spec ingest(server(), Jarvis.Observation.t()) :: result()
-  def ingest(server, observation), do: GenServer.call(server, {:ingest, observation})
+  def ingest(server, observation), do: call(server, {:ingest, observation})
+  def ingest_batch(server, batch), do: call(server, {:ingest_batch, batch})
+  def snapshot(server), do: call(server, :snapshot)
+  def command(server, command), do: call(server, {:command, command})
+  def enroll_project(server, id), do: call(server, {:enroll, id})
+  def recall(server, project), do: call(server, {:recall, project})
+  def scan(server, operation_id, project), do: call(server, {:scan, operation_id, project})
 
-  @doc "Read the minimal host projection; never broadcast this without host policy."
-  @spec snapshot(server()) :: map()
-  def snapshot(server), do: GenServer.call(server, :snapshot)
+  def prepare(server, operation_id, capability, version, args),
+    do: call(server, {:prepare, operation_id, capability, version, args})
 
-  @doc "Resolve a typed command to read-only information or a non-authorizing proposal."
-  @spec command(server(), Jarvis.Command.t()) ::
-          {:ok, map() | Jarvis.Proposal.t()} | {:error, atom()}
-  def command(server, command), do: GenServer.call(server, {:command, command})
+  def prepare_proposal(server, proposal) do
+    with {:ok, {id, capability, version, args}} <- Jarvis.Proposal.operation(proposal),
+         do: prepare(server, id, capability, version, args)
+  end
 
-  @doc "Stop admitting observations and proposals; invalidate source generations."
-  @spec pause(server()) :: :ok
-  def pause(server), do: GenServer.call(server, :pause)
+  def prepare_edit(server, operation_id, workflow_id, revision, recipe),
+    do: call(server, {:prepare_edit, operation_id, workflow_id, revision, recipe})
 
-  @doc "Resume the runtime. The host must reconnect each source."
-  @spec resume(server()) :: :ok
-  def resume(server), do: GenServer.call(server, :resume)
+  def prepare_workflow(server, operation_id, workflow_id, revision),
+    do: call(server, {:prepare_workflow, operation_id, workflow_id, revision})
+
+  def simulate_workflow(server, project, recipe),
+    do: call(server, {:simulate_workflow, project, recipe})
+
+  def prepare_cognition(server, request), do: call(server, {:cognition, request, :preview})
+  def submit_cognition(server, request), do: call(server, {:cognition, request, :submit})
+  @doc "Trusted host callback after deliberate consent to the exact displayed preview."
+  def confirm(server, operation_id, digest), do: call(server, {:confirm, operation_id, digest})
+  def deny(server, operation_id), do: call(server, {:deny, operation_id})
+  def job(server, operation_id), do: call(server, {:job, operation_id})
+  def list(server, collection, project), do: call(server, {:list, collection, project})
+  def outbox(server), do: call(server, :outbox)
+  def acknowledge_notification(server, id, delivery), do: call(server, {:ack, id, delivery})
+  def delete_record(server, collection, id), do: call(server, {:delete, collection, id})
+  def clear_history(server, project), do: call(server, {:clear_history, project})
+  def forget_project(server, project), do: call(server, {:forget_project, project})
+  @doc "Trusted host evidence for an uncertain read-only scan; never replays the operation."
+  def reconcile_scan(server, id, facts, observed_at_ms),
+    do: call(server, {:reconcile_scan, id, facts, observed_at_ms})
+
+  def cancel(server, id), do: call(server, {:cancel, id})
+  def pause(server), do: call(server, :pause)
+  def resume(server), do: call(server, :resume)
+  @doc "Run temporal maintenance; useful for deterministic clocks and host wake notifications."
+  def tick(server), do: call(server, :tick)
+
+  defp call(server, message), do: GenServer.call(server, message, 5_000)
 end

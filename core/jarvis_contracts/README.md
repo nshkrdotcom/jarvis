@@ -1,5 +1,9 @@
 # jarvis_contracts
 
-Public, platform-neutral value contracts and validation. The host submits only canonical observations and typed commands; neither native frames nor OS handles belong here. This is a source component of the `:jarvis` application, not an independently published package.
+Canonical observation, command, episode, capability, proposal, receipt and
+host contracts. The host authenticates peers and resolves private paths;
+Jarvis admits opaque IDs and bounded data. `Jarvis.Host.Activity` constructs
+ordered canonical initial snapshots and heartbeats. `Jarvis.Host.Executor`
+exposes the reviewed read-only project scan seam, not general execution.
 
-No dependencies on other Jarvis components. No I/O, runtime state or model calls.
+These application contracts are not wire authentication or OS isolation.

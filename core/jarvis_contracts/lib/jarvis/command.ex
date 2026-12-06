@@ -3,7 +3,7 @@ defmodule Jarvis.Command do
   An explicit request supplied by a trusted host command adapter.
 
   Calling this API does not prove human consent or grant execution authority.
-  V0 commands are read-only status and verification proposals.
+  These compatibility commands expose read-only status and inert verification proposals.
   """
   alias Jarvis.Contract
   @enforce_keys [:request_id, :kind, :project_id]

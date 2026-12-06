@@ -1,5 +1,11 @@
 # jarvis_runtime
 
-The functional-core / imperative-shell boundary. A host-supervised GenServer owns one Jarvis instance, its in-memory world and generation lifecycle. It supplies clock and entropy, serializes updates, and returns controlled projections.
+One explicit state owner per profile and one linked bounded Task.Supervisor.
+The runtime coordinates source freshness, durable records, reviewed operation
+previews, linear workflow execution, worker deadlines, cognitive settlement,
+reminders and generic presentation outbox delivery. All commits go through
+`Jarvis.Store`, with an in-memory test store and an optional Exqlite-backed
+SQLite implementation. The runtime denies new effects on storage failure.
 
-Depends on `jarvis_contracts` and `jarvis_core`. No automatic background activity, external process launch, durable storage or network I/O.
+The application starts no profile automatically. Native transport and UI
+belong to the consuming host. OTP process separation is not OS isolation.

@@ -1,15 +1,27 @@
 defmodule Jarvis.Cognition.Request do
-  @moduledoc """
-  An inference task descriptor. It deliberately carries no prompt, memory
-  contents, credentials or executable tools. V0 has no inference dispatch.
-  """
-  @enforce_keys [:id, :kind, :locality]
-  defstruct @enforce_keys ++ [deadline_ms: nil]
+  @moduledoc "Explicit, purpose-bound cognitive request. No model tools, endpoints, credentials or raw observations."
+  alias Jarvis.Contract
+  @enforce_keys [:id, :kind, :project_id]
+  defstruct @enforce_keys ++ [route: nil, fields: nil, instruction: nil, timeout_ms: 30_000]
+  @type t :: %__MODULE__{}
 
-  @type t :: %__MODULE__{
-          id: String.t(),
-          kind: :classify | :summarize | :plan,
-          locality: :local_only | :disclosure_required,
-          deadline_ms: integer() | nil
-        }
+  def validate(%__MODULE__{} = req) do
+    valid =
+      Contract.id?(req.id) and Contract.id?(req.project_id) and
+        req.kind in [:brief_project, :draft_workflow] and
+        (is_nil(req.route) or Contract.id?(req.route)) and
+        (is_nil(req.fields) or
+           (is_list(req.fields) and length(req.fields) <= 6 and
+              Enum.all?(
+                req.fields,
+                &(&1 in ~w(project_id facts checkpoint last_episode reminders focus))
+              ) and
+              Enum.uniq(req.fields) == req.fields)) and
+        (is_nil(req.instruction) or Contract.text?(req.instruction, 2048)) and
+        is_integer(req.timeout_ms) and req.timeout_ms in 100..120_000
+
+    if valid, do: :ok, else: {:error, :invalid_cognitive_request}
+  end
+
+  def validate(_), do: {:error, :invalid_cognitive_request}
 end

@@ -22,6 +22,8 @@ defmodule Jarvis.RuntimeTest do
     assert :ok = Jarvis.ingest(server, obs(gen, 1, :session, %{state: :active}))
     assert :ok = Jarvis.ingest(server, obs(gen, 2, :workspace, %{project_id: "nook"}))
 
+    assert :ok = Jarvis.ingest(server, obs(gen, 3, :activity, %{engaged: true}))
+
     assert {:ok, %{focused_sources: ["desktop"]}} =
              Jarvis.command(server, %Command{
                request_id: "s1",
@@ -36,8 +38,7 @@ defmodule Jarvis.RuntimeTest do
                project_id: "nook"
              })
 
-    assert :disabled = Jarvis.Cognition.status()
-    assert {:error, :inference_disabled} = Jarvis.Cognition.submit(%{})
+    assert {:error, :invalid_cognitive_request} = Jarvis.submit_cognition(server, %{})
   end
 
   test "pause invalidates generations; resume does not reopen sources", %{

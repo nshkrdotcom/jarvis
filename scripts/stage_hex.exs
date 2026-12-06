@@ -25,7 +25,7 @@ case File.mkdir(destination) do
     raise "Cannot create staging directory: #{inspect(reason)}"
 end
 
-for name <- ~w(mix.exs README.md LICENSE CHANGELOG.md .formatter.exs lib assets test) do
+for name <- ~w(mix.exs README.md LICENSE CHANGELOG.md .formatter.exs lib assets test examples) do
   File.cp_r!(Path.join(app, name), Path.join(destination, name))
 end
 

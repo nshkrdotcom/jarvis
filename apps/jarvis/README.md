@@ -12,163 +12,209 @@
 
 **A host-embedded, platform-independent cognitive runtime for Elixir.**
 
-Jarvis is a deterministic operating layer for intelligent applications. The kernel maintains authoritative state, policy and workflow intent; optional local and remote inference services supply semantic interpretation and reasoning. Models do not grant themselves permissions or own the runtime.
+Jarvis owns deterministic orchestration, structured project state, private
+memory, capability policy and durable operations. Language models are optional
+cognitive coprocessors. They return commentary and typed drafts, never authority.
 
-This initial `0.1.0` source scaffold implements the L0 vertical slice. It does not publish, install or start a desktop assistant, collect raw input, execute commands or invoke inference. Hex and HexDocs links are intended package destinations, not a claim that this repository or version has been published or that the package name is available.
+The first vertical slice is project briefing and resumption: pin a registered
+project, observe coarse activity, retrieve branch and working-tree counts, save a
+checkpoint, schedule a reminder, and request a local-model briefing. A reviewed
+linear recipe can compose these actions. The Windows UI and native bridge belong
+to Menu Nook, not to this library.
 
 ## Architecture
 
 ```text
-Host application (e.g. NookDesktop; separate repository)
-  |  Owns OS adapters, authentication, UI, native operations
-  |  Jarvis public API / typed value contracts
-  v
-+--------------------------------------------------------+
-| :jarvis  (one Mix library, one embedded runtime)        |
-|                                                        |
-|  Runtime shell -------> Functional core                |
-|  GenServer / clock      admission / reducers / policy  |
-|        |                     |                         |
-|        +--- projection <-----+                         |
-|                                                        |
-|  Cognition contracts (disabled in V0)                   |
-|  L1 local inference / L2 disclosure-gated reasoning      |
-+--------------------------------------------------------+
+Trusted host (e.g. NookDesktop)
+  native transport / user authorization / private registry / UI
+                       |
+                       v
+  Jarvis public facade and canonical contracts
+                       |
+        +--------------+---------------+
+        |                              |
+   Runtime state owner            Task.Supervisor
+   World / policy / ledger        bounded external work
+        |                              |
+        |                     host scanner / Inference
+        |
+   Store.Memory or Store.SQLite
+   durable jobs / receipts / reminders / outbox
 ```
 
-The repository uses a poncho-style source layout. `apps/jarvis/mix.exs` is the **only** Mix project. Root-level `core/jarvis_*` directories are source components compiled into that application, not path dependencies or separately started OTP applications. There is no umbrella, NIF, Phoenix dependency, Windows dependency, external dependency, listener or inference daemon.
-
-| Component | Responsibility |
+| Source component | Responsibility |
 | --- | --- |
-| `jarvis_contracts` | Canonical observations, commands, proposals, capabilities and host contracts |
-| `jarvis_core` | Pure policy and deterministic world/episode reducers |
-| `jarvis_runtime` | Host-supervised instance, monotonic clock, generation lifecycle |
-| `jarvis_cognition` | Disabled inference facade and provider-neutral future contracts |
+| `jarvis_contracts` | Canonical events, capability catalog, host contracts |
+| `jarvis_core` | Pure world, ledger, policy and workflow functions |
+| `jarvis_runtime` | Instance lifecycle, persistence, timers, authorization, dispatch |
+| `jarvis_cognition` | Context compilation, route restrictions and completion binding |
 
-## Requirements and local development
+The root-level `core/` components compile into one `:jarvis` Mix application.
+They are not separately published OTP apps. No Phoenix, Windows SDK, or native
+wire protocol is part of Jarvis. `inference` is pinned to 0.6.0; the optional
+SQLite adapter uses Exqlite 0.40.0. Provider SDKs are installed by the consuming
+host. There is no automatic profile, network listener, or model server startup.
 
-Elixir 1.18+ and OTP 27+ are the initial target (the existing Nook toolchain). Runtime tests are designed for Linux and Windows. No Hex installation is needed to compile or test the checkout.
+## Development
 
-From the repository root:
+Target: Elixir 1.18+ / OTP 27+. From the repository root:
 
 ```sh
 cd apps/jarvis
-mix compile
+mix deps.get
+mix format
+mix compile --warnings-as-errors
 mix test
 iex -S mix
 ```
 
-From another local Mix project, reference the application directory (adjust the path for your checkout):
+Blitz and Weld remain workspace/packaging tools. The root `mix.exs` is the
+maintainer project, not the runtime. To consume a full checkout:
 
 ```elixir
-defp deps do
-  [{:jarvis, path: "../jarvis/apps/jarvis"}]
-end
+{:jarvis, path: "../jarvis/apps/jarvis"}
 ```
 
-When consuming via a Git dependency, use the repo's `apps/jarvis` subdirectory (`sparse: "apps/jarvis"` is **not** suitable because sibling core sources are required; use a full checkout with `subdir: "apps/jarvis"`). Verify the Git dependency against your Mix version. For deployment, prefer the self-contained staged package or a pinned published package once available.
+A Git dependency must use a full checkout and `subdir: "apps/jarvis"`; do not
+use sparse checkout because the source paths refer to sibling core components.
+Use a pinned Git revision or a staged/published package for reproducible builds.
 
-## Quick start
-
-Start explicitly from a trusted host supervision tree:
+## Embed an instance
 
 ```elixir
 children = [
-  {Jarvis, name: MyHost.Jarvis,
-   sources: ["desktop"], projects: ["menu-nook"], episode_limit: 64}
+  {Jarvis,
+   name: MyHost.Jarvis,
+   profile: "desktop",
+   sources: ["desktop"],
+   projects: ["menu-nook"],
+   store: {Jarvis.Store.SQLite, private_profile_db_path}}
 ]
-
-{:ok, _supervisor} = Supervisor.start_link(children, strategy: :one_for_one)
 ```
 
-In IEx, alternatively start a single instance directly. The following uses synthetic, minimized observations (no native capture):
+`private_profile_db_path` is an absolute host-selected path outside the source
+checkout. The consuming app declares `{:exqlite, "0.40.0"}` to enable SQLite.
+The default `Jarvis.Store.Memory` is intentionally volatile, useful for tests.
+If the selected store cannot load or commit, do not silently fall back to memory.
+
+The host starts one instance per profile and supplies its enrollment. It owns
+user consent and authentication. The facade is for trusted Elixir code; it is
+not a wire endpoint or an OS security sandbox.
+
+## Observe and recall
 
 ```elixir
-alias Jarvis.{Command, Observation}
+alias Jarvis.Host.Activity
 
-{:ok, jarvis} = Jarvis.start_link(sources: ["desktop"], projects: ["menu-nook"])
+{:ok, jarvis} = Jarvis.start_link(
+  sources: ["desktop"], projects: ["menu-nook"]
+)
 {:ok, generation} = Jarvis.connect_source(jarvis, "desktop")
-
-:ok = Jarvis.ingest(jarvis, %Observation{
-  source_id: "desktop", generation: generation, sequence: 1,
-  kind: :session, data: %{state: :active}
-})
-
-:ok = Jarvis.ingest(jarvis, %Observation{
-  source_id: "desktop", generation: generation, sequence: 2,
-  kind: :workspace, data: %{project_id: "menu-nook"}
-})
-
-Jarvis.snapshot(jarvis)
-
-{:ok, %{project_id: "menu-nook", focused_sources: ["desktop"]}} =
-  Jarvis.command(jarvis, %Command{
-    request_id: "status-1", kind: :project_status, project_id: "menu-nook"
-  })
-
-{:ok, proposal} = Jarvis.command(jarvis, %Command{
-  request_id: "verify-1", kind: :propose_verification, project_id: "menu-nook"
-})
-
-# A proposal is not approval; no process is launched.
-{:error, :effects_disabled} = Jarvis.Core.Policy.effect(proposal)
-
-:ok = Jarvis.pause(jarvis)
-:ok = Jarvis.resume(jarvis)
-# Resume requires a fresh connect_source/2 and a session snapshot.
+{:ok, batch} = Activity.seed(
+  "desktop", generation, :active, "menu-nook", true
+)
+:ok = Jarvis.ingest_batch(jarvis, batch)
+{:ok, briefing_facts} = Jarvis.recall(jarvis, "menu-nook")
 ```
 
-## Host API
+The host supplies an explicit project pin, session state and coarse engaged
+boolean. Pinning is not evidence of work. Activity, lock, heartbeat loss,
+disconnect and gaps govern focus intervals. Runtime-issued generations are
+never reused across a reconnect. No raw input, window titles, clipboard contents,
+paths or process identities cross this observation contract.
 
-| Function | Semantics |
-| --- | --- |
-| `start_link/1`, `child_spec/1` | Explicitly start one host-managed instance |
-| `connect_source/2` | Open an enrolled source; rotate its generation |
-| `disconnect_source/3` | Invalidate the matching generation and close focus |
-| `ingest/2` | Validate one minimized observation and update world state |
-| `snapshot/1` | Read a bounded host projection |
-| `command/2` | Read-only project status or a non-authorizing proposal |
-| `pause/1`, `resume/1` | Suspend observation/proposal admission and require reconnect |
+For a real read-only Git scan, configure a host `Jarvis.Host.Executor` with a
+private project catalog. See [the reference scanner](examples/git_scan.exs).
+`Jarvis.scan/3` is an explicitly initiated host operation, not a shell API.
 
-An observation must have a registered source ID, runtime-issued generation, positive increasing sequence number and one of three exact data schemas:
+## Save a checkpoint and schedule a reminder
 
-| Kind | Data |
-| --- | --- |
-| `:session` | `%{state: :active \| :idle \| :locked \| :unknown}` |
-| `:workspace` | `%{project_id: registered_id_or_nil}` |
-| `:activity` | `%{engaged: boolean}` |
-
-Extra fields, unknown projects, stale generations and duplicate sequences are rejected. Sequence gaps invalidate focus and require a fresh active-session observation and workspace update. IDs must be short, opaque, configured identifiers, not filenames, titles or typed text. Focus episodes are observational intervals, not verified activity or inferred user intent. Pause invalidates all source generations but does not erase existing episodes. Disconnect and heartbeat detection remain the host's responsibility.
-
-### Security and trust
-
-Jarvis accepts calls from **trusted host code** only. This API is not a network protocol, an authentication service, or a security sandbox. Modules in the same BEAM VM share the same underlying process authority. The host must bound transport frames, authenticate peers, rate-limit ingress, restrict projections, handle stale sessions, and keep privileged operations in appropriate OS-enforced isolation. The library does not persist, export or reconstruct passive user input. Do not forward raw diagnostic events or enable passive sensitive-content capture.
-
-The starter bounds configured sources (32), projects (256), retained episodes (0–256; default 64) and individual ID and sequence representations. It does not provide a hard BEAM mailbox limit or protection from malicious in-VM code. A GenServer call timeout does not prove the call was cancelled. Durable storage, approvals, effect dispatch, local inference and cloud disclosure are intentionally unimplemented and fail closed or have no callable path.
-
-## Packaging and Hex
-
-Sibling source directories are not inside the application root in a checkout. The stage script assembles a self-contained tree, preserving one canonical copy of each component in the Git repository:
-
-```sh
-# From repository root; creates a new dist/jarvis directory.
-elixir scripts/stage_hex.exs
-cd dist/jarvis
-mix test
-# Install Hex separately, then inspect the package before publishing:
-mix hex.build
+```elixir
+args = %{"project_id" => "menu-nook", "text" => "Review the host contract"}
+{:ok, preview} = Jarvis.prepare(jarvis, "note-1", "checkpoint.save", 1, args)
+# Render preview.preview to the authenticated user; confirm only after consent.
+{:ok, %{status: :accepted}} = Jarvis.confirm(jarvis, "note-1", preview.digest)
+{:ok, job} = Jarvis.job(jarvis, "note-1")
 ```
 
-Checkout `mix hex.build` and `mix hex.publish` have a convenience guard directing developers to stage first. Do not publish directly from the checkout. Verify the package name, version, included files, compile/test the extracted package, and add an ExDoc dev dependency before generating/publishing HexDocs. Documentation metadata is preconfigured; ExDoc itself is intentionally not a dependency of this zero-dependency scaffold. The staging script refuses to overwrite an existing destination. Release and tag only after the required tests pass.
+Acceptance means a job was reserved, not that it has completed. Poll the job or
+refresh the host projection. A receipt is created when it settles. Reminder
+arguments are `project_id`, `label`, `due_at_ms` (UTC epoch milliseconds) and
+`timezone` (display zone). Resolve ambiguous civil times in the host before
+showing the approval. The runtime schedules due reminders and atomically records
+an inbox item and generic tray outbox event. The host acknowledges transport and
+actual presentation separately. See `Jarvis.outbox/1` and
+`Jarvis.acknowledge_notification/3`.
 
-## Roadmap
+## Enable local inference
 
-- L0: bounded observations and state, host contract conformance, typed proposal lifecycle, then verified execution and local persistence.
-- L1: optional `inference`, `ollixir_sdk`, `llama_cpp_sdk` integration with explicit private-only routing and bounded scheduling.
-- L2: purpose-bound context compilation, independently enforced disclosure, and approved remote reasoning.
-- Later: durable goals, memory retrieval, validated reusable skills, voice and other host integrations.
+Host dependencies include `{:ollixir, "0.2.1"}` for Ollama. Configure and qualify
+an actual on-device server before enabling the route:
 
-The [architecture handoff](https://github.com/nshkrdotcom/jarvis/blob/main/docs/HANDOFF.md) describes the boundary protocol and implementation sequence. In a checkout, see `../../docs/HANDOFF.md`.
+```elixir
+alias Jarvis.Cognition.{Request, Route}
+
+client = Inference.Client.new!(
+  adapter: Inference.Adapters.Ollixir,
+  model: "your-installed-model",
+  adapter_opts: [base_url: "http://127.0.0.1:11434"]
+)
+
+route = %Route{
+  id: "local-ollama", mode: :local, client: client,
+  destination: "http://127.0.0.1:11434", account: "local",
+  qualified?: true, structured?: false
+}
+# Supply routes: [route] at instance startup.
+request = %Request{id: "brief-1", kind: :brief_project, project_id: "menu-nook"}
+{:ok, %{status: :accepted}} = Jarvis.submit_cognition(jarvis, request)
+```
+
+In this snippet `jarvis` must be an instance started with the configured route.
+`qualified?` is an explicit operator attestation, not a locality test. The
+binding independently restricts local endpoints and sets `require_local: true`.
+Use the llama.cpp adapter with host dependency `llama_cpp_sdk` 0.2.0 at the
+same seam. `Jarvis.Cognition.health/1` is a bounded-by-host probe to run in a
+worker, not in a UI or ingress process.
+
+Cloud Codex requires an explicitly qualified completion-only route, explicit
+field selection and `prepare_cognition/2` plus `confirm/3`; it is never a local
+fallback. Antigravity is deliberately unavailable with the pinned binding.
+Structured drafts are independently validated and never automatically saved or
+executed. Results are transient; authoritative records survive independently.
+
+## Workflows
+
+A recipe is a closed map with a title and one to eight steps. Each step contains
+`capability`, `version`, and `args`. A stable prior-step `project_id` reference
+can be resolved before approval; no dynamic program names, code, destinations,
+branching, loops, or provider tools are allowed. Save through `workflow.draft@1`,
+edit with `prepare_edit/5`, and run a specific revision with
+`prepare_workflow/4` then `confirm/3`. `simulate_workflow/3` has no effects.
+`project.verify@0` remains simulation only.
+
+## Host controls
+
+- `pause/1` invalidates sources and previews, denies new work and cancels
+  managed waiters. External work already sent may remain uncertain.
+- `resume/1` requires sources to reconnect; pending effects are never replayed.
+- `snapshot/1` and `recall/2` are restricted host projections, not public URLs.
+- `delete_record/3`, `clear_history/2` and `forget_project/2` remove logical
+  records; pausing is required before forgetting a project.
+- No model can produce a consent grant. Same-VM callers remain trusted code.
+
+## Packaging and handoff
+
+From the repository root, use `elixir scripts/stage_hex.exs` to create a fresh,
+self-contained package tree. Fetch dependencies and run tests there before
+publishing. The staged package includes all core sources and the host example;
+Weld verifies the package. Do not publish directly from the sibling-source
+checkout.
+
+The [engineering handoff](https://github.com/nshkrdotcom/jarvis/blob/main/docs/HANDOFF.md)
+contains the full host boundary, API, persistence, route qualification and
+acceptance requirements. The source tree is an implementation candidate, not a
+claim of an installed Windows desktop product or completed release verification.
 
 ## License
 

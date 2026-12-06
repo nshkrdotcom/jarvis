@@ -16,10 +16,23 @@ defmodule Jarvis.Contract do
   @spec sequence?(term()) :: boolean()
   def sequence?(value), do: is_integer(value) and value in 1..@max_sequence
 
-  @spec keys?(term(), [atom()]) :: boolean()
+  @spec keys?(term(), [atom() | String.t()]) :: boolean()
   def keys?(value, keys) when is_map(value) and not is_struct(value) do
     map_size(value) == length(keys) and Enum.all?(keys, &Map.has_key?(value, &1))
   end
 
   def keys?(_, _), do: false
+
+  def text?(value, max),
+    do:
+      is_binary(value) and byte_size(value) in 1..max and String.valid?(value) and
+        not String.contains?(value, <<0>>)
+
+  def utc_ms?(value), do: is_integer(value) and value in 0..253_402_300_799_999
+
+  @doc false
+  def digest(term),
+    do:
+      :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
+      |> Base.encode16(case: :lower)
 end

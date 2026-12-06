@@ -7,7 +7,13 @@ defmodule Jarvis.Episode do
   defstruct @enforce_keys
 
   @type reason ::
-          :workspace_changed | :session_inactive | :gap | :disconnect | :paused | :reconnect
+          :workspace_changed
+          | :session_inactive
+          | :gap
+          | :disconnect
+          | :paused
+          | :reconnect
+          | :idle
   @type t :: %__MODULE__{
           source_id: String.t(),
           project_id: String.t(),

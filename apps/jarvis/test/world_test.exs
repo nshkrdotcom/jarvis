@@ -99,12 +99,11 @@ defmodule Jarvis.Core.WorldTest do
     assert {:ok,
             %Proposal{
               capability_id: "project.verify",
-              capability_version: 1,
+              capability_version: 0,
               arguments: %{project_id: "nook"}
-            } = proposal} = World.command(world, command)
+            }} = World.command(world, command)
 
-    assert {:error, :effects_disabled} = Policy.effect(proposal)
-    assert {:error, :disclosure_disabled} = Policy.disclosure(%{})
+    assert {:error, :paused} = Policy.dispatch(:paused, "nook", world.projects)
     assert {:error, :paused} = world |> World.pause(1) |> World.command(command)
   end
 

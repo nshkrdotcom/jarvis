@@ -1,37 +1,26 @@
 defmodule Jarvis.Core.Policy do
-  @moduledoc """
-  Pure V0 policy. Default-deny; no raw capture, external disclosure or effects.
-  Validation of data shapes is separate from authority to use those data.
-  """
+  @moduledoc "Pure admission and operation policy. The runtime independently binds consent to the exact preview."
   alias Jarvis.{Command, Observation}
 
-  @spec observation(term(), MapSet.t()) :: :ok | {:error, atom()}
   def observation(observation, projects) do
     with :ok <- Observation.validate(observation) do
       case observation do
-        %Observation{kind: :workspace, data: %{project_id: project_id}} ->
-          if is_nil(project_id) or MapSet.member?(projects, project_id),
-            do: :ok,
-            else: {:error, :unknown_project}
-
-        _ ->
-          :ok
+        %Observation{kind: :workspace, data: %{project_id: id}} -> enrolled_or_clear(id, projects)
+        _ -> :ok
       end
     end
   end
 
-  @spec command(term(), MapSet.t()) :: :ok | {:error, atom()}
   def command(command, projects) do
-    with :ok <- Command.validate(command) do
-      if MapSet.member?(projects, command.project_id),
-        do: :ok,
-        else: {:error, :unknown_project}
-    end
+    with :ok <- Command.validate(command), do: enrolled(command.project_id, projects)
   end
 
-  @spec effect(term()) :: {:error, :effects_disabled}
-  def effect(_), do: {:error, :effects_disabled}
+  def enrolled(id, projects),
+    do: if(MapSet.member?(projects, id), do: :ok, else: {:error, :unknown_project})
 
-  @spec disclosure(term()) :: {:error, :disclosure_disabled}
-  def disclosure(_), do: {:error, :disclosure_disabled}
+  defp enrolled_or_clear(nil, _), do: :ok
+  defp enrolled_or_clear(id, projects), do: enrolled(id, projects)
+
+  def dispatch(:paused, _, _), do: {:error, :paused}
+  def dispatch(:running, id, projects), do: enrolled(id, projects)
 end

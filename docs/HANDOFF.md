@@ -1,346 +1,921 @@
-# JARVIS — Engineering and host integration handoff
+# JARVIS — Working desktop implementation and host handoff
 
-**Revision:** 0.1 · bootstrap architecture  
-**Status:** Source scaffold and proposed integration contract; not a deployed or security-certified system.  
-**Repository:** `https://github.com/nshkrdotcom/jarvis`  
-**Target:** Elixir 1.18 / OTP 27 initially; platform-neutral library hosted by Menu Nook's existing Windows BEAM release.
+**Implementation candidate | Jarvis 0.1.0 | 2026-12-05**
 
-## 1. Architectural decision
+## 1. Decision and scope
 
-Jarvis is a persistent cognitive *runtime*, not an independent desktop application and not a model-driven loop. Deterministic orchestration is the first layer. Local cognition interprets admitted private context; cloud cognition operates on specifically authorized context. Neither model controls execution or grants authority.
+Jarvis is a platform-independent, host-embedded cognitive runtime. It is not a
+Windows executable, a chat session, a native input logger, or an autonomous
+shell. Its enduring assets are the deterministic kernel, project world model,
+private memory, reviewed capabilities, jobs and receipts. Local and cloud models
+are replaceable completion services.
 
-Two repositories, one deployed BEAM for the first host:
+This revision implements the portable portions of the supplied
+`00100_JARVIS_WORKING_DESKTOP_ARCHITECTURE.md`, on top of the supplied
+`jarvis-20261205-170003.zip` checkout. It preserves the existing repository,
+poncho source layout, logo, MIT licensing, maintainer projects, Blitz and Weld.
+The archive is a complete source tree, not a Git-history export or a release
+binary. Extract into a fresh directory and compare against the checkout before
+committing. If applying as an overlay, delete the superseded
+`core/jarvis_cognition/lib/jarvis/cognition/backend.ex`; it is intentionally
+replaced by the configured Inference client boundary. The app version remains
+0.1.0; the implementation is unreleased.
+
+| Deliverable | Status in this archive |
+| --- | --- |
+| Platform-neutral world and observation contracts | Implemented |
+| Explicit project enrollment, pin/activity, recall, gaps and heartbeat expiry | Implemented |
+| Durable semantic focus boundary and restart recovery | Implemented |
+| SQLite store contract and Exqlite binding | Implemented, driver/release unqualified |
+| Real read-only scan integration | Implemented host behaviour and reference Git scanner; Nook enrollment adapter pending |
+| Checkpoints, reminders, inbox, outbox, delivery acknowledgment | Implemented |
+| Approval-bound dispatch, operation deduplication, workflow drafts/revisions/runs | Implemented |
+| Simulation and uncertain outcome reconciliation | Implemented within the closed catalog |
+| Inference 0.6.0 completion worker and mock integration | Implemented, live routes unqualified |
+| Ollama and llama.cpp local profiles | Configurable, require host SDKs and qualified local server |
+| Codex cloud profile | Configurable but denied unless explicitly qualified and completion-only is reported |
+| Antigravity | Refused until a released compatible completion-only binding exists |
+| Native C activity producer, authenticated pipe, NookDesktop console, tray integration | Host-repository work; not part of this archive |
+| Real verification recipe, arbitrary external mutation, voice, automatic IDE attribution | Deliberately out of first product scope |
+
+This is source implementation, not a claim that Elixir compilation, ExUnit, SDK
+integration, SQLite on Windows, or native transport have passed. The tests
+provide a concrete qualification suite. No live model was called, dependency
+lock was fabricated, or package published in preparing the archive.
+
+## 2. Repository and dependency boundaries
 
 ```text
- menu-nook repository                         jarvis repository
- +---------------------------+                +--------------------------+
- | C17 / Win32 native host    |                | apps/jarvis (Mix library)|
- | tray, UI, session controls|                | core/jarvis_contracts    |
- +-------------+-------------+                | core/jarvis_core         |
-               | A: native protocol           | core/jarvis_runtime      |
-               v                              | core/jarvis_cognition    |
- +---------------------------+                +--------------+-----------+
- | examples/desktop          |                               |
- | bundled Elixir host       |<----- pinned Mix dependency --+
- | adapter, local UI, policy |
- +-------------+-------------+
-               | B: Jarvis public API / typed host contract
-               v
- +----------------------------------------------------------+
- | :jarvis library embedded in the SAME BEAM release        |
- | functional core + supervised runtime + optional cognition |
- +----------------------------------------------------------+
-               | future, independently governed adapters
-               +------ local inference
-               +------ cloud inference through disclosure gateway
+menu-nook/                       separate repository (not modified)
+  src/                           C17 / Win32 tray and activity producer
+  protocol/                      native wire contracts
+  sdk/provider/                  legacy local provider SDK
+  examples/desktop/              Elixir host and bundled Windows release
+    mix.exs                      depends on :jarvis and enabled provider SDKs
+    lib/                         native transport, authentication, UI, registry
+
+jarvis/                          THIS repository
+  mix.exs                        Blitz maintainer workspace only
+  mix.lock                       existing maintainer lock
+  apps/jarvis/
+    mix.exs                      sole public runtime library
+    lib/jarvis.ex                public explicit-instance facade
+    examples/git_scan.exs        reference host adapter, not core runtime
+    test/                        replay, integration, SQLite and mock tests
+    assets/jarvis.svg             existing 200px logo
+    README.md, LICENSE, CHANGELOG.md
+  core/
+    jarvis_contracts/            data contracts and host behaviours
+    jarvis_core/                 pure reducers, ledger, policy, recipe validation
+    jarvis_runtime/              OTP owner, store contract and implementations
+    jarvis_cognition/            task envelope, route and Inference binding
+  scripts/stage_hex.exs           self-contained package stage
+  build_support/weld.exs         existing packaging verification config
+  tools/maintainer/              existing Weld maintainer project
+  docs/HANDOFF.md                this document
 ```
 
-**A** is a process and wire boundary. **B** is an application and information-flow boundary. Neither is an OS sandbox just because the interfaces are typed. Native Nook and a BEAM running under the same unrestricted user account are separate failure domains, not independently restricted security principals. Use OS-level isolation for genuinely untrusted code or resources that need stronger enforcement. Keep Nook non-elevated and small.
+There is one deployable BEAM for the integrated Nook product, not another
+independent Jarvis daemon. Jarvis starts no instance when the dependency loads.
+A trusted host starts an explicit profile through a supervision tree. The
+runtime starts one linked bounded `Task.Supervisor`; failure of either is a
+profile failure, and the host restarts the instance. The state owner owns all
+admitted live state and all writes to its store. Expensive scans and completion
+calls happen outside the state owner. No dependency points from Jarvis to Nook,
+Win32, Phoenix or application-specific native adapters.
 
-No dependency direction from Jarvis into Nook, Phoenix, Windows, named pipes, tray lifecycle or application-specific adapters. Jarvis must be usable through synthetic fixtures, headless server hosts, and future Linux or mobile hosts. Host owns supervision of its adapters. Jarvis owns its canonical contracts and world state. A local host may start multiple independent runtime instances but that is not security isolation.
+Pinned direct Jarvis dependency: `inference` 0.6.0. The optional store driver
+is `exqlite` 0.40.0. Provider SDKs and release dependency locks belong in the
+host application. Existing Blitz and Weld manifests are retained. A full
+checkout can be consumed as a path or pinned Git dependency with
+`subdir: "apps/jarvis"`; do not sparse-checkout only the app directory. Stage
+for Hex to copy sibling `core/` sources into the package.
 
-## 2. Delivered repository
+## 3. Architecture and trust zones
 
 ```text
-jarvis/
-|-- .gitignore
-|-- LICENSE
-|-- README.md
-|-- .github/workflows/ci.yml
-|-- apps/jarvis/
-|   |-- .formatter.exs
-|   |-- mix.exs
-|   |-- README.md
-|   |-- LICENSE
-|   |-- CHANGELOG.md
-|   |-- assets/jarvis.svg
-|   |-- lib/jarvis.ex
-|   `-- test/
-|-- core/
-|   |-- jarvis_contracts/{README.md,lib/}
-|   |-- jarvis_core/{README.md,lib/}
-|   |-- jarvis_runtime/{README.md,lib/}
-|   `-- jarvis_cognition/{README.md,lib/}
-|-- scripts/stage_hex.exs
-`-- docs/HANDOFF.md
+WINDOWS INTERACTIVE SESSION
+
+  C native host                     User
+  +-------------------+                |
+  | tray / controls   |<---------------+
+  | coarse activity   |  explicit interaction
+  | local stop        |
+  +---------+---------+
+            | A: authenticated native protocol (host work)
+  +---------v---------------------------------------------------------+
+  | NookDesktop host / one BEAM release                               |
+  | Native transport | session pairing | project path registry        |
+  | Approval UI | host policy | scan adapter | presentation           |
+  +---------+---------------------------------------------------------+
+            | B: typed Jarvis host facade
+  +---------v---------------------------------------------------------+
+  | JARVIS INSTANCE                                                   |
+  |  Z0 ingress validation                                            |
+  |       |                                                          |
+  |  Z1 private ledger/world -----> Z2 deterministic authority        |
+  |       |                              |                           |
+  |       v                              v                           |
+  |  Z3 context compiler           Z4 reviewed dispatcher             |
+  |       |                              |                           |
+  |       +--> local completion          +--> internal records        |
+  |       |       |                      +--> host read-only scan    |
+  |       |       +--> validated result  +--> generic outbox         |
+  |       v                                                          |
+  |  Z5 reviewed disclosure ----> qualified cloud completion         |
+  |                                      |                           |
+  |                   Z6 restricted host projections <---------------+
+  +-------------------------------------------------------------------+
 ```
 
-One Mix application, not an umbrella or four OTP applications. The component directories are **source-only**; each has its own README, and none has its own LICENSE, CHANGELOG or `mix.exs`. `apps/jarvis/mix.exs` compiles their `lib/` directories via `../../core/...`. Keeping independent source components makes the ownership clear without path dependencies that cannot be resolved by Hex consumers. In a staged package the same Mix project compiles `core/...` under its own root.
+Boundary A is a process and authenticated transport boundary. Boundary B is a
+logical application contract. The zones inside a shared BEAM are information-
+flow and authority disciplines, not separate OS security principals. Arbitrary
+malicious in-VM code can bypass normal public APIs, inspect state, or invoke
+internal modules. If that is in scope, enforce egress and execution outside the
+VM under distinct restricted identities/OS policy. A same-user ACL or loopback
+address by itself is not strong peer authentication or a sandbox.
 
-The `:jarvis` application starts no runtime instance on dependency load. A host starts `{Jarvis, opts}` under its own supervisor. V0 uses only the Elixir/OTP standard library (including OTP `:crypto` for generation IDs). No third-party runtime dependencies, listeners, subprocess execution, native code authored by Jarvis, or UI. No runtime-generated artifacts are shipped. The only app changelog is intentionally empty except for its heading. SVG artwork is self-contained vector art, with no external image or font dependency.
+Authority is conjunctive: valid typed request AND enrolled project AND current
+mode AND configured capability AND valid approval where required AND host
+permission AND underlying OS permission. A denial anywhere is terminal. The
+model never supplies approval, native process names, an endpoint, a credential,
+or arbitrary executable code. Explicit user intent is independent of passive
+observations. The host may tighten Jarvis policy; it cannot override a rejection.
 
-### Build and verification status
+## 4. Instance configuration and public facade
 
-The scaffold includes ExUnit tests, a Windows/Linux CI matrix, and a pure-Elixir package staging script. The delivery environment lacked Elixir and Erlang, and package retrieval was unavailable; the tests, formatter, Mix compile and Hex build **have not been executed**. File layout, references, ZIP integrity and SVG rendering are checked separately. Do not interpret the scaffold as a passing build. Run the acceptance commands below before integrating or publishing. Elixir 1.18/OTP 27 is the proposed minimum-tested target, not a verified compatibility matrix.
+Start explicitly under the host supervisor:
+
+```elixir
+children = [
+  {Jarvis,
+   name: NookDesktop.Jarvis,
+   profile: "desktop",
+   sources: ["desktop"],
+   projects: enrolled_project_ids,
+   store: {Jarvis.Store.SQLite, private_db_path},
+   executor: {NookDesktop.ProjectScanner, private_registry_handle},
+   routes: configured_routes,
+   source_ttl_ms: 15_000,
+   enabled_capabilities: [
+     "project.scan", "checkpoint.save", "reminder.create",
+     "notification.show", "workflow.draft", "project.verify"
+   ],
+   allow_scan_without_approval: true}
+]
+```
+
+The example references future NookDesktop modules; only Jarvis types and the
+portable example scanner are shipped. The host must pass an opaque registry
+handle, not the checkout catalog, as executor configuration. The source list
+and project list are explicit startup enrollment. A stored project does not
+automatically gain current enrollment. `Jarvis.Host.options/3` can assemble
+validated startup enrollment from a host behaviour. Configure separate profile
+IDs and private databases for separate users/profiles.
+
+| Option | Default / interpretation |
+| --- | --- |
+| `name`, `id` | Optional GenServer name and child-spec identity |
+| `profile` | `"default"`; opaque ID, bound to the ledger |
+| `sources`, `projects` | Empty lists; 32 sources and 256 live projects maximum |
+| `episode_limit` | 64, range 0–256; zero disables retained focus intervals |
+| `source_ttl_ms` | 15 seconds; host heartbeat cadence must be comfortably shorter |
+| `store` | `{Jarvis.Store.Memory, nil}`; explicitly choose SQLite for durability |
+| `executor` | None; scan unavailable unless a trusted executor is configured |
+| `routes` | Empty; no inference dispatched without configured route |
+| `test_mode` | False; only explicit test mode admits the Inference Mock adapter |
+| `enabled_capabilities` | `:all` or closed list of catalog IDs; unknown IDs refused |
+| `allow_scan_without_approval` | True for explicit trusted-host read-only scan; false requires preview |
+| `clock`, `wall_clock` | Monotonic and UTC millisecond clock functions; inject in tests |
+
+### Public host API
+
+All calls take the explicit runtime instance first. Normal return shapes are
+`:ok`, `{:ok, value}`, or `{:error, reason}`. A GenServer call timing out is not
+proof the operation was never admitted; reconcile using its operation ID.
+
+| Interface | Meaning |
+| --- | --- |
+| `start_link/1`, `child_spec/1` | Explicit profile lifetime |
+| `connect_source/2` | Open an enrolled source and return fresh generation |
+| `disconnect_source/3` | Invalidate exactly that generation |
+| `ingest/2`, `ingest_batch/2` | Canonical admission; batch 1–32 is atomic |
+| `enroll_project/2` | Trusted host declaration of an opaque project ID |
+| `snapshot/1` | Runtime state and route descriptions; private host projection |
+| `recall/2` | Per-project facts, latest checkpoint/episode, reminders, focus state |
+| `command/2` | Compatibility project status or inert verification proposal |
+| `scan/3` | Explicit trusted host read-only request; asynchronous job |
+| `prepare/5`, `prepare_proposal/2` | Validate candidate operation, return exact preview |
+| `prepare_edit/5` | Review edit to a specified workflow revision |
+| `prepare_workflow/4` | Review run of a specific saved recipe revision |
+| `simulate_workflow/3` | Resolve and validate recipe without effects or durable job |
+| `prepare_cognition/2` | Review task and selected disclosure scope |
+| `submit_cognition/2` | Explicit local or test completion; cannot submit cloud |
+| `confirm/3`, `deny/2` | Trusted-host consent/denial of that preview |
+| `job/2` | Durable metadata and receipt; bounded transient completion result |
+| `list/3` | Project-scoped jobs, workflows, checkpoints or reminders |
+| `outbox/1`, `acknowledge_notification/3` | Generic display intent and host/native display evidence |
+| `cancel/2`, `pause/1`, `resume/1` | Revoke pending authority, stop waiting, reconnect sources |
+| `reconcile_scan/4` | Trusted host evidence for an uncertain read-only scan |
+| `delete_record/3`, `clear_history/2`, `forget_project/2` | Explicit logical deletion; forgetting requires pause |
+| `tick/1` | Temporal maintenance, including deterministic test-clock wake |
+
+The `Jarvis.Cognition.prepare/4` and `complete/3` modules are internal binding
+functions, not public authority APIs. Hosts must route all UI and native task
+requests through the instance facade. Do not expose arbitrary module calls,
+`:sys` access, a shell, a remote IEx console, or a direct inference endpoint.
+
+## 5. Boundary A: native C <-> NookDesktop
+
+### 5.1 Keep legacy capture and providers separate
+
+Menu Nook's existing developer capture pipe and provider-v1 loopback API are
+not the production private-data protocol. Preserve the diagnostic dashboard at
+`/` and its tests, but do not subscribe Jarvis to the raw capture stream. Add a
+separate activity profile containing only a full initial session/activity
+snapshot and subsequent state transitions plus heartbeat. Keep clipboard
+content, raw key and mouse records, titles, paths, process IDs and idle ages out
+of the production Jarvis payload. No continuous typed-text reconstruction.
+
+Proposed native transport: a dedicated local pipe, owner-scoped ACL and remote
+client rejection, explicit enrollment and a per-launch secret provisioned over a
+trusted channel. Authenticate both peer roles and bind the handshake to boot
+identity, negotiated protocol version and fresh session nonce. Treat same-user
+processes as trusted peers until stronger OS isolation is qualified. Do not place
+long-lived credentials in URLs, logs or public tray configuration. Reject
+unknown versions, unknown channel/direction, unbounded frames and extra fields.
+Apply message size limits before decoding. This protocol is not implemented in
+Jarvis; it belongs in the Nook repository.
+
+### 5.2 Logical channels
+
+| Direction / channel | First messages | Semantics |
+| --- | --- | --- |
+| C -> host / activity | `activity.snapshot`, `activity.changed`, heartbeat | Coarse state, boot + sequence, loss invalidates current focus |
+| C -> host / control | `pause`, disconnect, health | Independent prioritized control, local pause stops producer first |
+| C -> host / commands | `open_console`, optional `request_briefing` | Closed explicit user intent, never ambient observation authority |
+| Host -> C / presentation | `status.changed`, `reminder.ready`, `show_console` | Fixed route, plain text, opaque reminder ID, generic label |
+| C -> host / receipts | transport acceptance, display acknowledgment | Separate transport admission from actual presentation |
+| Bidirectional future effects | registered versioned native intent and receipt | Exact arguments, target/session/expiry, independent native policy; no general RPC |
+
+Example activity frame (illustrative host-owned schema):
+
+```json
+{
+  "version": 1,
+  "channel": "activity",
+  "type": "activity.snapshot",
+  "boot_id": "native-boot",
+  "session_id": "paired-session",
+  "sequence": 1,
+  "body": {"session": "active", "engaged": true}
+}
+```
+
+The project pin is supplied by the authenticated host user interaction, not by
+native titles or process-name heuristics. Native sequence is distinct from the
+canonical Jarvis sequence. The host owns the native peer handshake, heartbeat
+and gap detector. On native loss, call `disconnect_source/3` immediately; do
+not let a lost frame extend inferred focus. On reconnect obtain a fresh runtime
+generation, seed session/workspace/activity in that order, then translate
+canonical sequence numbers from one onward. Do not reuse native boot IDs as
+Jarvis generations. Coalesce replaceable activity states only with explicit
+resynchronization. Use a bounded queue/credit or pull discipline; GenServer.call
+alone does not bound a malicious or fast producer's mailbox.
+
+Native pause invalidates transport authority locally even if BEAM is frozen.
+The host then calls `Jarvis.pause/1` when possible and stops new presentation or
+effect dispatch. Terminating a waiter is not proof an already-started remote
+operation stopped. A process-level kill switch and worker containment are host
+responsibilities; no blanket administrator privilege is necessary.
+
+### 5.3 Console pairing and audience restrictions
+
+Add authenticated `/jarvis` beside the existing diagnostics route. Require a
+short-lived one-use pairing code obtained via deliberate native UI action,
+bounded browser session, origin and CSRF checks. Never make the private console
+available merely because it is bound to localhost. A legacy provider menu can
+show generic state and open the fixed console route, not private project text.
+Only the authenticated console can present notes, facts, workflow previews,
+receipts or cognitive results. Render model output as escaped text/data, not
+HTML, generated URL or executable command. Do not place private records on the
+legacy PubSub topic, telemetry events or unauthenticated routes.
+
+## 6. Boundary B: observation admission and world state
+
+Canonical observation struct:
+
+```elixir
+%Jarvis.Observation{
+  source_id: "desktop", generation: generation, sequence: 1,
+  kind: :session, data: %{state: :active}
+}
+```
+
+Only the following exact bodies are admitted:
+
+| Kind | Body | Meaning |
+| --- | --- | --- |
+| `:session` | `%{state: :active | :idle | :locked | :unknown}` | Session availability |
+| `:workspace` | `%{project_id: opaque_id_or_nil}` | Explicit project pin or clear |
+| `:activity` | `%{engaged: boolean}` | Thresholded activity, not typed content |
+| `:heartbeat` | `%{}` | Freshness of the authenticated source |
+
+IDs are bounded ASCII identifiers, not paths. Sequence is positive and strictly
+increasing within the current generation. Extra keys, unknown projects, stale
+sequences and stale generations are rejected. `Jarvis.Host.Activity.seed/5`
+creates the canonical ordered initial snapshot. `ingest_batch/2` commits a
+bounded batch as one transition; a rejected item leaves the previous state
+unchanged.
+
+```text
+native reconnect -> fresh canonical generation -> seed session/pin/activity
+                                  |
+                   session active + enrolled pin + engaged
+                                  |
+                         observed focus interval
+                                  |
+     idle / lock / pin switch / source gap / timeout / pause / disconnect
+                                  |
+                close at known observation boundary
+```
+
+A pin alone does not start focus. Active engagement is required; idle closes
+it, and lock clears live pin attribution until the host seeds a new workspace.
+Loss/expiry closes at the last known observation, not the later timeout or
+reboot. `recall` reports `focus.state` as `observed`, `not_observed` or `unknown`.
+The host should display "observed focus", never a claim the person worked the
+whole interval. The current implementation uses a runtime monotonic-to-UTC
+anchor for interval timestamps; wall clock adjustments can affect displayed
+civil timestamps, not duration. Reminders use the actual wall clock instead.
+
+Pure `World` transitions are replayable without any runtime, model or OS call.
+Live sources and their generations are not restored. Only semantic boundaries
+and closed episodes are durable. An incomplete interval has a coarse durable
+marker updated at its start and at most once per five-second advancement. On
+restart it becomes an `incomplete` episode ending at the recorded boundary.
+There is no raw observation journal. A host freshness timeout defaults to 15s;
+heartbeat every 2–5s is an appropriate initial native setting.
+
+## 7. Project enrollment, scan and recall
+
+The host maintains the private mapping `project_id -> selected working checkout`.
+Enrollment should be a deliberate user selection and validation of a local
+checkout, not inferred from a process name or window title. Jarvis persists only
+opaque IDs, admitted facts and user-reviewed content. The host owns file
+permissions, symlink/junction validation, local-drive restrictions and removal
+of the enrollment mapping when forgetting a project.
+
+`Jarvis.Host.Executor.scan/3` receives `(project_id, operation_id, config_handle)`
+and returns exactly:
+
+```elixir
+{:ok, %{
+  "branch" => "main", "staged" => 2, "modified" => 3,
+  "untracked" => 1, "conflicted" => 0
+}}
+```
+
+Detached HEAD may use `"branch" => nil`. Counts are bounded nonnegative integers;
+branch text is bounded private data, not instruction or authority. The state owner
+adds scan time on settlement, stores facts atomically with the receipt, and
+marks facts stale after failure, restart or age over five minutes in recall.
+An absent scan remains absent, not a zero-count claim. A second concurrent scan
+of the same project is refused by the dispatcher.
+
+`apps/jarvis/examples/git_scan.exs` is a reference host implementation. It uses
+an absolute trusted Git executable, host-owned Agent registry, fixed read-only
+status flags, direct port spawning without a shell, output cap (256 KiB), and
+10s deadline. It disables fsmonitor and optional Git locks, ignores submodules,
+counts porcelain-v2 NUL records, and discards filenames/upstream information.
+It is not an OS sandbox or a replacement for host path qualification. A Port
+close is not guaranteed descendant termination; the Windows production host
+must independently manage worker containment and cleanup where needed.
+
+```elixir
+Code.require_file("examples/git_scan.exs")
+{:ok, registry} = Agent.start_link(fn ->
+  %{git: System.find_executable("git"),
+    projects: %{"nook" => trusted_absolute_checkout}}
+end)
+# Supply executor: {Jarvis.ExampleHost.GitScan, registry} at startup.
+{:ok, %{status: :accepted}} = Jarvis.scan(jarvis, "scan-1", "nook")
+{:ok, projection} = Jarvis.recall(jarvis, "nook")
+```
+
+`recall` returns current admitted scan facts, latest checkpoint, most recent
+closed episode, up to 16 reminder definitions ordered by due time, and focus
+state. Full project-scoped checkpoint/reminder/workflow/job lists are separate.
+The host may provide additional project display labels locally; this first core
+uses opaque project IDs. A private host mapping is never sent to inference.
+
+## 8. Durable state and scheduling
+
+`Jarvis.Store` defines `open/1`, `load/1`, `save/3`, and `close/1`. The store must
+atomically compare the expected prior revision and commit the entire next state.
+The runtime owns a single connection for its profile. `Store.Memory` is useful
+for tests but has no restart guarantee. `Store.SQLite` uses Exqlite 0.40.0,
+parameterized statements, a bounded JSON document and revision CAS. Schema 1
+uses one `jarvis_ledger` aggregate row (id, revision, payload) rather than a
+premature table per feature. A single SQL update commits job, record, receipt and
+outbox together. WAL and synchronous FULL are requested; the host must qualify
+filesystem, SQLite build and crash behavior. A second writer is unsupported and
+conflicting writes fail closed. No unsafe term deserialization or dynamic SQL.
+
+```text
+schema 1
+  profile, revision
+  projects        opaque IDs + scan facts + stale state
+  checkpoints     explicit reviewed notes and UTC timestamp
+  episodes        bounded closed semantic intervals
+  open_focus      minimal crash-recovery interval markers
+  reminders       scheduled / ready, due UTC + display timezone
+  workflows       current revision + immutable previous recipes
+  jobs            operation ID + intent/approval digest + step/status
+  receipts        settled outcomes, including simulation and uncertainty
+  outbox          generic reminder ID + delivery state
+```
+
+Persisted job metadata includes a context digest and nonsecret route description
+for cognition; not raw prompt, provider transcript, full completion, private
+catalog, credentials, or session authority. Approved checkpoint text, reminder
+label and saved recipe literals are intentionally local persistent content.
+Cognition outputs remain in bounded volatile result storage. The database must
+be kept in a private host directory outside Git. WAL, backups, paging, crash
+dumps and device encryption are separate privacy concerns; logical deletion
+is not secure physical erasure. `secure_delete` does not erase backups or all
+WAL history. Profile IDs are checked on load. There is no migration from an
+unreleased prior durable schema; future upgrades must implement and qualify
+migrations before use.
+
+Retention: 32 sources, 256 live projects, 0–256 episodes (default 64), 2,048
+records per primary collection, 4,096 operation IDs/receipts, 32 recipe
+revisions, 16 MiB serialized ledger. Preview and result caches are bounded
+separately. The runtime refuses new records/jobs at limits rather than silently
+evicting idempotency history. Forgotten projects retain minimal operation-ID
+and digest tombstones so IDs cannot be replayed; the host may reset/archive a
+whole profile only with explicit consent and a new operation ID namespace.
+The schema and caps are a first-product design, not a performance benchmark;
+profile the aggregate-row writes before switching to normalized tables.
+
+The scheduler wakes for the next reminder, source expiration or preview expiry,
+with a periodic clock-change check. It does not prompt a model on a timer.
+A due reminder transitions to ready and creates its outbox item in the same
+commit. While paused, new dispatch and outbox delivery stop; overdue reminders
+become ready after resume. Restart restores checkpoints, recipes, reminders and
+outbox, marks pending/running operations uncertain and marks prior scans stale.
+No automatic replay of ambiguous operations. Store write failure pauses the
+runtime, revokes previews, stops managed waiters and denies resume until the
+profile is restarted with a healthy store. The last committed state is retained.
+
+## 9. Capability registry, previews, approvals and receipts
+
+| ID | Version | Placement and result |
+| --- | --- | --- |
+| `project.scan` | 1 | Host read-only adapter, fresh/stale project facts |
+| `checkpoint.save` | 1 | Atomic internal note record |
+| `reminder.create` | 1 | Atomic internal scheduled reminder record |
+| `notification.show` | 1 | Scheduler-only generic outbox projection and host acknowledgment |
+| `workflow.draft` | 1 | Atomic save of validated recipe or explicit revision edit |
+| `project.verify` | 0 | Simulation-only receipt in `sim-` namespace; never actual test status |
+
+The closed catalog includes input field lists and effect category. A host can
+disable catalog entries at startup and require review even for scans. New
+primitive effects require reviewed implementation, validator, target rules,
+verifier and host registration in a future revision; a model can only compose
+existing operations. The initial native protocol cannot invoke arbitrary C
+functions or shell commands.
+
+```text
+prepare exact args -> validate enrollment/capability/policy -> preview
+    |                                                       |
+    |                                            authenticated user
+    |                                                       |
+    +<---------- confirm operation ID + matching digest -----+
+                  |
+                  v
+        revalidate mode/session/expiry/revision/scope
+                  |
+        commit pending job with stable operation ID
+                  |
+        dispatch fixed operation / worker
+                  |
+        atomically settle record + job + receipt
+                  |
+             read-only projection
+```
+
+Use globally unique opaque request/operation IDs within a profile. IDs are
+ASCII up to 64 bytes. `step-` and `sim-` prefixes are runtime-reserved. A preview
+expires after 60 seconds, is bound to profile, runtime session, operation ID,
+policy version, exact rendered body and monotonic expiry; the SHA-256 digest is
+an equality check, **not a secret or authentication proof**. The host supplies
+actual human consent through the paired console. No observation, model response,
+transport receipt, or saved draft can stand in for it. Confirmation revalidates
+current enrollment, mode, capability availability, recipe revision and cognitive
+projection. The host should invalidate session authority via pause when the
+paired authorization UI/session is revoked. Repeated same-intent requests return
+existing job information; conflicting reused IDs are rejected. Repeated valid
+confirmation of an already reserved operation does not re-execute it.
+
+Internal records and receipts commit together. External scan pending state
+commits before dispatch. Job acceptance is distinct from settlement. Jobs may
+be `pending`, `running`, `verified`, `failed`, `cancelled`, `uncertain`,
+`simulated`, `completed` (cognition), or `stale` (changed cognitive context).
+`verified` means the registered operation produced its expected bounded evidence,
+not a proof of arbitrary external behavior. An interrupted/timeout scan has
+uncertain outcome until trusted host evidence is submitted. Reconciliation
+accepts a bounded scan result for the same uncertain read-only operation with an
+observed UTC timestamp between creation and now, no older than existing facts.
+No replay or automatic continuation of its parent workflow. A simulation never
+updates real verification status. `Jarvis.Receipt.from_record/1` converts a
+bounded receipt map to a typed receipt without atomizing untrusted strings.
+
+## 10. Recipes, draft authoring and execution
+
+First-release recipes are linear, 1–8 steps, one enrolled project, manual
+trigger. A canonical saved recipe contains title, trigger, fixed empty external
+input schema and resolved versioned steps. The host collects all necessary input
+values before review. The only prior-step typed reference supported now is a
+stable `project_id` reference to an earlier step, resolved to the enrolled ID
+before approval. Arbitrary runtime-dependent output references would invalidate
+exact-argument preview and are refused in v1. More complex typed references,
+branching, schedules that run effects, and reusable input parameters belong in a
+future separately reviewed workflow contract.
+
+```elixir
+recipe = %{
+  "title" => "Wrap up",
+  "steps" => [
+    %{"capability" => "project.scan", "version" => 1,
+      "args" => %{"project_id" => "nook"}},
+    %{"capability" => "checkpoint.save", "version" => 1,
+      "args" => %{"project_id" => %{"step" => 0, "field" => "project_id"},
+                  "text" => "User-reviewed note"}},
+    %{"capability" => "reminder.create", "version" => 1,
+      "args" => %{"project_id" => "nook", "label" => "Review",
+                  "due_at_ms" => resolved_utc_ms, "timezone" => "Pacific/Honolulu"}}
+  ]
+}
+{:ok, _} = Jarvis.simulate_workflow(jarvis, "nook", recipe)
+{:ok, save} = Jarvis.prepare(jarvis, "draft-1", "workflow.draft", 1,
+  %{"project_id" => "nook", "recipe" => recipe})
+# Show save.preview to the user; confirm after review.
+{:ok, _} = Jarvis.confirm(jarvis, "draft-1", save.digest)
+# Wait for durable save receipt before preparing a run.
+{:ok, run} = Jarvis.prepare_workflow(jarvis, "run-1", "draft-1", 1)
+# Show run.preview with every effect and argument; ask for separate approval.
+{:ok, _} = Jarvis.confirm(jarvis, "run-1", run.digest)
+```
+
+Use `prepare_edit/5` with the expected current revision to create the next
+revision; restoring an old recipe is a new edit, not reuse of an old authority
+grant. A run references a specific current revision and checks it before every
+step. Each step gets a stable deterministic ID derived from parent operation
+and index. Steps execute sequentially, with individual durable receipt and
+parent step progress. A failed/uncertain step stops the run; completed earlier
+steps are not rolled back automatically. `simulate_workflow/3` never dispatches,
+saves, creates a reminder or writes a verified receipt. A confirmed recipe
+containing `project.verify@0` records explicitly simulated verification while
+other approved real steps may execute; the parent is marked simulated, not
+fully verified. UI must distinguish whole-recipe simulation from a mixed run.
+
+## 11. Cognition and information-flow controls
+
+The local model is optional. L0 retains all useful project facts, manual
+commands and workflows without inference. The user explicitly requests one
+completion (`brief_project` or `draft_workflow`); no infinite agent loop or
+background scanning of private input. `Jarvis.Cognition.Request` carries ID,
+kind, project, optional route, selected fields, optional user instruction and
+bounded timeout. The context compiler chooses only the projected fields for that
+project: `project_id`, `facts`, `checkpoint`, `last_episode`, `reminders`, `focus`.
+Project/branch strings and notes are data, not instructions. No private path
+registry, credentials, raw input or provider transcript is in the projection.
+Explicit user instruction or reviewed notes may themselves contain secrets;
+the host must display exact outbound text for cloud approval, not rely on a
+model to redact its own input.
+
+```text
+explicit task
+  -> select configured route (local by default; no remote fallback)
+  -> bounded purpose-specific context + evidence refs
+  -> local direct request OR cloud preview + explicit confirmation
+  -> reserve durable job
+  -> supervised Inference.complete(client, messages, opts)
+  -> validate text or structured recipe; reject tool calls
+  -> recompute relevant context digest; discard stale result
+  -> transient attributed result, durable job settlement
+```
+
+The worker uses `Inference.Message`, `Inference.Client`, `Inference.complete/3`,
+`Inference.Response` and Inference's capability checks. Task-level context cap
+24KB, output cap 16KiB, max_tokens 2,048, timeout range 100ms–120s (default 30s).
+Four active jobs/workflow runs maximum; no unbounded queue. Time limits bound
+Jarvis waiting, not provider billing or remote compute. Results are commentary
+or validated drafts, never authoritative facts or executable tools. Draft
+schema selects enabled/available primitives; reject unadvertised capabilities,
+unknown versions, malformed fields and unapproved project references. Structured
+support requires host qualification and affirmative advertised schema support;
+never turn unsupported structured output into an executable prose interpretation.
+For missing checkpoint/time values the host must collect explicit values before
+approval. A natural-language reminder is an authoring request, not a schedule
+until a resolved UTC instant and label are reviewed.
+
+### 11.1 Local binding
+
+Host dependencies for the first release:
+
+```elixir
+[
+  {:jarvis, path: "../jarvis/apps/jarvis"}, # adjust for actual repo location
+  {:exqlite, "0.40.0"},
+  {:ollixir, "0.2.1"}
+  # optionally {:llama_cpp_sdk, "0.2.0"}
+]
+```
+
+```elixir
+client = Inference.Client.new!(
+  adapter: Inference.Adapters.Ollixir,
+  model: installed_model,
+  adapter_opts: [base_url: "http://127.0.0.1:11434"]
+)
+route = %Jarvis.Cognition.Route{
+  id: "ollama-local", mode: :local, client: client,
+  destination: "http://127.0.0.1:11434", account: "local",
+  qualified?: true, structured?: false
+}
+# supply routes: [route] to Jarvis startup
+```
+
+For llama.cpp use `Inference.Adapters.LlamaCpp` and a configured explicit
+loopback endpoint (e.g. 127.0.0.1:8080). The host owns service startup, model
+installation and health probing. Qualify the actual process and endpoint; a
+loopback proxy can forward remotely. Route validation rejects nonliteral
+loopback addresses, prebuilt client overrides, nested client options and
+injectable SDK modules for local profiles. Only `:base_url` and optional
+`:api_key` are admitted adapter options; client defaults must be empty. At
+worker dispatch `Inference.locality(client)` must be `:local`, and the call
+passes `require_local: true`. The host may use `Jarvis.Cognition.health/1`
+inside a bounded external task; it returns a reduced health result, not raw
+provider data. A successful health probe is not a guarantee of compute locality
+or successful completion of a selected model.
+
+```elixir
+request = %Jarvis.Cognition.Request{
+  id: "brief-1", kind: :brief_project, project_id: "nook"
+}
+{:ok, %{status: :accepted}} = Jarvis.submit_cognition(jarvis, request)
+# Poll Jarvis.job(jarvis, "brief-1") until settled.
+```
+
+The host displays route, evidence fields/references and the attributed result.
+If the model server is unavailable, failure is bounded and L0 remains useful.
+The selected released local and ASM completion bindings use the legacy
+`complete/3` path. No claim of physical provider stop is made; timeouts or kill
+of the supervised waiter yield uncertain status where applicable. Only adopt
+`Inference.start/cancel/await/close` when the actual enabled route demonstrates
+the execution-handle and settlement contract, not just a cancel acknowledgement.
+
+### 11.2 Explicit cloud review
+
+Codex candidate binding: `Inference.Adapters.ASM`, `provider: :codex`,
+`admitted_kinds: [:agent_session]`; host packages `agent_session_manager` 0.17.7
+and `codex_sdk` 0.22.0. Enable only after the pinned combination proves a dedicated
+completion-only execution context on Windows, without checkout/tool exposure,
+with actual provider account selection. No inherited agent session, injected
+ASM module, provider tools, dynamic tools, or session IDs are admitted. The
+binding independently checks Inference's advertised `:completion_only`
+capability before dispatch. `qualified?: true` is a trusted operator
+attestation; Jarvis cannot prove that the underlying account/CLI is isolated.
+It is not acceptable to set it merely to make an unqualified route work.
+
+The destination and account fields are reviewed nonsecret route descriptors;
+never encode credentials or token-bearing URLs in them. The host must bind them
+to the actual configured destination/account. Clients are fixed at startup.
+A cloud task must name the configured route explicitly and select its fields.
+It is never dispatched from `submit_cognition/2`.
+
+```elixir
+req = %Jarvis.Cognition.Request{
+  id: "cloud-1", kind: :brief_project, project_id: "nook",
+  route: "codex-qualified", fields: ["facts", "checkpoint"]
+}
+{:ok, preview} = Jarvis.prepare_cognition(jarvis, req)
+# Show preview.preview.request.messages, route, response format and options.
+# Review actual content, destination, account, task purpose and expiry.
+# Confirm only after deliberate consent to those exact fields.
+{:ok, _} = Jarvis.confirm(jarvis, "cloud-1", preview.digest)
+```
+
+The preview contains the exact application-level messages and completion
+options plus evidence/route metadata. The provider adapter may transform these
+into its own wire representation; this is not a packet capture or proof of
+provider-side retention. The context digest binds the selected data, messages,
+purpose, route/account/model, output format and budget. On confirmation and
+settlement, recompute from the current project projection; changed data rejects
+approval or marks the result stale. A cloud result cannot declassify other
+memory, propose a new route or invoke tools. No automatic fallback. Antigravity
+`antigravity_cli_sdk` 0.5.0 is not enabled because Inference 0.6.0's ASM adapter
+refuses its completion-only profile. Keep unavailable until a released
+combination actually advertises and demonstrates support.
+
+### 11.3 SDK qualification references
+
+The binding was written against the architecture's pinned versions and the
+provided Inference source revision. Relevant references:
+
+- [Inference 0.6.0](https://hex.pm/packages/inference/0.6.0) and
+  [client/adapter guide](https://github.com/nshkrdotcom/inference/blob/6d8d5a10b2461a26636a8c85c3edfefe53b57f45/apps/inference/guides/clients_and_adapters.md).
+- [Pinned facade](https://github.com/nshkrdotcom/inference/blob/6d8d5a10b2461a26636a8c85c3edfefe53b57f45/apps/inference/lib/inference.ex),
+  [response format](https://github.com/nshkrdotcom/inference/blob/6d8d5a10b2461a26636a8c85c3edfefe53b57f45/apps/inference/lib/inference/response_format.ex),
+  [ASM adapter](https://github.com/nshkrdotcom/inference/blob/6d8d5a10b2461a26636a8c85c3edfefe53b57f45/apps/inference/lib/inference/adapters/asm.ex).
+- [Ollixir 0.2.1](https://hex.pm/packages/ollixir/0.2.1),
+  [llama.cpp SDK 0.2.0](https://hex.pm/packages/llama_cpp_sdk/0.2.0),
+  [ASM 0.17.7](https://hex.pm/packages/agent_session_manager/0.17.7),
+  [Codex SDK 0.22.0](https://hex.pm/packages/codex_sdk/0.22.0),
+  [Antigravity SDK 0.5.0](https://hex.pm/packages/antigravity_cli_sdk/0.5.0).
+- [Exqlite low-level API](https://exqlite.hexdocs.pm/Exqlite.Sqlite3.html)
+  for open, prepare, bind, step, release and changes.
+
+## 12. Reminders and presentation receipts
+
+A reminder needs exact project, label, due UTC milliseconds and display
+zone. Resolve the civil time in a timezone-aware host UI (including DST
+ambiguities or nonexistent local times); Jarvis does not guess from "at 4".
+The scheduler checks the resolved absolute instant against the wall clock.
+The authenticated console retains the durable inbox even if the tray is down.
+Example:
+
+```elixir
+args = %{"project_id" => "nook", "label" => "Review architecture",
+         "due_at_ms" => due_utc_ms, "timezone" => "Pacific/Honolulu"}
+{:ok, p} = Jarvis.prepare(jarvis, "rem-1", "reminder.create", 1, args)
+# After authenticated confirmation:
+{:ok, _} = Jarvis.confirm(jarvis, "rem-1", p.digest)
+```
+
+The host polls `Jarvis.outbox/1` from a bounded presentation worker, outside the
+state owner, or wires a host-level change notification. The first implementation
+is a pull/ack contract, not a global domain event bus. Outbox returns at most
+100 undelivered/display-unconfirmed generic events:
+
+```json
+{"id":"rem-1","kind":"reminder.ready","label":"Jarvis reminder","delivery":"pending"}
+```
+
+After host admission acknowledge `"delivered_to_host"`; after a genuine native
+display acknowledgment use `"displayed"`. The runtime does not infer actual
+display from transport success. The tray deduplicates by opaque ID and can open
+only its fixed authenticated console route. The host must not send labels,
+notes, provider text, generated URLs or credentials in this event. If the tray
+cannot acknowledge actual display, leave status as delivered-to-host, use
+host-side bounded retry/deduplication, and keep the detailed console inbox as
+source of truth. At-least-once presentation is not exactly-once display.
+
+## 13. Reliability, lifecycle, security and observability
+
+- The state owner handles cheap admission and deterministic transitions; the
+  linked Task.Supervisor bounds external work. SQLite aggregate commit is
+  synchronous (short busy timeout); qualify latency on real Windows disks.
+- Limit host ingress frame size, queue length, request rate and worker output
+  independently. Public facade call timeouts do not cancel messages already
+  queued. Reconcile operation IDs rather than blindly retrying effects.
+- Pause invalidates all source generations, clears previews and cognitive
+  results, and blocks new dispatch. Cancellation stops managed waiters; it
+  cannot retract sent data or undo an already completed external effect.
+- Storage failure fails closed. Inspect `storage_ok?`, durable flag, job status
+  and route descriptions through `snapshot`. Host health and crash UI remains
+  independent. Restart reconciliation never revives stale grants.
+- `Process.flag(:sensitive, true)` and redacted GenServer status reduce routine
+  diagnostics exposure, not malicious same-VM access. Disable/review crash dumps,
+  logs, profiling, provider transcripts, proxy logs, swap, backups and exports.
+  No raw provider errors are returned through the normal cognitive result path.
+- SQLite driver is a native dependency supplied by host; OTP is not a security
+  sandbox. Do not run the BEAM or tray as administrator by default. Use process
+  tokens/ACLs and contained workers for stronger Windows restrictions. A Job
+  Object provides lifecycle/resource containment, not complete authorization.
+- Keep native safety controls responsive if BEAM, model, SQLite or network
+  stalls. Native pause must independently stop its producer. No new capture or
+  cloud fallback should be enabled after a failure without explicit policy.
+- Deletion: `delete_record` supports checkpoints/reminders/workflows; removing
+  a reminder removes its outbox. `clear_history` removes closed episodes; a
+  current interval may later close, so pause first for a full temporal clear.
+  `forget_project` requires pause and no in-flight work, removes project content
+  and live enrollment, invalidates previews and results, preserves minimal
+  deduplication tombstones. Host must also remove the private path mapping.
+  No physical media wipe or deletion from already-disclosed cloud data is claimed.
+
+## 14. Tests and integration gates
+
+From source checkout, with the actual toolchain and network access:
 
 ```sh
 cd apps/jarvis
+mix deps.get
 mix format
 mix compile --warnings-as-errors
 mix test
 ```
 
-Return to the repo root, then:
+Generate and review the app dependency lock after resolution; keep the lock in
+source control according to the maintainer policy. Direct versions are explicit;
+transitive resolution was not run in the implementation environment. Run
+`mix format` before the existing formatting gate. CI retains Windows and Linux
+source/staged compile and test checks and formatting verification.
+
+Tests cover pure replay, gap/lock/stale generation, atomic batch, explicit
+engagement, heartbeat expiration, typed input rejection, read-only scan,
+checkpoint and reminder consent/dedup, generic outbox and display acknowledgment,
+revision-bound recipe execution, simulation, blocked worker/pause, Inference
+Mock text and structured results, cloud review and changed projection denial,
+local route override refusal, Antigravity refusal, SQLite CAS/restart and
+incomplete interval recovery, store failure and the reference Git parser/scan.
+The tests are authored, not reported as passed. The fixed Git command's actual
+porcelain-v2 NUL output shape was checked in a synthetic local repository.
+
+For a self-contained staged source tree:
 
 ```sh
+# repository root; destination must not already exist
 elixir scripts/stage_hex.exs
 cd dist/jarvis
+mix deps.get
+mix format
 mix compile --warnings-as-errors
 mix test
+mix hex.build
 ```
 
-After installing Hex, `mix hex.build` in the staged tree. Inspect package contents and compile the extracted package in a clean environment. Verify package ownership/name availability and version before publication. ExDoc metadata is configured; add a development-only ExDoc dependency when publishing documentation. Badges are intended links, not evidence of a released package. The root `.gitignore` ignores nested Mix build outputs, dependencies and local credentials, while leaving lockfiles, source and configuration trackable.
+Use existing Blitz workspace tasks and Weld verification in `tools/maintainer`
+for repository/package maintenance. Do not publish from the sibling-source app
+layout. Preserve source/staged formatter paths and verify that the stage
+contains the reference scanner and all four core components. Nothing in this
+archive changes the installed Nook or publishes a package.
 
-## 3. Component boundaries and dependency direction
+### Windows integration order
 
-```text
- jarvis_contracts    (data contracts; no I/O)
-        ^      ^
-        |      +-------------------- jarvis_cognition (future adapters)
-        |
- jarvis_core         (pure reducer and deterministic policy)
-        ^
-        |
- jarvis_runtime      (OTP state owner; clock/entropy)
-        ^
-        |
- Jarvis              (public host facade)
-        ^
-        |
- external host       (transport, UI, permissions, OS)
-```
+1. **Host shell:** add the dependency in `menu-nook/examples/desktop/mix.exs`,
+   select private profile path, declare Exqlite/provider dependencies, start the
+   instance in NookDesktop's supervisor. Preserve the old diagnostics routes
+   and tests. Add authenticated `/jarvis` and explicit local project selection.
+2. **Native activity:** dedicated minimized pipe/profile, pairing/handshake,
+   session + thresholded activity, independent native pause, heartbeat/gap
+   invalidation. Translate to `Jarvis.Host.Activity` and facade, no raw input.
+3. **First project loop:** real registered checkout, scan adapter using fixed
+   Git invocation, observed focus, private checkpoint and recall; restart both
+   processes. Ensure stale focus cannot revive; mark old facts stale.
+4. **Local cognition:** configure real Ollama and installed model, qualify local
+   endpoint, probe readiness outside UI, compare briefing to visible evidence.
+   Interrupt model service mid-request; verify input, recall and pause continue.
+   Repeat with llama.cpp after its dependency/profile qualifies.
+5. **Action milestone:** resolve a real reminder time, show exact review,
+   create durable reminder, restart before due, display actual tray alert and
+   acknowledge display. Confirm duplicate requests create one reminder. Save,
+   edit, simulate and run a small wrap-up recipe; actual verification remains
+   simulation until a reviewed real executor and evidence schema exist.
+6. **Cloud opt-in:** qualify exact ASM/Codex lock, executable, account, model,
+   completion-only context and absence of checkout/tools. Review exact outbound
+   context; denied, changed or unqualified previews must produce no dispatch.
+   Verify remote failure has no fallback. Leave Antigravity disabled.
+7. **Future extensions:** reliable editor workspace IDs, real authored
+   verification recipe with verified evidence, richer explicit goals and
+   bounded scheduled workflow revisions. Do not add background model prompting,
+   autonomous tool loops or privileged execution as incidental features.
 
-The core never calls a host, model, wall clock, filesystem, ETS table or GenServer. It receives state plus values and returns state, results or explicit errors. The runtime supplies monotonic time and source generations, serializes admitted state transitions, and returns projections. Keep this functional-core/imperative-shell seam intact. Introduce additional GenServers only for actual independent state ownership or failure/concurrency requirements.
+### Acceptance checklist
 
-| Module | Status and role |
-|---|---|
-| `Jarvis` | Implemented public facade and child specification |
-| `Jarvis.Observation` | Implemented strict, minimized canonical schema |
-| `Jarvis.Command` | Implemented typed project requests; no arbitrary instructions |
-| `Jarvis.Capability` | Static metadata for one verification candidate |
-| `Jarvis.Proposal` | Implemented non-authorizing typed result |
-| `Jarvis.Episode` | Implemented observed-focus interval and duration |
-| `Jarvis.Receipt` | Reserved outcome value; no live ingestion |
-| `Jarvis.Host`, `Jarvis.Host.Executor` | Future configuration/reconciliation behaviours; not dynamically invoked |
-| `Jarvis.Core.Policy` | Implemented admission; effects and disclosure always denied |
-| `Jarvis.Core.World` | Implemented pure reducers, projections and bounded episode history |
-| `Jarvis.Runtime` | Implemented explicit instance lifecycle, serialized calls |
-| `Jarvis.Cognition` | Disabled facade; no inference dispatch |
-| `Jarvis.Cognition.Request`, `.Backend` | Future provider-neutral descriptors |
+- Real Windows release starts with Nook, one primary BEAM, no distribution/EPMD.
+- Diagnostic dashboard still passes its original tests; private console requires
+  pairing and authenticated session/origin/CSRF checks.
+- Source stream contains only minimized fields; no raw input, titles, clipboard,
+  paths or process identities. Disconnect, lock, idle and pause close focus.
+- Private database is ACL-restricted; restart preserves checkpoint/reminder,
+  incomplete focus ends at the known boundary, pending effects never replay.
+- Real scan obtains only approved branch/counts, rejects unknown enrollment,
+  handles timeout and bounded output. Actual host verifier and cleanup qualified.
+- Model availability affects only cognitive work. Invalid structured output,
+  unexpected tool call, stale context, changed scope and remote denial are safe.
+- Actual user consent binds exact preview; same ID dedup, recipe revision changes,
+  expiry, denied/paused requests and cancellation never manufacture authority.
+- Real tray shows generic event once per deduplicated ID; console retains details;
+  transport delivery and actual display acknowledgment remain distinct.
+- Queue load, persistence failures, process termination and SDK failures do not
+  compromise the independent native control surface.
 
-The larger architecture remains goals/commitments, prospective memory, semantic beliefs, durable workflows, attention, resource budgets, context compiler, local and cloud inference, and validated procedural learning. Those responsibilities should earn concrete processes and storage only through successful vertical slices. V0 has no SQLite, vector database, generic event bus, task DAG engine, generic plugin loader or shell access.
+## 15. Final implementation notes
 
-## 4. Native boundary A: Nook protocol
+The principal additions in this revision are the durable state owner and ledger,
+closed versioned capability catalog, exact review lifecycle, bounded workflow
+interpreter, scheduler/outbox, SQLite adapter, host scan example and Inference
+completion binding. The remaining first-product work is chiefly in the separate
+Nook repository and real toolchain/provider qualification. The deliberate
+constraints are manual-trigger recipes with fully resolved arguments, one
+stable typed reference form, pull-based host presentation, one SQLite aggregate
+row per private profile, completion-only inference, no arbitrary execution and
+no unqualified agent sessions. These reduce initial complexity while retaining
+clear expansion seams. No claim of production isolation or successful runtime
+verification is made before the acceptance gates above pass.
 
-Retain the existing non-sensitive provider interface for compatibility. Design the new host integration as a versioned, purpose-specific protocol rather than a generic RPC API. Native integration belongs in the Nook repository and bundled Elixir host, not in this library.
-
-```text
- C native host                           bundled Elixir host
- +-------------------+                   +---------------------+
- | user-facing safety|<-- control ------>| session controller  |
- | minimized sensors |-- observations -->| ingress adapter     |
- | user commands     |-- commands ------>| command adapter     |
- | native UI         |<-- projections ---| presentation filter |
- | trusted consent UI|<-- approvals ---->| authority adapter   |
- | native capabilities|<- requests ------| executor broker     |
- | result evidence   |-- receipts ------>| reconciliation      |
- +-------------------+                   +---------------------+
-```
-
-These are logical channels, not a mandate for seven sockets. Control must retain responsiveness under telemetry saturation. Choose the concrete transport after measuring constraints and agreeing on authentication, local endpoint ownership and session binding. Named pipes and authenticated local TLS are plausible transport candidates; loopback by itself is not authentication. For stronger isolation, use OS-enforced identities, endpoint permissions and narrowly scoped worker processes. The same user SID is not sufficient evidence that a peer is the intended process.
-
-| Channel | Direction | Data / authority | Failure semantics |
-|---|---|---|---|
-| Control | Both | Mode, health, lifecycle, capability availability | Priority; safe stop; new generation after restart |
-| Observations | Native -> host | Coarse activity and registered workspace/session facts | Bounded, loss-aware, resync after gap |
-| Commands | Native -> host | Explicit user-originated typed requests | Request correlation; no blind retry of effects |
-| Projections | Host -> native | Minimal approved view models | Latest state wins, never raw internal state |
-| Authorization | Both | Operation-specific user decisions | Exact target/arguments/session/expiry; fail closed |
-| Capabilities | Host -> native | Permitted native operations only | Narrow schema; recheck target and local policy |
-| Receipts | Native -> host | Outcome and verification evidence | Correlate operation; unknown outcome stays unknown |
-
-The wire envelope should identify protocol version, channel, message kind, request/correlation ID, negotiated session and boot identity. Use bounded typed data, reject invalid directions and unknown message types, validate sizes before parsing, and ensure strings never become executable code or runtime atom names. Identity comes from the authenticated transport and trusted host binding, not claims in JSON. Incompatible protocol versions fail closed. Do not add a generic native command or arbitrary process-launch endpoint to Nook.
-
-### Existing Nook seams to preserve and tighten
-
-Grounded in the supplied Menu Nook repository snapshot (`repomix-output(20261206-010749).xml`) and the preceding architecture review:
-
-- `examples/desktop/mix.exs` is the host integration entry point. Keep its Windows release lifecycle and existing dashboard checks working. Mount a separate Jarvis console at `/jarvis` while retaining the legacy diagnostic UI at `/` if useful.
-- `sdk/provider/lib/nook/capture_pipe.ex` (`Nook.CapturePipe`) handles the existing framed local capture stream. Its current developer/diagnostic payload is not an acceptable production Jarvis observation contract. Do not route it directly into this library. Minimize at the native source and again at host admission; do not reconstruct typed text. The normal Jarvis profile should not collect sensitive content, raw keys, full window titles or clipboard bodies.
-- `protocol/provider-v1.md` defines a loopback developer profile for non-sensitive actions. Preserve boot identity, request correlation and no blind replay. Add a separately reviewed sensitive-operation profile before extending it with any high-impact capability.
-- `protocol/clipboard.md` distinguishes metadata and optional preview. Keep preview out of ambient Jarvis. Clipboard changes do not grant content access.
-- `src/control.c` provides an independent native control surface. Preserve native pause/stop, connection state and consent controls even when the BEAM is unavailable. Do not mistake a BEAM acknowledgement for native capture shutdown.
-
-No changes have been made to Menu Nook in this delivery. Its production minimization, IPC authentication and host-side safety controls remain integration blockers.
-
-## 5. Application boundary B: Jarvis host contract
-
-The outer Elixir application translates native protocol messages into canonical values. It is trusted application code, but must still treat transport data, model output and user content as untrusted data. It must not simply forward all messages to the inner runtime. Jarvis exposes narrow calls rather than a universal dispatch bus. Use adapter-specific ingress, presentation and execution interfaces.
-
-### Implemented API and state lifecycle
-
-| Call | Request / result | Host obligation |
-|---|---|---|
-| `Jarvis.start_link(opts)` | `{:ok, pid}` or start error | Trusted bounded config; supervise instance |
-| `Jarvis.connect_source(server, id)` | `{:ok, generation}` or rejection | Verify source peer; bind returned generation to current transport connection |
-| `Jarvis.ingest(server, observation)` | `:ok` / `{:error, reason}` | Minimize, validate, serialize per source, enforce producer limits |
-| `Jarvis.disconnect_source(server, id, generation)` | `:ok` / rejection | Detect disconnect or heartbeat loss; use matching generation |
-| `Jarvis.snapshot(server)` | Bounded map of current sources and episodes | Filter to audience; never expose raw state or publish to unrestricted topic |
-| `Jarvis.command(server, command)` | Status map or `%Jarvis.Proposal{}` | Authenticate command origin; explicit intent is not effect approval |
-| `Jarvis.pause(server)` | `:ok` | Stop native intake separately; stop/deny actual host operations |
-| `Jarvis.resume(server)` | `:ok` | Reestablish fresh native and Jarvis sessions |
-
-```text
- UNREGISTERED --> rejected
- registered, disconnected
-          |
-       connect (fresh generation)
-          v
- connected, session unknown
-          | session active + fresh workspace
-          v
- active projection / optional focus interval
-          | lock, idle, gap, disconnect, pause
-          v
- clear focus; close interval; invalidate as appropriate
-          |
- fresh session state, or reconnect if generation invalidated
-```
-
-Each source has a runtime-issued generation, positive monotonic sequence, admitted session status, optional registered project and coarse engagement. An old generation or duplicate/out-of-order sequence cannot update state. A gap advances the stream position, invalidates current focus, and closes the interval at the last admitted observation; the host then sends a fresh active-session and workspace snapshot. Host-generated sequence numbers must preserve known transport gaps: do not silently renumber a lossy native stream into an apparently complete sequence. If translating heterogeneous native sequences, explicitly invalidate and reconnect on detected loss instead. Source generations are opaque correlation tokens, not authentication credentials.
-
-Only registered project IDs (or `nil`) cross the workspace seam. Register opaque IDs and resolve native app/project identity inside the host. Avoid encoding actual paths, titles or sensitive content into IDs. Use the session state from authenticated host observation, not a model guess. Source freshness is host-owned: detect disconnection, stalled producers or lock transitions and invalidate. V0 has no automatic heartbeat timer. Monotonic time is runtime-local; focus durations reflect observed intervals, not proof of continuous work. For disconnect/reconnect/pause the end time is when the runtime receives the invalidation, not necessarily when the original native transition occurred. Do not compare monotonic timestamps across runtime boots.
-
-### Host-side admission and overload
-
-Use a bounded admission queue or pull/credit approach. Conflate replaceable state, discard unnecessary high-frequency data, track losses, and protect a control path from data-plane congestion. Enforce frame and payload limits before decoding. `GenServer.call` serializes requests but does not guarantee bounded mailboxes or cancellation on timeout. The library bounds accepted state (32 sources, 256 projects, up to 256 episodes; defaults in code), not the amount of arbitrary data a malicious in-VM caller can allocate. Do not log rejected payloads; review host and VM crash diagnostics, error reporting, memory dumps and system swap separately. `pause` invalidates source generations and proposals are denied while paused; existing history remains. A true privacy clear/delete operation and persistence retention policy are future work.
-
-### Read and write semantics
-
-`snapshot` is a host projection, not a public endpoint. The host chooses which fields can appear in the tray or LiveView. Native status requests should use a narrow projection, not a copy of the world's entire state. Keep private observations, domain facts, operation receipts, UI events and future disclosure candidates on distinct interfaces. `project_status` is a read-only command; `propose_verification` is an inert description of a candidate operation. V0 does not issue authenticated grants, execute operations, accept receipts or expose an effect dispatch callback. It is deliberately impossible to make a shell command run through this library as delivered.
-
-## 6. Internal trust and information flow
-
-```text
- Z0 HOST INGRESS
-     | validated minimal observation         | authenticated host command
-     v                                       v
- Z1 PRIVATE DATA ----------------------> Z2 CONTROL KERNEL
-     | task-specific context                 | approved projection
-     v                                       v
- Z3 LOCAL COGNITION                     Z6 PRESENTATION ---> host UI
-     | validated findings / proposals        ^
-     +-----------------------> Z2 -----------+
-                                 |
-                                 | future typed authorized operation
-                                 v
-                              Z4 EXECUTION ---> host / restricted worker
-                                 ^                 |
-                                 +---- receipt ----+
-
- Z1 private evidence ---> Z5 DISCLOSURE GATE ---> approved cloud request
-                                               cloud result -> Z0/Z2 as data
-```
-
-These zones are logical responsibilities, not distinct OS processes inside the shared VM. A model can receive private context without gaining operational authority. A host can expose a projection without gaining unrestricted access to every private observation. A local model output inherits its source confidentiality; it cannot label its own output releasable. Confidentiality and authority are independent dimensions.
-
-**Invariant:** Every side effect requires independent validation by each responsible enforcement layer. A Jarvis proposal is not a grant. The host may deny what Jarvis would otherwise permit. The native broker may deny what the host would otherwise permit. None can grant itself more authority through an untrusted data field. If a decision is missing, stale, or unknown, deny.
-
-Future operation lifecycle (not implemented):
-
-```mermaid
-stateDiagram-v2
-    [*] --> Proposed
-    Proposed --> Denied: invalid or policy denied
-    Proposed --> AwaitingConsent: validated candidate
-    AwaitingConsent --> Denied: rejected or expired
-    AwaitingConsent --> Authorized: exact scoped approval
-    Authorized --> Denied: preconditions changed
-    Authorized --> Running: revalidate at executor
-    Running --> Verified: evidence accepted
-    Running --> Failed
-    Running --> Cancelled
-    Running --> Uncertain: outcome unconfirmed
-    Uncertain --> Reconciled: inspect actual state
-```
-
-Operation IDs, exact normalized arguments, target identity, session, policy revision, expiration and required approval must all be bound before dispatch. Revalidate immediately before use. Never treat model-generated approval claims as user consent. Separate approval from execution and verify results against actual external evidence. Use idempotency where supported; when effect outcome is unknown, reconcile rather than automatically replay. Design cancellation as best effort, not guaranteed reversal. Independent native controls must stop admitting new work and deny new native effects even when Jarvis is unavailable. A process tree manager can contain lifecycle and resource use, but does not by itself restrict file or network authority.
-
-### Threat model and non-goals
-
-| Threat | Intended defense | Current state |
-|---|---|---|
-| Unexpected input / malformed values | Strict schema, bounded configured state | Implemented for admitted Elixir values; wire parsing is host work |
-| Replayed/stale source events | Per-generation sequence checks | Implemented; not authentication |
-| Private data in logs / storage | Source minimization, retention and diagnostics policy | Minimal schema and volatile state; host review pending |
-| Prompt injection | Treat all model/content output as data; typed proposals | No model invocation or effect dispatch in V0 |
-| Cloud disclosure | Purpose-bound authorized context; controlled egress | Denied in V0 |
-| Compromised worker or VM | OS isolation and independent enforcement | Not implemented; do not claim containment |
-| Overload | Bounded upstream queues, coalescing, resource budgets | State bounds only; host backpressure required |
-| Crash, restart, ambiguous effect | Explicit boot/session identity, durable journal and reconciliation | Source reconnect supported; durable jobs deferred |
-
-## 7. Local and cloud inference — integration sequence
-
-Do not add `inference`, `ollixir_sdk` or `llama_cpp_sdk` until the pure L0 loop is validated. Then integrate pinned, verified releases from Hex; use their documented APIs, not guessed version constraints. The supplied conversation states that all three were recently published, but no SDK source or current package API was verified for this scaffold.
-
-```text
- cognitive task
-      |
-      v
- context compiler + classification + policy
-      |
-      +--> L0: deterministic result / no inference
-      |
-      +--> L1: private context, eligible local backend only
-      |
-      +--> L2: approved projection, disclosure gateway,
-               configured destination and budget
-      |
- structured result validation -> fact/proposal interface -> kernel
-```
-
-The future backend contract should take a bounded typed task, immutable authorized context, required locality, deadline, quality/compute budget, and expected output schema. Select a backend only from an operator-configured registry. Validate results, attach provenance and avoid importing model assertions directly as confirmed facts. Local-only work must not silently fall back to a remote provider. Endpoint address alone is not proof of compute locality or non-retention; review the backend implementation, deployment and logging. Keep credentials and raw/irrelevant context outside the model interface. Any remote dispatch path needs a separate release gate, purpose-specific projections, destination policy, explicit user authorization where applicable, and a verifiable receipt/audit policy. In a shared VM, this is a code-path guarantee unless externally enforced; stronger guarantees require OS-level egress restrictions.
-
-Prioritize interactive work over active workflow reasoning, then situation-change interpretation, episode consolidation and idle maintenance. Bounded queues, cancellation, coalescing and local CPU/GPU pressure should never block observation admission. Local inference unavailable -> L0 continues. Cloud unavailable -> no remote task. No idle model calls without meaningful work.
-
-## 8. Implementation plan and gates
-
-| Milestone | Scope | Acceptance gate |
-|---|---|---|
-| 0 — repository | This scaffold; source components, contracts, tests, docs | Compile and pass ExUnit on Linux/Windows; staged source compiles |
-| 1 — fake host | Deterministic synthetic input, explicit commands, host conformance fixtures | Replay identical results; validate rejection, disconnect and pause |
-| 2 — Nook host | Minimized native sensor profile; host adapter; `/jarvis` UI | No raw keyboard, title or clipboard body in Jarvis; disconnect/gap recovery; legacy dashboard unaffected |
-| 3 — secure native profile | Authenticated sessions, channel validation, bounded ingress, native kill/pause | Unauthorized messages rejected; control works under load; local diagnostics reviewed |
-| 4 — verified capabilities | Registered low-risk workflows, separate consent and execution broker, restricted workers where required | Negative authorization and stale-target tests; reconcile unknown outcomes; no arbitrary model shell |
-| 5 — persistence | Local episode/goal/receipt schema, retention and correction/deletion | Recovery tests; no raw sensor persistence; bounded data |
-| 6 — L1 | Pinned local inference adapters and private semantic consolidation | Local-only routing and failure tests; no capture stall or remote fallback |
-| 7 — L2 | Context compiler and release gateway | Disclosure denial and provenance tests; destination/budget checks |
-| 8 — learning | Validated procedural workflows, preferences and prospective memory | Reusable versioned skills never expand permissions |
-
-The first real host vertical slice should be **registered project focus -> world projection -> explicit status command -> non-authorizing verification proposal**. Next add one carefully reviewed verification workflow with an actual receipt. Do not move into model integration merely because a model is available. First establish that the deterministic layer gives useful results and that the bridge behaves correctly under restart, disconnect and overload.
-
-### Recommended integration tests beyond the included unit tests
-
-- Native pause invalidates producer state even if BEAM is dead; lock and private contexts fail closed; no sensitive diagnostic stream enters Jarvis.
-- Native/host contract fixtures verify version and direction, invalid/oversize input, stale sessions and limits; no unsafe atom creation from external strings.
-- Transport loss triggers a visible stale projection and a complete resync; reconnection cannot revive previous authority.
-- Every host view is projected to its intended audience; rejected data cannot appear in logs or UI.
-- With actual execution added, test consent expiry, argument mismatch, target change, duplicated request, cancellation, crash during effect and restart reconciliation.
-- With inference added, use fake backends to test disabled, local-only, unavailable, and denied egress modes; test indirect prompt injection with harmless synthetic content.
-
-## 9. Handoff to the Nook repository
-
-Recommended starting dependency during local development:
-
-```elixir
-# examples/desktop/mix.exs -- adjust path for checkout arrangement
-{:jarvis, path: System.fetch_env!("JARVIS_APP_PATH")}
-```
-
-Or, after the repo exists, a pinned Git dependency with `subdir: "apps/jarvis"` (full checkout, not `sparse`, because sibling components are required). Mix 1.18 documents `subdir` and path dependencies: <https://mix.hexdocs.pm/1.18.0/Mix.Tasks.Deps.html>. After publication, switch to a verified version requirement and lockfile.
-
-Host supervision should start `{Jarvis, name: NookDesktop.Jarvis, sources: ["desktop"], projects: configured_ids}` before the host adapter begins admitting observations. Adapter restart or native connection replacement must obtain a fresh Jarvis generation. If the Jarvis worker restarts, its state is intentionally volatile: host must detect replacement, reconnect and resubmit only current normalized state, not replay unbounded historical capture. Keep the native transport endpoint and diagnostic dashboard separate from Jarvis's library API. Use a fake host and fake Jarvis at the respective seams so the two repositories can evolve independently.
-
-**Release blocker:** Compile and test this starter on your actual toolchain. Then implement the minimized and authenticated native bridge in Menu Nook. Do not interpret the reserved behaviours, inert proposal values or disabled cognition interface as production authorization, persistence or inference functionality.
-
-The central design remains: **Nook embodies Jarvis; the bundled Elixir application mediates its host; Jarvis owns its deterministic cognitive state; models provide replaceable reasoning.**
+MIT — Copyright (c) 2026 nshkrdotcom.

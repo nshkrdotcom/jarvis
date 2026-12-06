@@ -31,14 +31,18 @@ defmodule Jarvis.MixProject do
   defp staged?, do: File.dir?(Path.join(__DIR__, "core/jarvis_core/lib"))
 
   defp deps do
-    if staged?(), do: [{:ex_doc, "~> 0.40.5", only: :dev, runtime: false}], else: []
+    runtime = [{:inference, "0.6.0"}, {:exqlite, "0.40.0", optional: true}]
+
+    if staged?(),
+      do: runtime ++ [{:ex_doc, "~> 0.40.5", only: :dev, runtime: false}],
+      else: runtime
   end
 
   defp package do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib core assets mix.exs README.md LICENSE CHANGELOG.md)
+      files: ~w(lib core assets examples mix.exs README.md LICENSE CHANGELOG.md)
     ]
   end
 

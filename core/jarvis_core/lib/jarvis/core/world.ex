@@ -1,35 +1,17 @@
 defmodule Jarvis.Core.World do
-  @moduledoc """
-  Pure, bounded world-state reducer. Every operation takes explicit state and
-  (when relevant) a monotonic clock value. No side effects or host dependencies.
-
-  Only runtime-registered sources and projects are represented. A gap makes
-  the previous focus uncertain; only a fresh session observation restores it.
-  """
-  alias Jarvis.{Capability, Contract, Episode, Observation, Proposal}
+  @moduledoc "Pure source state and observed-focus reducer; times are monotonic milliseconds."
+  alias Jarvis.{Contract, Episode, Observation, Proposal}
   alias Jarvis.Core.Policy
 
-  @max_sources 32
-  @max_projects 256
-  @max_episodes 256
-  @default_episodes 64
-
-  defstruct mode: :running,
-            projects: MapSet.new(),
-            streams: %{},
-            episodes: [],
-            episode_limit: @default_episodes
-
+  defstruct mode: :running, projects: MapSet.new(), streams: %{}, episodes: [], episode_limit: 64
   @type t :: %__MODULE__{}
 
-  @spec new(keyword()) :: {:ok, t()} | {:error, :invalid_configuration}
   def new(opts) when is_list(opts) do
     sources = Keyword.get(opts, :sources, [])
     projects = Keyword.get(opts, :projects, [])
-    limit = Keyword.get(opts, :episode_limit, @default_episodes)
+    limit = Keyword.get(opts, :episode_limit, 64)
 
-    if valid_ids?(sources, @max_sources) and valid_ids?(projects, @max_projects) and
-         is_integer(limit) and limit in 0..@max_episodes do
+    if valid_ids?(sources, 32) and valid_ids?(projects, 256) and limit in 0..256 do
       {:ok,
        %__MODULE__{
          projects: MapSet.new(projects),
@@ -43,118 +25,125 @@ defmodule Jarvis.Core.World do
 
   def new(_), do: {:error, :invalid_configuration}
 
-  @spec connect(t(), term(), term(), integer()) :: {:ok, t()} | {:error, atom()}
-  def connect(%__MODULE__{mode: :paused}, _, _, _), do: {:error, :paused}
+  def connect(%{mode: :paused}, _, _, _), do: {:error, :paused}
 
-  def connect(%__MODULE__{} = world, source_id, generation, now) when is_integer(now) do
+  def connect(world, id, generation, now) do
     with true <- Contract.id?(generation) || {:error, :invalid_generation},
-         {:ok, previous} <- fetch_stream(world, source_id) do
-      if previous.generation == generation do
-        {:error, :generation_reused}
-      else
-        world = finish(world, source_id, previous, now, :reconnect)
-        {:ok, put_stream(world, source_id, %{stream() | generation: generation})}
-      end
+         {:ok, s} <- fetch(world, id),
+         true <- s.generation != generation || {:error, :generation_reused} do
+      world = close(world, id, s, s.last_seen_at_ms || now, :reconnect)
+      {:ok, put(world, id, %{stream() | generation: generation, last_seen_at_ms: now})}
     end
   end
 
-  @spec disconnect(t(), term(), term(), integer()) :: {:ok, t()} | {:error, atom()}
-  def disconnect(%__MODULE__{} = world, source_id, generation, now) when is_integer(now) do
-    with {:ok, current} <- fetch_stream(world, source_id),
-         :ok <- match_generation(current, generation) do
-      world = finish(world, source_id, current, now, :disconnect)
-      {:ok, put_stream(world, source_id, disconnected(current))}
+  def disconnect(world, id, generation, now) do
+    with {:ok, s} <- fetch(world, id), :ok <- generation(s, generation) do
+      world = close(world, id, s, s.last_seen_at_ms || now, :disconnect)
+      {:ok, put(world, id, %{stream() | last_seen_at_ms: s.last_seen_at_ms, missing: s.missing})}
     end
   end
 
-  @spec ingest(t(), term(), integer()) :: {:ok, t()} | {:error, atom()}
-  def ingest(%__MODULE__{mode: :paused}, _, _), do: {:error, :paused}
+  def ingest(%{mode: :paused}, _, _), do: {:error, :paused}
 
-  def ingest(%__MODULE__{} = world, observation, now) when is_integer(now) do
+  def ingest(world, observation, now) do
     with :ok <- Policy.observation(observation, world.projects),
-         {:ok, current} <- fetch_stream(world, observation.source_id),
-         :ok <- match_generation(current, observation.generation),
-         :ok <- ordered(current, observation.sequence) do
-      {world, current} = account_for_gap(world, current, observation, now)
-      {world, current} = apply_observation(world, current, observation, now)
-      current = %{current | last_sequence: observation.sequence, last_seen_at_ms: now}
-      {:ok, put_stream(world, observation.source_id, current)}
+         {:ok, s} <- fetch(world, observation.source_id),
+         :ok <- generation(s, observation.generation),
+         true <- observation.sequence > s.last_sequence || {:error, :stale_sequence} do
+      id = observation.source_id
+      missing = observation.sequence - s.last_sequence - 1
+
+      {world, s} =
+        if missing > 0 do
+          {close(world, id, s, s.last_seen_at_ms || now, :gap),
+           %{stream() | generation: s.generation, missing: s.missing + missing}}
+        else
+          {world, s}
+        end
+
+      {world, s} = apply_observation(world, id, s, observation, now)
+      s = %{s | last_sequence: observation.sequence, last_seen_at_ms: now}
+      {:ok, put(world, id, s)}
     end
   end
 
-  @spec pause(t(), integer()) :: t()
-  def pause(%__MODULE__{} = world, now) when is_integer(now) do
-    world.streams
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.reduce(%{world | mode: :paused}, fn {id, current}, acc ->
-      acc
-      |> finish(id, current, now, :paused)
-      |> put_stream(id, disconnected(current))
+  def expire(world, now, ttl) do
+    Enum.reduce(world.streams, world, fn {id, s}, acc ->
+      if s.generation && is_integer(s.last_seen_at_ms) && now - s.last_seen_at_ms >= ttl do
+        {:ok, next} = disconnect(acc, id, s.generation, now)
+        next
+      else
+        acc
+      end
     end)
   end
 
-  @spec resume(t()) :: t()
-  def resume(%__MODULE__{} = world), do: %{world | mode: :running}
+  def pause(world, now) do
+    Enum.reduce(world.streams, %{world | mode: :paused}, fn {id, s}, acc ->
+      close(acc, id, s, s.last_seen_at_ms || now, :paused)
+      |> put(id, stream())
+    end)
+  end
 
-  @spec command(t(), term()) :: {:ok, map() | Proposal.t()} | {:error, atom()}
-  def command(%__MODULE__{} = world, command) do
+  def resume(world), do: %{world | mode: :running}
+
+  def command(world, command) do
     with :ok <- Policy.command(command, world.projects) do
       case command.kind do
         :project_status ->
-          focused_sources =
-            world.streams
-            |> Enum.filter(fn {_id, stream} -> stream.project_id == command.project_id end)
-            |> Enum.map(&elem(&1, 0))
-            |> Enum.sort()
+          sources =
+            for {id, s} <- world.streams,
+                s.started_at_ms != nil and s.project_id == command.project_id,
+                do: id
 
           {:ok,
-           %{project_id: command.project_id, focused_sources: focused_sources, mode: world.mode}}
+           %{
+             project_id: command.project_id,
+             focused_sources: Enum.sort(sources),
+             mode: world.mode
+           }}
 
         :propose_verification when world.mode == :running ->
-          {:ok, capability} = Capability.lookup("project.verify")
-
           {:ok,
            %Proposal{
              request_id: command.request_id,
-             capability_id: capability.id,
-             capability_version: capability.version,
+             capability_id: "project.verify",
+             capability_version: 0,
              arguments: %{project_id: command.project_id}
            }}
 
-        :propose_verification ->
+        _ ->
           {:error, :paused}
       end
     end
   end
 
-  @spec snapshot(t()) :: map()
-  def snapshot(%__MODULE__{} = world) do
+  def snapshot(world) do
     sources =
-      Map.new(world.streams, fn {id, current} ->
+      Map.new(world.streams, fn {id, s} ->
         {id,
          %{
-           connected?: not is_nil(current.generation),
-           session: current.session,
-           project_id: current.project_id,
-           engaged: current.engaged,
-           last_sequence: current.last_sequence,
-           last_seen_at_ms: current.last_seen_at_ms,
-           missing_observations: current.missing
+           connected?: s.generation != nil,
+           session: s.session,
+           project_id: s.project_id,
+           engaged: s.engaged,
+           observing_focus?: s.started_at_ms != nil,
+           last_sequence: s.last_sequence,
+           last_seen_at_ms: s.last_seen_at_ms,
+           missing_observations: s.missing
          }}
       end)
 
     %{mode: world.mode, sources: sources, episodes: world.episodes}
   end
 
-  defp valid_ids?(ids, max) when is_list(ids) do
-    length(ids) <= max and Enum.all?(ids, &Contract.id?/1) and
-      MapSet.size(MapSet.new(ids)) == length(ids)
-  end
+  defp valid_ids?(ids, max),
+    do:
+      is_list(ids) and length(ids) <= max and Enum.all?(ids, &Contract.id?/1) and
+        Enum.uniq(ids) == ids
 
-  defp valid_ids?(_, _), do: false
-
-  defp stream do
-    %{
+  defp stream,
+    do: %{
       generation: nil,
       last_sequence: 0,
       last_seen_at_ms: nil,
@@ -164,92 +153,73 @@ defmodule Jarvis.Core.World do
       started_at_ms: nil,
       engaged: nil
     }
-  end
 
-  defp disconnected(current),
-    do: %{
-      stream()
-      | last_sequence: current.last_sequence,
-        missing: current.missing,
-        last_seen_at_ms: current.last_seen_at_ms
-    }
-
-  defp fetch_stream(world, id) do
+  defp fetch(world, id) do
     case Map.fetch(world.streams, id) do
-      {:ok, current} -> {:ok, current}
+      {:ok, s} -> {:ok, s}
       :error -> {:error, :unknown_source}
     end
   end
 
-  defp match_generation(%{generation: nil}, _), do: {:error, :disconnected}
-  defp match_generation(%{generation: generation}, generation), do: :ok
-  defp match_generation(_, _), do: {:error, :stale_generation}
+  defp generation(%{generation: nil}, _), do: {:error, :disconnected}
+  defp generation(%{generation: g}, g), do: :ok
+  defp generation(_, _), do: {:error, :stale_generation}
+  defp put(world, id, s), do: %{world | streams: Map.put(world.streams, id, s)}
 
-  defp ordered(%{last_sequence: last}, seq) when seq > last, do: :ok
-  defp ordered(_, _), do: {:error, :stale_sequence}
-
-  defp put_stream(world, id, current), do: %{world | streams: Map.put(world.streams, id, current)}
-
-  defp account_for_gap(world, current, observation, now) do
-    missing = observation.sequence - current.last_sequence - 1
-
-    if missing > 0 do
-      world = finish(world, observation.source_id, current, current.last_seen_at_ms || now, :gap)
-      current = %{clear_focus(current) | missing: current.missing + missing, session: :unknown}
-      {world, current}
+  defp apply_observation(world, id, s, %Observation{kind: :session, data: %{state: state}}, now) do
+    if state == :active do
+      {world, %{s | session: :active}}
     else
-      {world, current}
-    end
-  end
-
-  defp apply_observation(world, current, %Observation{kind: :session, data: %{state: :active}}, _) do
-    {world, %{current | session: :active}}
-  end
-
-  defp apply_observation(
-         world,
-         current,
-         %Observation{kind: :session, data: %{state: state}} = obs,
-         now
-       ) do
-    world = finish(world, obs.source_id, current, now, :session_inactive)
-    {world, %{clear_focus(current) | session: state}}
-  end
-
-  defp apply_observation(
-         world,
-         %{session: :active} = current,
-         %Observation{kind: :workspace, data: %{project_id: id}} = obs,
-         now
-       ) do
-    if current.project_id == id do
-      {world, current}
-    else
-      world = finish(world, obs.source_id, current, now, :workspace_changed)
-      {world, %{clear_focus(current) | project_id: id, started_at_ms: if(id, do: now, else: nil)}}
+      {close(world, id, s, now, :session_inactive),
+       %{s | session: state, engaged: nil, started_at_ms: nil, project_id: nil}}
     end
   end
 
   defp apply_observation(
          world,
-         %{session: :active} = current,
+         id,
+         %{session: :active} = s,
+         %Observation{kind: :workspace, data: %{project_id: project}},
+         now
+       ) do
+    if s.project_id == project do
+      {world, s}
+    else
+      {close(world, id, s, now, :workspace_changed),
+       %{
+         s
+         | project_id: project,
+           started_at_ms: if(project && s.engaged == true, do: now, else: nil)
+       }}
+    end
+  end
+
+  defp apply_observation(
+         world,
+         id,
+         %{session: :active} = s,
          %Observation{kind: :activity, data: %{engaged: engaged}},
-         _
+         now
        ) do
-    {world, %{current | engaged: engaged}}
+    if engaged do
+      {world,
+       %{
+         s
+         | engaged: true,
+           started_at_ms: if(s.project_id, do: s.started_at_ms || now, else: nil)
+       }}
+    else
+      {close(world, id, s, now, :idle), %{s | engaged: false, started_at_ms: nil}}
+    end
   end
 
-  # A valid observation still advances the stream sequence while inactive,
-  # but cannot create focus or engagement until session state is restored.
-  defp apply_observation(world, current, _, _), do: {world, current}
+  defp apply_observation(world, _, s, _, _), do: {world, s}
 
-  defp clear_focus(current), do: %{current | project_id: nil, started_at_ms: nil, engaged: nil}
-
-  defp finish(world, id, %{project_id: project, started_at_ms: start}, now, reason)
-       when is_binary(project) and is_integer(start) do
+  defp close(world, id, %{project_id: p, started_at_ms: start}, now, reason)
+       when is_binary(p) and is_integer(start) do
     episode = %Episode{
       source_id: id,
-      project_id: project,
+      project_id: p,
       started_at_ms: start,
       ended_at_ms: max(start, now),
       reason: reason
@@ -258,5 +228,5 @@ defmodule Jarvis.Core.World do
     %{world | episodes: Enum.take([episode | world.episodes], world.episode_limit)}
   end
 
-  defp finish(world, _, _, _, _), do: world
+  defp close(world, _, _, _, _), do: world
 end
