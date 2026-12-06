@@ -6,7 +6,8 @@ defmodule Jarvis.Episode do
   @enforce_keys [:source_id, :project_id, :started_at_ms, :ended_at_ms, :reason]
   defstruct @enforce_keys
 
-  @type reason :: :workspace_changed | :session_inactive | :gap | :disconnect | :paused | :reconnect
+  @type reason ::
+          :workspace_changed | :session_inactive | :gap | :disconnect | :paused | :reconnect
   @type t :: %__MODULE__{
           source_id: String.t(),
           project_id: String.t(),

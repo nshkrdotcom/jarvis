@@ -14,7 +14,11 @@ defmodule Jarvis.Core.World do
   @max_episodes 256
   @default_episodes 64
 
-  defstruct mode: :running, projects: MapSet.new(), streams: %{}, episodes: [], episode_limit: @default_episodes
+  defstruct mode: :running,
+            projects: MapSet.new(),
+            streams: %{},
+            episodes: [],
+            episode_limit: @default_episodes
 
   @type t :: %__MODULE__{}
 
@@ -103,7 +107,8 @@ defmodule Jarvis.Core.World do
             |> Enum.map(&elem(&1, 0))
             |> Enum.sort()
 
-          {:ok, %{project_id: command.project_id, focused_sources: focused_sources, mode: world.mode}}
+          {:ok,
+           %{project_id: command.project_id, focused_sources: focused_sources, mode: world.mode}}
 
         :propose_verification when world.mode == :running ->
           {:ok, capability} = Capability.lookup("project.verify")
@@ -162,7 +167,12 @@ defmodule Jarvis.Core.World do
   end
 
   defp disconnected(current),
-    do: %{stream() | last_sequence: current.last_sequence, missing: current.missing, last_seen_at_ms: current.last_seen_at_ms}
+    do: %{
+      stream()
+      | last_sequence: current.last_sequence,
+        missing: current.missing,
+        last_seen_at_ms: current.last_seen_at_ms
+    }
 
   defp fetch_stream(world, id) do
     case Map.fetch(world.streams, id) do
@@ -196,12 +206,22 @@ defmodule Jarvis.Core.World do
     {world, %{current | session: :active}}
   end
 
-  defp apply_observation(world, current, %Observation{kind: :session, data: %{state: state}} = obs, now) do
+  defp apply_observation(
+         world,
+         current,
+         %Observation{kind: :session, data: %{state: state}} = obs,
+         now
+       ) do
     world = finish(world, obs.source_id, current, now, :session_inactive)
     {world, %{clear_focus(current) | session: state}}
   end
 
-  defp apply_observation(world, %{session: :active} = current, %Observation{kind: :workspace, data: %{project_id: id}} = obs, now) do
+  defp apply_observation(
+         world,
+         %{session: :active} = current,
+         %Observation{kind: :workspace, data: %{project_id: id}} = obs,
+         now
+       ) do
     if current.project_id == id do
       {world, current}
     else
@@ -210,7 +230,12 @@ defmodule Jarvis.Core.World do
     end
   end
 
-  defp apply_observation(world, %{session: :active} = current, %Observation{kind: :activity, data: %{engaged: engaged}}, _) do
+  defp apply_observation(
+         world,
+         %{session: :active} = current,
+         %Observation{kind: :activity, data: %{engaged: engaged}},
+         _
+       ) do
     {world, %{current | engaged: engaged}}
   end
 

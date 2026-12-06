@@ -44,9 +44,11 @@ defmodule Jarvis.Runtime do
 
   def handle_call(:snapshot, _from, state), do: {:reply, World.snapshot(state.world), state}
 
-  def handle_call(:pause, _from, state), do: {:reply, :ok, %{state | world: World.pause(state.world, state.clock.())}}
+  def handle_call(:pause, _from, state),
+    do: {:reply, :ok, %{state | world: World.pause(state.world, state.clock.())}}
 
-  def handle_call(:resume, _from, state), do: {:reply, :ok, %{state | world: World.resume(state.world)}}
+  def handle_call(:resume, _from, state),
+    do: {:reply, :ok, %{state | world: World.resume(state.world)}}
 
   def handle_call(_, _from, state), do: {:reply, {:error, :unknown_request}, state}
 

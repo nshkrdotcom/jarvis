@@ -24,7 +24,7 @@ defmodule Jarvis.MixProject do
   def application, do: [extra_applications: [:logger, :crypto]]
 
   defp source_paths do
-    root = if staged?(), do: "core", else: "../../core"
+    root = if staged?(), do: "core", else: Path.expand("../../core", __DIR__)
     ["lib" | Enum.map(@components, &Path.join([root, &1, "lib"]))]
   end
 
@@ -59,6 +59,8 @@ defmodule Jarvis.MixProject do
   end
 
   defp stage_required(_args) do
-    Mix.raise("Stage the package first: from the repository root run elixir scripts/stage_hex.exs")
+    Mix.raise(
+      "Stage the package first: from the repository root run elixir scripts/stage_hex.exs"
+    )
   end
 end

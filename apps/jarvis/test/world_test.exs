@@ -10,7 +10,13 @@ defmodule Jarvis.Core.WorldTest do
   end
 
   defp obs(seq, kind, data, generation \\ "g1") do
-    %Observation{source_id: "desktop", generation: generation, sequence: seq, kind: kind, data: data}
+    %Observation{
+      source_id: "desktop",
+      generation: generation,
+      sequence: seq,
+      kind: kind,
+      data: data
+    }
   end
 
   defp apply!(world, seq, kind, data, now) do
@@ -36,7 +42,12 @@ defmodule Jarvis.Core.WorldTest do
 
     result = replay.()
     assert result == replay.()
-    assert [%Episode{project_id: "nook", reason: :session_inactive} = first, %Episode{project_id: "jarvis"}] = result.episodes
+
+    assert [
+             %Episode{project_id: "nook", reason: :session_inactive} = first,
+             %Episode{project_id: "jarvis"}
+           ] = result.episodes
+
     assert Episode.duration_ms(first) == 10
     assert World.snapshot(result).sources["desktop"].project_id == nil
   end
@@ -51,17 +62,27 @@ defmodule Jarvis.Core.WorldTest do
     assert snapshot.sources["desktop"].session == :unknown
     assert snapshot.sources["desktop"].project_id == nil
     assert [%Episode{reason: :gap, ended_at_ms: 20}] = snapshot.episodes
-    assert {:error, :stale_sequence} = World.ingest(world, obs(6, :activity, %{engaged: true}), 101)
+
+    assert {:error, :stale_sequence} =
+             World.ingest(world, obs(6, :activity, %{engaged: true}), 101)
+
     world = apply!(world, 7, :session, %{state: :active}, 102)
     world = apply!(world, 8, :workspace, %{project_id: "jarvis"}, 103)
     assert World.snapshot(world).sources["desktop"].project_id == "jarvis"
   end
 
   test "rejects extra fields, unregistered projects and stale generations", %{world: world} do
-    assert {:error, :invalid_observation} = World.ingest(world, obs(1, :activity, %{engaged: true, text: "synthetic"}), 0)
+    assert {:error, :invalid_observation} =
+             World.ingest(world, obs(1, :activity, %{engaged: true, text: "synthetic"}), 0)
+
     assert {:error, :invalid_observation} = World.ingest(world, obs(1, :keyboard, %{}), 0)
-    assert {:error, :unknown_project} = World.ingest(world, obs(1, :workspace, %{project_id: "unknown"}), 0)
-    assert {:error, :stale_generation} = World.ingest(world, obs(1, :session, %{state: :active}, "old"), 0)
+
+    assert {:error, :unknown_project} =
+             World.ingest(world, obs(1, :workspace, %{project_id: "unknown"}), 0)
+
+    assert {:error, :stale_generation} =
+             World.ingest(world, obs(1, :session, %{state: :active}, "old"), 0)
+
     assert {:error, :invalid_observation} = World.ingest(world, %{kind: :session}, 0)
     assert World.snapshot(world).sources["desktop"].last_sequence == 0
   end
@@ -74,7 +95,14 @@ defmodule Jarvis.Core.WorldTest do
 
   test "commands produce proposals but cannot authorize effects", %{world: world} do
     command = %Command{request_id: "req-1", kind: :propose_verification, project_id: "nook"}
-    assert {:ok, %Proposal{capability_id: "project.verify", capability_version: 1, arguments: %{project_id: "nook"}} = proposal} = World.command(world, command)
+
+    assert {:ok,
+            %Proposal{
+              capability_id: "project.verify",
+              capability_version: 1,
+              arguments: %{project_id: "nook"}
+            } = proposal} = World.command(world, command)
+
     assert {:error, :effects_disabled} = Policy.effect(proposal)
     assert {:error, :disclosure_disabled} = Policy.disclosure(%{})
     assert {:error, :paused} = world |> World.pause(1) |> World.command(command)

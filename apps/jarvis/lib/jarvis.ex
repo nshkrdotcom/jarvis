@@ -42,7 +42,8 @@ defmodule Jarvis do
   def snapshot(server), do: GenServer.call(server, :snapshot)
 
   @doc "Resolve a typed command to read-only information or a non-authorizing proposal."
-  @spec command(server(), Jarvis.Command.t()) :: {:ok, map() | Jarvis.Proposal.t()} | {:error, atom()}
+  @spec command(server(), Jarvis.Command.t()) ::
+          {:ok, map() | Jarvis.Proposal.t()} | {:error, atom()}
   def command(server, command), do: GenServer.call(server, {:command, command})
 
   @doc "Stop admitting observations and proposals; invalidate source generations."
