@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Prioritize pending tray intents over transport-only receipts and make
+  repeated notification acknowledgments idempotent.
+
 - Add project recall, observed focus and source heartbeat recovery.
 - Introduce atomic SQLite persistence, operation deduplication, receipts and
   durable reminders with a generic presentation outbox.

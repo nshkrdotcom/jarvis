@@ -94,6 +94,77 @@ defmodule Jarvis.StorageTest do
     end
   end
 
+  test "pending reminders are not starved by a full window of transport-only receipts" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "jarvis-outbox-" <> Integer.to_string(System.unique_integer([:positive]))
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "profile.sqlite3")
+    assert {:ok, db} = SQLite.open(path)
+    assert {:ok, data} = SQLite.load(db)
+    data = Ledger.enroll(data, "nook")
+
+    data =
+      Enum.reduce(1..101, data, fn n, acc ->
+        id = "rem-" <> String.pad_leading(Integer.to_string(n), 3, "0")
+
+        assert {:ok, acc} =
+                 Ledger.record(
+                   acc,
+                   "reminder.create",
+                   %{
+                     "project_id" => "nook",
+                     "label" => "private fixture",
+                     "due_at_ms" => 200,
+                     "timezone" => "UTC"
+                   },
+                   id,
+                   100
+                 )
+
+        acc
+      end)
+
+    data = Ledger.fire_due(data, 201)
+
+    data =
+      Enum.reduce(1..100, data, fn n, acc ->
+        id = "rem-" <> String.pad_leading(Integer.to_string(n), 3, "0")
+        assert {:ok, acc} = Ledger.ack(acc, id, "delivered_to_host", 202)
+        acc
+      end)
+
+    assert {:ok, ^db} = SQLite.save(db, 0, Ledger.bump(data))
+    assert :ok = SQLite.close(db)
+    opts = [projects: ["nook"], store: {SQLite, path}]
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, [%{"id" => "rem-101", "delivery" => "pending"} | rest]} =
+               Jarvis.outbox(server)
+
+      assert length(rest) == 99
+      assert Enum.all?(rest, &(&1["delivery"] == "delivered_to_host"))
+      assert :ok = Jarvis.acknowledge_notification(server, "rem-101", "displayed")
+    after
+      GenServer.stop(server)
+    end
+
+    {:ok, restarted} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, events} = Jarvis.outbox(restarted)
+      assert length(events) == 100
+      refute Enum.any?(events, &(&1["id"] == "rem-101"))
+    after
+      GenServer.stop(restarted)
+    end
+  end
+
   test "recovery closes a durable incomplete focus marker at its recorded boundary" do
     data = Ledger.enroll(Ledger.new(), "nook")
 

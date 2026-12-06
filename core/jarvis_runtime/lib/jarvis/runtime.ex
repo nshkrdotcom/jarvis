@@ -391,7 +391,9 @@ defmodule Jarvis.Runtime do
             (event["delivery"] != "displayed" and reminder) &&
               MapSet.member?(state.world.projects, reminder["project_id"])
           end)
-          |> Enum.sort_by(& &1["id"])
+          # A tray may accept transport without ever confirming display. Do not
+          # let those outstanding receipts monopolize the bounded pull window.
+          |> Enum.sort_by(&{&1["delivery"] != "pending", &1["id"]})
           |> Enum.take(100)
 
         {:ok, events}

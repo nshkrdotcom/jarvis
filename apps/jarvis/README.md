@@ -143,7 +143,9 @@ arguments are `project_id`, `label`, `due_at_ms` (UTC epoch milliseconds) and
 `timezone` (display zone). Resolve ambiguous civil times in the host before
 showing the approval. The runtime schedules due reminders and atomically records
 an inbox item and generic tray outbox event. The host acknowledges transport and
-actual presentation separately. See `Jarvis.outbox/1` and
+actual presentation separately. Pending transport events take priority over
+transport-only acknowledgments in the bounded outbox pull. Duplicate or older
+acknowledgments do not rewrite the durable evidence. See `Jarvis.outbox/1` and
 `Jarvis.acknowledge_notification/3`.
 
 ## Enable local inference

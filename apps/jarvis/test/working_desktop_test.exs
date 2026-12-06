@@ -162,8 +162,20 @@ defmodule Jarvis.WorkingDesktopTest do
 
     refute inspect(event) =~ "private label"
     assert :ok = Jarvis.acknowledge_notification(server, "rem1", "delivered_to_host")
-    assert {:ok, [%{"delivery" => "delivered_to_host"}]} = Jarvis.outbox(server)
+    assert {:ok, [%{"delivery" => "delivered_to_host"} = accepted]} = Jarvis.outbox(server)
+    revision = Jarvis.snapshot(server).revision
+    Agent.update(clock, &(&1 + 1))
+    assert :ok = Jarvis.acknowledge_notification(server, "rem1", "delivered_to_host")
+    assert {:ok, [^accepted]} = Jarvis.outbox(server)
+    assert Jarvis.snapshot(server).revision == revision
+
     assert :ok = Jarvis.acknowledge_notification(server, "rem1", "displayed")
+    assert {:ok, []} = Jarvis.outbox(server)
+    revision = Jarvis.snapshot(server).revision
+    Agent.update(clock, &(&1 + 1))
+    assert :ok = Jarvis.acknowledge_notification(server, "rem1", "delivered_to_host")
+    assert :ok = Jarvis.acknowledge_notification(server, "rem1", "displayed")
+    assert Jarvis.snapshot(server).revision == revision
     assert {:ok, []} = Jarvis.outbox(server)
   end
 

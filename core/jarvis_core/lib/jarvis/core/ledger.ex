@@ -242,6 +242,9 @@ defmodule Jarvis.Core.Ledger do
       %{"delivery" => "displayed"} ->
         {:ok, data}
 
+      %{"delivery" => ^status} ->
+        {:ok, data}
+
       _ ->
         {:ok,
          data
