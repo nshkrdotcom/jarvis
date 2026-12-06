@@ -1,0 +1,31 @@
+# Mix / BEAM artifacts (apply in every project, including future subprojects)
+_build/
+deps/
+cover/
+doc/
+.elixir_ls/
+.elixir_tools/
+.mix/
+*.beam
+*.ez
+erl_crash.dump
+*.crashdump
+
+# Repository-local package staging
+/dist/
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local.exs
+
+# Editor and OS artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Keep mix.lock, config, sources, assets, tests and docs in version control.

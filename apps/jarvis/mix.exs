@@ -1,0 +1,64 @@
+defmodule Jarvis.MixProject do
+  use Mix.Project
+
+  @version "0.1.0"
+  @source_url "https://github.com/nshkrdotcom/jarvis"
+  @components ~w(jarvis_contracts jarvis_core jarvis_runtime jarvis_cognition)
+
+  def project do
+    [
+      app: :jarvis,
+      version: @version,
+      elixir: "~> 1.18",
+      start_permanent: Mix.env() == :prod,
+      elixirc_paths: source_paths(),
+      deps: [],
+      description: "Platform-independent deterministic cognitive runtime for Elixir hosts.",
+      package: package(),
+      docs: docs(),
+      aliases: aliases()
+    ]
+  end
+
+  # Hosts own the lifecycle. Nothing starts merely because the dependency is loaded.
+  def application, do: [extra_applications: [:logger, :crypto]]
+
+  defp source_paths do
+    root = if staged?(), do: "core", else: "../../core"
+    ["lib" | Enum.map(@components, &Path.join([root, &1, "lib"]))]
+  end
+
+  defp staged?, do: File.dir?(Path.join(__DIR__, "core/jarvis_core/lib"))
+
+  defp package do
+    [
+      licenses: ["MIT"],
+      links: %{"GitHub" => @source_url},
+      files: ~w(lib core assets mix.exs README.md LICENSE CHANGELOG.md)
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      logo: "assets/jarvis.svg",
+      source_url: @source_url,
+      source_ref: "v#{@version}",
+      extras: ["README.md", "CHANGELOG.md", "LICENSE"]
+    ]
+  end
+
+  # A source checkout compiles sibling components. Publishing must use the
+  # self-contained staged layout so Hex never ships an incomplete source tree.
+  defp aliases do
+    if staged?() do
+      []
+    else
+      ["hex.build": [&stage_required/1], "hex.publish": [&stage_required/1]]
+    end
+  end
+
+  defp stage_required(_args) do
+    Mix.raise("Stage the package first: from the repository root run elixir scripts/stage_hex.exs")
+  end
+end
