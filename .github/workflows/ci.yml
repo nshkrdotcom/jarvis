@@ -17,7 +17,13 @@ jobs:
         with:
           otp-version: '27'
           elixir-version: '1.18'
+      - name: Run workspace checks through Blitz
+        if: runner.os == 'Linux'
+        run: |
+          mix setup --locked
+          mix quality
       - name: Compile and test source checkout
+        if: runner.os == 'Windows'
         working-directory: apps/jarvis
         run: |
           mix deps.get --check-locked

@@ -18,15 +18,19 @@ This repository uses a poncho layout: one public Mix library and reusable source
 ## Developer checks
 
 From the repository root, run `mix format` to format the workspace. Blitz runs
-the application checks in its own Mix project.
+the application checks inside `apps/jarvis`, using that project's dependencies and build artifacts.
 
 ```sh
-mix deps.get
-(cd apps/jarvis && mix deps.get)
-mix blitz.workspace format
-mix blitz.workspace compile
-mix blitz.workspace test
+mix setup --locked
+mix test
+mix quality
 ```
+
+`mix setup` fetches workspace, application, and maintainer dependencies. `mix test`
+runs the Jarvis suite with warnings treated as errors. Test arguments go to the app,
+for example `mix test --project apps/jarvis -- test/world_test.exs`. `mix quality`
+checks formatting, compiles with warnings as errors, and runs the suite.
+`mix quality --release` also compiles in production mode.
 
 Weld verifies the self-contained package produced by the existing staging
 script. Use a fresh staging directory outside the Git checkout so Weld sees
