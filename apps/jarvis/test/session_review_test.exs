@@ -3,6 +3,15 @@ defmodule Jarvis.SessionReviewTest do
   alias Jarvis.Core.Review
   alias Jarvis.Host.Stream
 
+  test "project setup works while native activity and reviews remain paused" do
+    server = start_supervised!({Jarvis, sources: ["desktop"]})
+
+    assert :ok = Jarvis.pause(server)
+    assert :ok = Jarvis.enroll_project(server, "work")
+    assert Jarvis.snapshot(server).mode == :paused
+    assert {:error, :paused} = Jarvis.review(server, "work", nil, :manual)
+  end
+
   test "grouped idle closes a qualified session once and keeps deterministic evidence" do
     clock = start_supervised!({Agent, fn -> 1_700_000_000_000 end})
     read = fn -> Agent.get(clock, & &1) end

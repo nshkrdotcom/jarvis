@@ -348,7 +348,8 @@ defmodule Jarvis.Runtime do
   end
 
   def handle_call({:enroll, id}, _from, state) do
-    with :ok <- running(state),
+    # Enrollment changes the project catalog without resuming activity or jobs.
+    with true <- state.storage_ok? || {:error, :store_unavailable},
          true <- Contract.id?(id) || {:error, :invalid_project},
          true <-
            (MapSet.member?(state.world.projects, id) or MapSet.size(state.world.projects) < 256) ||
