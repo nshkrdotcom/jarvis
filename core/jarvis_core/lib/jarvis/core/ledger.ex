@@ -11,13 +11,23 @@ defmodule Jarvis.Core.Ledger do
       "revision" => 0,
       "episodes" => [],
       "open_focus" => %{},
+      "review_sessions" => %{},
       "profile" => nil
     })
   end
 
+  # Existing schema-1 profiles migrate additively at the next atomic commit.
+  def normalize(data) when is_map(data), do: Map.put_new(data, "review_sessions", %{})
+  def normalize(data), do: data
+
   def valid?(data) do
-    Contract.keys?(data, @collections ++ ~w(schema revision episodes open_focus profile)) and
-      data["schema"] == 1 and
+    data = normalize(data)
+
+    Contract.keys?(
+      data,
+      @collections ++ ~w(schema revision episodes open_focus profile review_sessions)
+    ) and
+      data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
       is_integer(data["revision"]) and data["revision"] >= 0 and
       Enum.all?(@collections, fn k ->
         is_map(data[k]) and not is_struct(data[k]) and map_size(data[k]) <= @max_jobs
@@ -134,12 +144,15 @@ defmodule Jarvis.Core.Ledger do
   end
 
   def recover(data, now, episode_limit \\ 64) do
+    data = normalize(data)
+
     interrupted =
       data["open_focus"] |> Map.values() |> Enum.map(&Map.put(&1, "reason", "incomplete"))
 
     data =
       data
       |> Map.put("open_focus", %{})
+      |> Map.update!("review_sessions", &Jarvis.Core.Review.recover/1)
       |> update_in(["episodes"], fn episodes ->
         Enum.sort_by(interrupted ++ episodes, & &1["ended_at_ms"], :desc)
         |> Enum.take(episode_limit)

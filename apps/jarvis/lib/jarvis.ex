@@ -24,6 +24,19 @@ defmodule Jarvis do
   def recall(server, project), do: call(server, {:recall, project})
   @doc "Return bounded, durable closed activity intervals, newest first."
   def activity_history(server, project), do: call(server, {:activity_history, project})
+  @doc "Bounded semantic sessions, newest first. No raw input is retained."
+  def review_history(server, project), do: call(server, {:review_history, project})
+  def review_card(server, project), do: call(server, {:review_card, project})
+  @doc "Admit a manual cutoff or the current consent epoch's eligible automatic close."
+  def review(server, project, route, kind, note \\ nil),
+    do: call(server, {:review, project, route, kind, note})
+
+  def forget_session(server, project, session_id),
+    do: call(server, {:forget_session, project, session_id})
+
+  def prepare_review_checkpoint(server, operation_id, project, revision, text),
+    do: call(server, {:review_checkpoint, operation_id, project, revision, text})
+
   def scan(server, operation_id, project), do: call(server, {:scan, operation_id, project})
 
   def prepare(server, operation_id, capability, version, args),

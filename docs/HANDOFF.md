@@ -919,3 +919,17 @@ clear expansion seams. No claim of production isolation or successful runtime
 verification is made before the acceptance gates above pass.
 
 MIT — Copyright (c) 2026 nshkrdotcom.
+
+## Desktop session review candidate
+
+The portable runtime now exposes `review_history/2`, `review_card/2`,
+`review/4-5`, `forget_session/3` and `prepare_review_checkpoint/5`. Session
+reduction uses committed observations, anchored monotonic elapsed time, and
+bounded additive ledger records. The trusted desktop host admits automatic
+reviews from its existing activity poll. A deterministic card requires no
+model. The supervised complete-only worker accepts only structured, qualified
+local Ollixir or explicit test routes; it validates citations and output shape.
+Model prose and optional notes are volatile. Review checkpoint approval binds
+the edited text and current review revision, and ordinary job receipts remain
+idempotent. Source disconnection and pause invalidate review work. Run the full
+Elixir suite and packaged Windows qualification before relying on these paths.
