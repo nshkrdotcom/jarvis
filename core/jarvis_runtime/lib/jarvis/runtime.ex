@@ -246,10 +246,16 @@ defmodule Jarvis.Runtime do
                  review_source_live?(state, scope["source_id"], project) ||
                    {:error, :source_not_live},
                {:ok, step} <-
-                 normalize_step(state, "checkpoint.save", 1, %{
-                   "project_id" => project,
-                   "text" => text
-                 }) do
+                 normalize_step(
+                   state,
+                   "checkpoint.save",
+                   1,
+                   %{
+                     "project_id" => project,
+                     "text" => text
+                   },
+                   project
+                 ) do
             plan = %{
               kind: :single,
               project: project,
