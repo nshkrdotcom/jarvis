@@ -129,7 +129,7 @@ private project catalog. See [the reference scanner](examples/git_scan.exs).
 
 ## Project world model
 
-The versioned read-side world model builds on the existing deterministic source
+The versioned, continuously maintained world model builds on the existing deterministic source
 state and atomic ledger; it does not create a second database. `world_model/2,3`
 returns a project-scoped graph of entities, evidence-linked assertions,
 relations, retained episode/session references, reminder/receipt references,
@@ -149,11 +149,18 @@ omits note bodies, labels, raw input, source generations and paths. The host
 must protect this private view and discard cached views on deletion or scope
 change.
 
-`Jarvis.world_scan_proposal/3` offers a candidate when scan evidence is missing
-or stale, subject to configured scanner and capability policy. It does not
-execute anything. Call `Jarvis.prepare_proposal/2`, show the exact preview,
-and use `Jarvis.confirm/3` only after approval. Poll `Jarvis.job/2`, then refresh
-the model. Existing recall and legacy host behavior are unchanged.
+`Jarvis.world_changes/1,2` returns a bounded cursor/epoch change feed and
+project semantic revisions. `Jarvis.world_status/1` shows background attention.
+Automatic local interpretation is off by default. Configure a named structured
+local route at startup with `background_route: route.id`, or explicitly select it
+with `Jarvis.configure_background/2`. Pass `nil` to disable/cancel background work.
+New qualifying activity closures and material scans can trigger bounded local
+interpretation; accepted summaries and hypotheses are durable but unverified.
+
+`Jarvis.prepare_world_scan/3` binds the missing/stale scan question to the exact
+preview; `Jarvis.confirm/3` requires approval and `Jarvis.job/2` exposes its
+receipt. The original `world_scan_proposal/3` remains an inert compatibility
+API. No automatic acquisition is enabled.
 
 For historical world-model commentary, use a named qualified local route:
 
@@ -168,7 +175,8 @@ request = %Jarvis.Cognition.Request{
 ```
 
 This request excludes live capture, note bodies and generic job receipts. It
-returns transient commentary with selected evidence references; neither text
+includes recent accepted interpretations and their evidence, and returns
+transient commentary with selected evidence references; neither text
 nor a hypothesis is authoritative. It refuses cloud routes, even for preview.
 The host must configure the route before starting Jarvis. See the repository's
 `docs/WORLD_MODEL.md` for complete schema, policy and qualification details.
@@ -248,7 +256,7 @@ edit with `prepare_edit/5`, and run a specific revision with
 - `resume/1` requires sources to reconnect; pending effects are never replayed.
 - `snapshot/1` and `recall/2` are restricted host projections, not public URLs.
 - `delete_record/3`, `clear_history/2` and `forget_project/2` remove logical
-  records; pausing is required before forgetting a project.
+  records; pausing is required before clearing history or forgetting a project.
 - No model can produce a consent grant. Same-VM callers remain trusted code.
 
 ## Packaging and handoff

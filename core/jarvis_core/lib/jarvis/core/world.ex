@@ -32,7 +32,14 @@ defmodule Jarvis.Core.World do
          {:ok, s} <- fetch(world, id),
          true <- s.generation != generation || {:error, :generation_reused} do
       world = close(world, id, s, s.last_seen_at_ms || now, :reconnect)
-      {:ok, put(world, id, %{stream() | generation: generation, last_seen_at_ms: now})}
+
+      {:ok,
+       put(world, id, %{
+         stream()
+         | generation: generation,
+           last_seen_at_ms: now,
+           semantic_at_ms: now
+       })}
     end
   end
 
@@ -61,8 +68,17 @@ defmodule Jarvis.Core.World do
           {world, s}
         end
 
+      before = semantic_source(s)
       {world, s} = apply_observation(world, id, s, observation, now)
-      s = %{s | last_sequence: observation.sequence, last_seen_at_ms: now}
+      semantic_at = if before == semantic_source(s), do: s.semantic_at_ms || now, else: now
+
+      s = %{
+        s
+        | last_sequence: observation.sequence,
+          last_seen_at_ms: now,
+          semantic_at_ms: semantic_at
+      }
+
       {:ok, put(world, id, s)}
     end
   end
@@ -147,12 +163,17 @@ defmodule Jarvis.Core.World do
       generation: nil,
       last_sequence: 0,
       last_seen_at_ms: nil,
+      semantic_at_ms: nil,
       missing: 0,
       session: :unknown,
       project_id: nil,
       started_at_ms: nil,
       engaged: nil
     }
+
+  @doc false
+  def semantic_source(stream),
+    do: Map.take(stream, [:generation, :missing, :session, :project_id, :started_at_ms, :engaged])
 
   defp fetch(world, id) do
     case Map.fetch(world.streams, id) do

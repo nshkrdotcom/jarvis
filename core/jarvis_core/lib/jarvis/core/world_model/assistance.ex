@@ -3,6 +3,9 @@ defmodule Jarvis.Core.WorldModel.Assistance do
   alias Jarvis.{Contract, Proposal}
   alias Jarvis.Core.WorldModel.Graph
 
+  @doc "Stable project-scoped identity for the current-status knowledge gap."
+  def scan_question_id(project), do: Contract.digest({:question, project, "project_scan"})
+
   @doc false
   def questions(scan_freshness) do
     base = [
@@ -13,6 +16,42 @@ defmodule Jarvis.Core.WorldModel.Assistance do
     if scan_freshness == "current",
       do: base,
       else: [%{"id" => "project_scan", "reason" => scan_freshness} | base]
+  end
+
+  @doc "Current knowledge gap and latest reviewed acquisition outcome, derived from committed records."
+  def scan_question(ledger, project, freshness, evidence) do
+    id = scan_question_id(project)
+
+    attempt =
+      ledger["jobs"]
+      |> Map.values()
+      |> Enum.filter(&(&1["project_id"] == project and &1["world_question"] == id))
+      |> Enum.max_by(&{&1["created_at_ms"], &1["id"]}, fn -> nil end)
+
+    status =
+      cond do
+        freshness == "current" -> "resolved"
+        attempt && attempt["status"] in ~w(pending running) -> "acquiring"
+        attempt && attempt["status"] not in ~w(verified) -> "deferred"
+        true -> "open"
+      end
+
+    %{
+      "id" => "project_scan",
+      "question_id" => id,
+      "reason" => freshness,
+      "status" => status,
+      "last_operation_id" => if(attempt, do: attempt["id"], else: nil),
+      "last_operation_status" => if(attempt, do: attempt["status"], else: nil),
+      "resolution_evidence_ids" => if(status == "resolved", do: Graph.refs(evidence), else: [])
+    }
+  end
+
+  def questions(freshness, scan_question) do
+    questions(freshness)
+    |> Enum.map(fn question ->
+      if question["id"] == "project_scan", do: scan_question, else: question
+    end)
   end
 
   @doc false

@@ -4,6 +4,7 @@ defmodule Jarvis.Runtime do
   alias Jarvis.{Capability, Command, Contract}
   alias Jarvis.Core.{Ledger, Policy, Review, Workflow, World, WorldModel}
   alias Jarvis.Cognition
+  alias Jarvis.Core.WorldModel.Knowledge
   alias Jarvis.Cognition.{Request, Route}
 
   @approval_ms 60_000
@@ -12,6 +13,11 @@ defmodule Jarvis.Runtime do
   @max_results 32
   @scan_timeout 15_000
   @policy_version 1
+  @attention_limit 32
+  @change_limit 128
+  @interpret_timeout 60_000
+  @attention_cooldown 60_000
+  @min_episode_ms 1_000
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
@@ -34,6 +40,8 @@ defmodule Jarvis.Runtime do
            Keyword.get(opts, :allow_scan_without_approval, true),
          {:ok, routes} <-
            routes(Keyword.get(opts, :routes, []), Keyword.get(opts, :test_mode, false)),
+         background_route = Keyword.get(opts, :background_route),
+         :ok <- validate_background_route(routes, background_route),
          {:ok, world} <- World.new(opts),
          {:ok, store_ref} <- store.open(config),
          {:ok, ledger} <- store.load(store_ref),
@@ -77,11 +85,21 @@ defmodule Jarvis.Runtime do
         result_order: [],
         review_candidates: %{},
         review_pending: nil,
+        background_route: background_route,
+        attention: [],
+        attention_last: %{},
+        attention_dropped: 0,
+        model_key: nil,
+        model_scope_keys: %{},
+        models: %{},
+        change_cursor: 0,
+        change_epoch: nonce(),
+        changes: [],
         tick: nil
       }
 
       case commit(state, initial) do
-        {:ok, next} -> {:ok, schedule(next)}
+        {:ok, next} -> {:ok, next |> refresh_models() |> schedule()}
         {:error, _} -> {:stop, :store_write_failed}
       end
     else
@@ -120,7 +138,12 @@ defmodule Jarvis.Runtime do
   defp routes(_, _), do: {:error, :invalid_routes}
 
   @impl true
-  def handle_call({:connect, id}, _from, state) do
+  def handle_call(message, from, state) do
+    {:reply, reply, next} = dispatch_call(message, from, state)
+    {:reply, reply, after_transition(state, next)}
+  end
+
+  defp dispatch_call({:connect, id}, _from, state) do
     gen = nonce()
 
     case World.connect(state.world, id, gen, state.clock.()) do
@@ -129,17 +152,17 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:disconnect, id, gen}, _from, state),
+  defp dispatch_call({:disconnect, id, gen}, _from, state),
     do: world_transition(state, World.disconnect(state.world, id, gen, state.clock.()))
 
-  def handle_call({:ingest, obs}, _from, state) do
+  defp dispatch_call({:ingest, obs}, _from, state) do
     now = state.clock.()
     state = expire_sources(state, now)
     world_transition(state, World.ingest(state.world, obs, now))
   end
 
-  def handle_call({:ingest_batch, batch}, _from, state)
-      when is_list(batch) and length(batch) in 1..32 do
+  defp dispatch_call({:ingest_batch, batch}, _from, state)
+       when is_list(batch) and length(batch) in 1..32 do
     now = state.clock.()
     state = expire_sources(state, now)
 
@@ -154,9 +177,10 @@ defmodule Jarvis.Runtime do
     world_transition(state, result)
   end
 
-  def handle_call({:ingest_batch, _}, _from, state), do: {:reply, {:error, :invalid_batch}, state}
+  defp dispatch_call({:ingest_batch, _}, _from, state),
+    do: {:reply, {:error, :invalid_batch}, state}
 
-  def handle_call(:snapshot, _from, state) do
+  defp dispatch_call(:snapshot, _from, state) do
     projection = World.snapshot(state.world)
 
     {:reply,
@@ -166,14 +190,15 @@ defmodule Jarvis.Runtime do
        durable?: state.store != Jarvis.Store.Memory,
        revision: state.ledger["revision"],
        pending_jobs:
-         map_size(state.runs) + Enum.count(state.active, fn {_, a} -> a.kind == :cognition end),
+         map_size(state.runs) +
+           Enum.count(state.active, fn {_, a} -> a.kind in [:cognition, :world_interpretation] end),
        enabled_capabilities: state.enabled |> MapSet.to_list() |> Enum.sort(),
        routes:
          state.routes |> Map.values() |> Enum.map(&Route.public/1) |> Enum.sort_by(& &1["id"])
      }), state}
   end
 
-  def handle_call({:command, %Command{kind: :project_status} = cmd}, _from, state) do
+  defp dispatch_call({:command, %Command{kind: :project_status} = cmd}, _from, state) do
     with {:ok, status} <- World.command(state.world, cmd) do
       {:reply, {:ok, Map.put(status, :recall, recall(state, cmd.project_id))}, state}
     else
@@ -181,23 +206,32 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:command, cmd}, _from, state),
+  defp dispatch_call({:command, cmd}, _from, state),
     do: {:reply, World.command(state.world, cmd), state}
 
-  def handle_call({:recall, id}, _from, state) do
+  defp dispatch_call({:recall, id}, _from, state) do
     reply = with :ok <- Policy.enrolled(id, state.world.projects), do: {:ok, recall(state, id)}
     {:reply, reply, state}
   end
 
-  def handle_call({:world_model, project, opts}, _from, state) do
+  defp dispatch_call({:world_model, project, opts}, _from, state) do
     with :ok <- Policy.enrolled(project, state.world.projects),
          {:ok, limit} <- WorldModel.limit(opts) do
-      state = expire_sources(state, state.clock.())
+      state = state |> expire_sources(state.clock.()) |> refresh_models()
 
       reply =
-        if state.storage_ok?,
-          do: {:ok, world_model(state, project, limit)},
-          else: {:error, :store_unavailable}
+        if state.storage_ok? do
+          view =
+            if limit == 16, do: state.models[project], else: world_model(state, project, limit)
+
+          {:ok,
+           view
+           |> Map.put("as_of_ms", state.wall.())
+           |> Map.put("ledger_revision", state.ledger["revision"])
+           |> Map.put("semantic_revision", state.models[project]["semantic_revision"])}
+        else
+          {:error, :store_unavailable}
+        end
 
       {:reply, reply, state}
     else
@@ -205,7 +239,101 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:world_scan_proposal, project, id}, _from, state) do
+  defp dispatch_call({:world_changes, cursor}, _from, state)
+       when is_integer(cursor) and cursor >= 0 do
+    state = state |> expire_sources(state.clock.()) |> refresh_models()
+
+    oldest =
+      case List.last(state.changes) do
+        nil -> state.change_cursor + 1
+        change -> change["cursor"]
+      end
+
+    reset = cursor > state.change_cursor or cursor < oldest - 1
+
+    changes =
+      if reset,
+        do: [],
+        else: Enum.filter(state.changes, &(&1["cursor"] > cursor)) |> Enum.reverse()
+
+    reply = %{
+      "epoch" => state.change_epoch,
+      "cursor" => state.change_cursor,
+      "reset_required" => reset,
+      "changes" => changes,
+      "projects" => Map.new(state.models, fn {id, view} -> {id, view["semantic_revision"]} end),
+      "storage_ok" => state.storage_ok?
+    }
+
+    {:reply, {:ok, reply}, state}
+  end
+
+  defp dispatch_call({:world_changes, _}, _from, state),
+    do: {:reply, {:error, :invalid_cursor}, state}
+
+  defp dispatch_call(:world_status, _from, state) do
+    active =
+      for {_, entry} <- state.active,
+          entry.kind == :world_interpretation,
+          do: attention_public(entry)
+
+    reply = %{
+      "background_route" => state.background_route,
+      "pending" => Enum.map(state.attention, &attention_public/1),
+      "active" => active,
+      "dropped" => state.attention_dropped,
+      "retained_interpretations" => map_size(state.ledger["world_knowledge"]),
+      "mode" => Atom.to_string(state.world.mode),
+      "storage_ok" => state.storage_ok?
+    }
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:configure_background, route_id}, _from, state) do
+    case validate_background_route(state.routes, route_id) do
+      :ok ->
+        if route_id == state.background_route do
+          {:reply, :ok, state}
+        else
+          next = cancel_attention(%{state | background_route: route_id, attention_last: %{}})
+          {:reply, if(next.storage_ok?, do: :ok, else: {:error, :store_write_failed}), next}
+        end
+
+      error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:prepare_world_scan, project, id}, _from, state) do
+    reply =
+      with :ok <- authorize_project(state, project),
+           {:ok, _} <- WorldModel.Assistance.propose_scan(world_model(state, project), id),
+           {:ok, step} <-
+             normalize_step(state, "project.scan", 1, %{"project_id" => project}, project) do
+        question = WorldModel.Assistance.scan_question_id(project)
+
+        plan = %{
+          kind: :single,
+          project: project,
+          steps: [step],
+          recipe_ref: nil,
+          edit: nil,
+          world_question: question
+        }
+
+        prepare(state, id, plan, %{
+          kind: :operation,
+          project_id: project,
+          steps: [step],
+          world_question: question
+        })
+      end
+
+    respond(reply, state)
+  end
+
+  defp dispatch_call({:world_scan_proposal, project, id}, _from, state) do
     reply =
       with :ok <- authorize_project(state, project),
            :ok <- availability(state, "project.scan", %{}),
@@ -214,7 +342,7 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call({:activity_history, project}, _from, state) do
+  defp dispatch_call({:activity_history, project}, _from, state) do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects) do
         {:ok,
@@ -226,7 +354,7 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call({:review_history, project}, _from, state) do
+  defp dispatch_call({:review_history, project}, _from, state) do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects),
            do: {:ok, Review.history(state.ledger["review_sessions"], project)}
@@ -234,7 +362,7 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call({:review_card, project}, _from, state) do
+  defp dispatch_call({:review_card, project}, _from, state) do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects),
            do: {:ok, review_card(state, project)}
@@ -242,7 +370,7 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call({:review, project, route, kind, note}, _from, state) do
+  defp dispatch_call({:review, project, route, kind, note}, _from, state) do
     case admit_review(state, project, route, kind, note) do
       {:ok, value, next} -> {:reply, {:ok, value}, schedule(next)}
       {:error, reason, next} -> {:reply, {:error, reason}, next}
@@ -250,7 +378,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:review_checkpoint, id, project, revision, text}, _from, state) do
+  defp dispatch_call({:review_checkpoint, id, project, revision, text}, _from, state) do
     reply =
       case Ledger.job(state.ledger, id) do
         %{} = existing ->
@@ -307,7 +435,7 @@ defmodule Jarvis.Runtime do
     respond(reply, state)
   end
 
-  def handle_call({:forget_session, project, id}, _from, state) do
+  defp dispatch_call({:forget_session, project, id}, _from, state) do
     with :ok <- Policy.enrolled(project, state.world.projects),
          %{"project_id" => ^project, "phase" => "closed"} = row <-
            state.ledger["review_sessions"][id] do
@@ -372,7 +500,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:enroll, id}, _from, state) do
+  defp dispatch_call({:enroll, id}, _from, state) do
     # Enrollment changes the project catalog without resuming activity or jobs.
     with true <- state.storage_ok? || {:error, :store_unavailable},
          true <- Contract.id?(id) || {:error, :invalid_project},
@@ -386,7 +514,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:prepare, id, capability, version, args}, _from, state) do
+  defp dispatch_call({:prepare, id, capability, version, args}, _from, state) do
     reply =
       with true <- (is_map(args) and not is_struct(args)) || {:error, :invalid_arguments},
            project = args["project_id"],
@@ -400,7 +528,7 @@ defmodule Jarvis.Runtime do
     respond(reply, state)
   end
 
-  def handle_call({:prepare_edit, id, workflow_id, expected, recipe}, _from, state) do
+  defp dispatch_call({:prepare_edit, id, workflow_id, expected, recipe}, _from, state) do
     reply =
       with %{"project_id" => project, "revision" => ^expected} <-
              state.ledger["workflows"][workflow_id],
@@ -436,7 +564,7 @@ defmodule Jarvis.Runtime do
     respond(reply, state)
   end
 
-  def handle_call({:prepare_workflow, id, workflow_id, revision}, _from, state) do
+  defp dispatch_call({:prepare_workflow, id, workflow_id, revision}, _from, state) do
     reply =
       with %{"project_id" => project, "revision" => ^revision, "recipe" => recipe} <-
              state.ledger["workflows"][workflow_id],
@@ -466,7 +594,7 @@ defmodule Jarvis.Runtime do
     respond(reply, state)
   end
 
-  def handle_call({:simulate_workflow, project, recipe}, _from, state) do
+  defp dispatch_call({:simulate_workflow, project, recipe}, _from, state) do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects),
            {:ok, normalized} <- Workflow.validate(recipe, project) do
@@ -480,7 +608,7 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call({:scan, id, project}, _from, state) do
+  defp dispatch_call({:scan, id, project}, _from, state) do
     reply =
       with :ok <- authorize_project(state, project),
            true <- state.auto_scan? || {:error, :approval_required},
@@ -497,7 +625,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:cognition, %Request{} = req, mode}, _from, state) do
+  defp dispatch_call({:cognition, %Request{} = req, mode}, _from, state) do
     state = if req.kind == :brief_world, do: expire_sources(state, state.clock.()), else: state
 
     reply =
@@ -536,16 +664,16 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:cognition, _, _}, _from, state),
+  defp dispatch_call({:cognition, _, _}, _from, state),
     do: {:reply, {:error, :invalid_cognitive_request}, state}
 
-  def handle_call({:confirm, id, digest}, _from, state),
+  defp dispatch_call({:confirm, id, digest}, _from, state),
     do: respond(confirm(state, id, digest), state)
 
-  def handle_call({:deny, id}, _from, state),
+  defp dispatch_call({:deny, id}, _from, state),
     do: {:reply, :ok, %{state | previews: Map.delete(state.previews, id)}}
 
-  def handle_call({:job, id}, _from, state) do
+  defp dispatch_call({:job, id}, _from, state) do
     job = Ledger.job(state.ledger, id)
 
     reply =
@@ -556,8 +684,8 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call({:list, collection, project}, _from, state)
-      when collection in ["jobs", "workflows", "checkpoints", "reminders"] do
+  defp dispatch_call({:list, collection, project}, _from, state)
+       when collection in ["jobs", "workflows", "checkpoints", "reminders"] do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects) do
         {:ok,
@@ -570,7 +698,7 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call(:outbox, _from, state) do
+  defp dispatch_call(:outbox, _from, state) do
     reply =
       with :ok <- running(state),
            true <-
@@ -595,7 +723,7 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
-  def handle_call({:ack, id, delivery}, _from, state) do
+  defp dispatch_call({:ack, id, delivery}, _from, state) do
     reminder = state.ledger["reminders"][id]
 
     result =
@@ -609,8 +737,8 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:delete, collection, id}, _from, state)
-      when collection in ["checkpoints", "reminders", "workflows"] do
+  defp dispatch_call({:delete, collection, id}, _from, state)
+       when collection in ["checkpoints", "reminders", "workflows"] do
     record = state.ledger[collection][id]
 
     cond do
@@ -635,8 +763,9 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:clear_history, project}, _from, state) do
-    with :ok <- Policy.enrolled(project, state.world.projects) do
+  defp dispatch_call({:clear_history, project}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.world.mode == :paused || {:error, :pause_required} do
       state = invalidate_reviews(state, Map.keys(state.world.streams))
 
       ledger =
@@ -646,7 +775,7 @@ defmodule Jarvis.Runtime do
           &Enum.reject(&1, fn episode -> episode["project_id"] == project end)
         )
 
-      ledger = forget_review_records(ledger, project)
+      ledger = ledger |> forget_review_records(project) |> Knowledge.forget(project)
 
       world = %{
         state.world
@@ -663,7 +792,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:forget_project, project}, _from, state) do
+  defp dispatch_call({:forget_project, project}, _from, state) do
     with :ok <- Policy.enrolled(project, state.world.projects),
          true <- state.world.mode == :paused || {:error, :pause_required},
          true <-
@@ -684,6 +813,7 @@ defmodule Jarvis.Runtime do
         |> update_in(["projects"], &Map.delete(&1, project))
         |> update_in(["episodes"], &Enum.reject(&1, fn e -> e["project_id"] == project end))
         |> forget_review_records(project)
+        |> Knowledge.forget(project)
         |> update_in(["jobs"], fn jobs ->
           Map.new(jobs, fn {id, job} ->
             if job["project_id"] == project,
@@ -711,7 +841,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:reconcile_scan, id, facts, observed_at}, _from, state) do
+  defp dispatch_call({:reconcile_scan, id, facts, observed_at}, _from, state) do
     reply =
       with %{
              "status" => "uncertain",
@@ -739,7 +869,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call({:cancel, id}, _from, state) do
+  defp dispatch_call({:cancel, id}, _from, state) do
     case cancel_job(state, id) do
       {:ok, next} -> {:reply, :ok, schedule(start_pending_review(next))}
       {:error, next} -> {:reply, {:error, :store_write_failed}, next}
@@ -747,7 +877,7 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_call(:pause, _from, state) do
+  defp dispatch_call(:pause, _from, state) do
     world = World.pause(state.world, state.clock.())
 
     state =
@@ -777,27 +907,32 @@ defmodule Jarvis.Runtime do
     {:reply, :ok, schedule(state)}
   end
 
-  def handle_call(:resume, _from, %{storage_ok?: true, world: %{mode: :running}} = state),
+  defp dispatch_call(:resume, _from, %{storage_ok?: true, world: %{mode: :running}} = state),
     do: {:reply, :ok, state}
 
-  def handle_call(:resume, _from, %{storage_ok?: true} = state) do
+  defp dispatch_call(:resume, _from, %{storage_ok?: true} = state) do
     {:reply, :ok,
      schedule(%{state | world: World.resume(state.world), session: nonce(), previews: %{}})}
   end
 
-  def handle_call(:resume, _from, state), do: {:reply, {:error, :store_unavailable}, state}
-  def handle_call(:tick, _from, state), do: {:reply, :ok, state |> maintenance() |> schedule()}
-  def handle_call(_, _from, state), do: {:reply, {:error, :unknown_request}, state}
+  defp dispatch_call(:resume, _from, state), do: {:reply, {:error, :store_unavailable}, state}
+  defp dispatch_call(:tick, _from, state), do: {:reply, :ok, state |> maintenance() |> schedule()}
+  defp dispatch_call(_, _from, state), do: {:reply, {:error, :unknown_request}, state}
 
   @impl true
-  def handle_info({:advance, id}, state), do: {:noreply, advance(state, id)}
+  def handle_info(message, state) do
+    {:noreply, next} = dispatch_info(message, state)
+    {:noreply, after_transition(state, next)}
+  end
 
-  def handle_info({:tick, token}, %{tick: {_, token}} = state),
+  defp dispatch_info({:advance, id}, state), do: {:noreply, advance(state, id)}
+
+  defp dispatch_info({:tick, token}, %{tick: {_, token}} = state),
     do: {:noreply, state |> Map.put(:tick, nil) |> maintenance() |> schedule()}
 
-  def handle_info({:tick, _}, state), do: {:noreply, state}
+  defp dispatch_info({:tick, _}, state), do: {:noreply, state}
 
-  def handle_info({ref, result}, state) when is_reference(ref) do
+  defp dispatch_info({ref, result}, state) when is_reference(ref) do
     case Map.pop(state.active, ref) do
       {nil, _} ->
         {:noreply, state}
@@ -814,13 +949,13 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, state),
+  defp dispatch_info({:DOWN, ref, :process, _pid, _reason}, state),
     do: {:noreply, fail_worker(state, ref, :worker_failed)}
 
-  def handle_info({:deadline, ref}, state),
+  defp dispatch_info({:deadline, ref}, state),
     do: {:noreply, fail_worker(state, ref, :deadline_elapsed)}
 
-  def handle_info(_, state), do: {:noreply, state}
+  defp dispatch_info(_, state), do: {:noreply, state}
 
   @impl true
   def format_status(status) do
@@ -957,7 +1092,9 @@ defmodule Jarvis.Runtime do
                   state.clock.() < entry.expires) || {:error, :invalid_or_expired_approval},
              true <-
                map_size(state.runs) +
-                 Enum.count(state.active, fn {_, a} -> a.kind == :cognition end) < @max_runs ||
+                 Enum.count(state.active, fn {_, a} ->
+                   a.kind in [:cognition, :world_interpretation]
+                 end) < @max_runs ||
                  {:error, :busy},
              :ok <- revalidate(state, entry.plan),
              {:ok, ledger} <-
@@ -1006,10 +1143,20 @@ defmodule Jarvis.Runtime do
     with :ok <- review_revision_current(state, plan),
          :ok <- revision_current(state, plan.recipe_ref),
          :ok <- revision_current(state, plan.edit),
+         :ok <- world_question_current(state, plan),
          :ok <- validate_steps(state, plan.steps, plan.project) do
       :ok
     end
   end
+
+  defp world_question_current(state, %{world_question: question, project: project}) do
+    if question == WorldModel.Assistance.scan_question_id(project) and
+         world_model(state, project)["suggestions"] != [],
+       do: :ok,
+       else: {:error, :question_resolved}
+  end
+
+  defp world_question_current(_, _), do: :ok
 
   defp review_revision_current(state, %{review_ref: revision, project: project}) do
     case review_card(state, project) do
@@ -1030,6 +1177,8 @@ defmodule Jarvis.Runtime do
       do: :ok,
       else: {:error, :workflow_revision_changed}
   end
+
+  defp job_metadata(%{world_question: id}), do: %{"world_question" => id}
 
   defp job_metadata(%{kind: :cognition} = plan),
     do: %{"route" => plan.preview.route, "context_digest" => plan.context_digest}
@@ -1393,6 +1542,33 @@ defmodule Jarvis.Runtime do
     end
   end
 
+  defp settle_worker(state, %{kind: :world_interpretation} = entry, result) do
+    {status, value} =
+      cond do
+        not attention_current?(state, entry) ->
+          {"cancelled", :context_invalidated}
+
+        match?({:ok, _}, result) ->
+          {:ok, candidate} = result
+
+          case WorldModel.Interpretation.validate_result(entry.context, candidate) do
+            {:ok, validated} -> {"accepted", validated}
+            _ -> {"failed", :invalid_interpretation}
+          end
+
+        match?({:error, _}, result) ->
+          {:error, reason} = result
+          {"failed", if(is_atom(reason), do: reason, else: :inference_failed)}
+
+        true ->
+          {"failed", :invalid_interpretation}
+      end
+
+    ledger = Knowledge.settle(state.ledger, entry.id, status, value, state.wall.())
+    {_, next} = commit(state, ledger)
+    next
+  end
+
   defp settle_worker(state, %{kind: :cognition, id: id, plan: plan}, result) do
     {status, value} =
       case result do
@@ -1437,7 +1613,10 @@ defmodule Jarvis.Runtime do
   end
 
   defp cancel_job(state, id) do
-    entries = Enum.filter(state.active, fn {_, entry} -> entry.id == id end)
+    entries =
+      Enum.filter(state.active, fn {_, entry} ->
+        entry.id == id and entry.kind != :world_interpretation
+      end)
 
     cond do
       state.review_pending && state.review_pending.id == id ->
@@ -1497,6 +1676,9 @@ defmodule Jarvis.Runtime do
 
   # One durable admission per scope; one supervised review and one coalescing slot.
   # The trusted host drives admission from its existing activity poll, not a new timer.
+  defp admit_review(%{background_route: route}, _, _, :automatic, _) when not is_nil(route),
+    do: {:error, :background_world_enabled}
+
   defp admit_review(state, project, route_id, kind, note) when kind in [:automatic, :manual] do
     with :ok <- authorize_project(state, project),
          true <- (is_nil(route_id) or Contract.id?(route_id)) || {:error, :invalid_route},
@@ -2033,6 +2215,11 @@ defmodule Jarvis.Runtime do
   defp commit(%{ledger: current} = state, ledger) when current == ledger, do: {:ok, state}
 
   defp commit(state, ledger) do
+    ledger =
+      if Enum.any?(~w(episodes scan_history projects), &(state.ledger[&1] != ledger[&1])),
+        do: Knowledge.prune(ledger),
+        else: ledger
+
     next = Ledger.bump(ledger)
 
     case state.store.save(state.store_ref, state.ledger["revision"], next) do
@@ -2058,6 +2245,7 @@ defmodule Jarvis.Runtime do
          result_order: [],
          review_candidates: %{},
          review_pending: nil,
+         attention: [],
          session: nonce()
      }}
   end
@@ -2066,6 +2254,304 @@ defmodule Jarvis.Runtime do
     case commit(state, ledger) do
       {:ok, next} -> {:reply, reply, schedule(next)}
       {:error, next} -> {:reply, {:error, :store_write_failed}, next}
+    end
+  end
+
+  # Every completed callback passes through the same maintenance boundary. No
+  # model calls in this process; the existing bounded supervised workers own IO.
+  defp after_transition(before, next) do
+    next =
+      next
+      |> cancel_attention()
+      |> collect_attention(before)
+      |> start_attention()
+      |> refresh_models()
+
+    if next.attention != before.attention or
+         (next.attention != [] and next.active != before.active) do
+      schedule(next)
+    else
+      next
+    end
+  end
+
+  defp validate_background_route(_, nil), do: :ok
+
+  defp validate_background_route(routes, id) do
+    case routes[id] do
+      %{mode: mode, structured?: true, client: %{model: model}} when mode in [:local, :test] ->
+        if Contract.text?(model, 256), do: :ok, else: {:error, :invalid_background_route}
+
+      _ ->
+        {:error, :invalid_background_route}
+    end
+  end
+
+  defp attention_public(entry) do
+    %{
+      "id" => entry.id,
+      "project_id" => entry.project,
+      "purpose" => entry.context["purpose"],
+      "route" => entry.route_id,
+      "evidence_ids" => Enum.map(entry.context["evidence"], & &1["id"])
+    }
+  end
+
+  defp attention_entry(state, context, binding) do
+    %{
+      kind: :world_interpretation,
+      id: context["id"],
+      project: context["project_id"],
+      context: context,
+      binding: binding,
+      epoch: state.session,
+      route_id: state.background_route
+    }
+  end
+
+  defp attention_current?(state, entry) do
+    running(state) == :ok and state.background_route == entry.route_id and
+      not is_nil(entry.route_id) and entry.epoch == state.session and
+      MapSet.member?(state.world.projects, entry.project) and
+      Knowledge.retained?(state.ledger, entry.context) and binding_current?(state, entry.binding)
+  end
+
+  defp binding_current?(_, nil), do: true
+
+  defp binding_current?(state, {source, generation, missing}) do
+    case state.world.streams[source] do
+      %{generation: ^generation, missing: ^missing, session: session, last_seen_at_ms: seen}
+      when not is_nil(generation) and session in [:active, :idle] and is_integer(seen) ->
+        state.clock.() - seen < state.ttl
+
+      _ ->
+        false
+    end
+  end
+
+  defp cancel_attention(state) do
+    pending = Enum.filter(state.attention, &attention_current?(state, &1))
+
+    last =
+      Map.filter(state.attention_last, fn {{project, _}, _} ->
+        MapSet.member?(state.world.projects, project)
+      end)
+
+    state = %{
+      state
+      | attention_last: last,
+        attention_dropped: state.attention_dropped + length(state.attention) - length(pending)
+    }
+
+    invalid =
+      Enum.filter(state.active, fn {_, entry} ->
+        entry.kind == :world_interpretation and not attention_current?(state, entry)
+      end)
+
+    if invalid == [] do
+      %{state | attention: pending}
+    else
+      ledger =
+        Enum.reduce(invalid, state.ledger, fn {_, entry}, acc ->
+          stop_worker(entry)
+          Knowledge.settle(acc, entry.id, "cancelled", :context_invalidated, state.wall.())
+        end)
+
+      next = %{
+        state
+        | attention: pending,
+          active: Map.drop(state.active, Enum.map(invalid, &elem(&1, 0)))
+      }
+
+      {_, next} = commit(next, ledger)
+      next
+    end
+  end
+
+  defp collect_attention(%{background_route: nil} = state, _), do: state
+
+  defp collect_attention(%{ledger: ledger} = state, %{ledger: before}) when ledger == before,
+    do: state
+
+  defp collect_attention(state, before) do
+    if running(state) == :ok and state.background_route == before.background_route and
+         state.session == before.session do
+      old_episodes = MapSet.new(before.ledger["episodes"], & &1["id"])
+
+      episodes =
+        for row <- Enum.reverse(state.ledger["episodes"]),
+            not MapSet.member?(old_episodes, row["id"]),
+            row["reason"] in ~w(idle session_inactive workspace_changed),
+            row["duration_ms"] >= @min_episode_ms,
+            source = row["source_id"],
+            stream = state.world.streams[source],
+            previous = before.world.streams[source],
+            not is_nil(stream) and not is_nil(previous),
+            stream.generation == previous.generation and stream.missing == previous.missing,
+            binding = {source, stream.generation, stream.missing},
+            binding_current?(state, binding),
+            do: attention_entry(state, Knowledge.episode_context(row), binding)
+
+      old_scans = MapSet.new(before.ledger["scan_history"], & &1["id"])
+
+      scans =
+        for row <- Enum.reverse(state.ledger["scan_history"]),
+            not MapSet.member?(old_scans, row["id"]),
+            do:
+              attention_entry(
+                state,
+                Knowledge.scan_context(row, state.ledger["scan_history"]),
+                nil
+              )
+
+      Enum.reduce(episodes ++ scans, state, &enqueue_attention(&2, &1))
+    else
+      state
+    end
+  end
+
+  defp enqueue_attention(state, entry) do
+    cond do
+      not attention_current?(state, entry) ->
+        state
+
+      Map.has_key?(state.ledger["world_knowledge"], entry.id) ->
+        state
+
+      Enum.any?(state.attention, &(&1.id == entry.id)) ->
+        state
+
+      Enum.any?(state.attention, &(attention_key(&1) == attention_key(entry))) ->
+        queue = Enum.reject(state.attention, &(attention_key(&1) == attention_key(entry)))
+        %{state | attention: queue ++ [entry], attention_dropped: state.attention_dropped + 1}
+
+      length(state.attention) >= @attention_limit ->
+        %{state | attention_dropped: state.attention_dropped + 1}
+
+      true ->
+        %{state | attention: state.attention ++ [entry]}
+    end
+  end
+
+  defp attention_key(entry), do: {entry.project, entry.context["purpose"]}
+
+  defp attention_delay(state, entry, now) do
+    case state.attention_last[attention_key(entry)] do
+      nil -> 0
+      last -> max(0, last + @attention_cooldown - now)
+    end
+  end
+
+  defp background_slot?(state) do
+    running(state) == :ok and map_size(state.active) == 0 and map_size(state.runs) == 0 and
+      is_nil(state.review_pending)
+  end
+
+  defp start_attention(%{attention: []} = state), do: state
+
+  defp start_attention(state) do
+    now = state.clock.()
+    # Do not start background work in front of already admitted manual work.
+    index =
+      if background_slot?(state),
+        do: Enum.find_index(state.attention, &(attention_delay(state, &1, now) == 0))
+
+    if is_nil(index) do
+      state
+    else
+      {entry, rest} = List.pop_at(state.attention, index)
+      state = %{state | attention: rest}
+      route = state.routes[entry.route_id]
+
+      if attention_current?(state, entry) do
+        case Knowledge.start(state.ledger, entry.context, route, state.wall.()) do
+          {:ok, ledger} ->
+            case commit(state, ledger) do
+              {:ok, next} ->
+                next = %{
+                  next
+                  | attention_last: Map.put(next.attention_last, attention_key(entry), now)
+                }
+
+                start_worker(next, entry, @interpret_timeout, fn ->
+                  Cognition.interpret(route, entry.context)
+                end)
+
+              {:error, next} ->
+                next
+            end
+
+          {:error, _} ->
+            start_attention(%{state | attention_dropped: state.attention_dropped + 1})
+        end
+      else
+        start_attention(state)
+      end
+    end
+  end
+
+  defp refresh_models(state) do
+    now = state.wall.()
+
+    key =
+      if state.storage_ok?,
+        do: WorldModel.change_key(state.ledger, state.world, now),
+        else: :unavailable
+
+    if key == state.model_key do
+      state
+    else
+      scope_keys =
+        if state.storage_ok?, do: WorldModel.scope_keys(state.ledger, state.world, now), else: %{}
+
+      models =
+        Map.new(scope_keys, fn {project, scope_key} ->
+          if state.model_scope_keys[project] == scope_key and Map.has_key?(state.models, project) do
+            {project, state.models[project]}
+          else
+            view =
+              WorldModel.project(
+                state.ledger,
+                state.world,
+                project,
+                now,
+                state.anchor_mono,
+                state.anchor_wall,
+                16
+              )
+
+            {project, Map.put(view, "semantic_revision", WorldModel.semantic_revision(view))}
+          end
+        end)
+
+      ids = Enum.sort(Enum.uniq(Map.keys(state.models) ++ Map.keys(models)))
+
+      next =
+        Enum.reduce(ids, state, fn project, acc ->
+          old = state.models[project]["semantic_revision"]
+          current = models[project]["semantic_revision"]
+
+          if old == current do
+            acc
+          else
+            cursor = acc.change_cursor + 1
+
+            change = %{
+              "cursor" => cursor,
+              "project_id" => project,
+              "semantic_revision" => current,
+              "kind" => if(is_nil(current), do: "removed", else: "updated")
+            }
+
+            %{
+              acc
+              | change_cursor: cursor,
+                changes: Enum.take([change | acc.changes], @change_limit)
+            }
+          end
+        end)
+
+      %{next | models: models, model_key: key, model_scope_keys: scope_keys}
     end
   end
 
@@ -2095,8 +2581,14 @@ defmodule Jarvis.Runtime do
       now = state.clock.()
       due = Ledger.next_due(state.ledger)
 
+      attention_delays =
+        if background_slot?(state),
+          do: Enum.map(state.attention, &attention_delay(state, &1, now)),
+          else: []
+
       delays =
         [30_000] ++
+          attention_delays ++
           if(due, do: [max(0, due - state.wall.())], else: []) ++
           for(
             {_, s} <- state.world.streams,

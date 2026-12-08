@@ -1,0 +1,248 @@
+defmodule Jarvis.Core.WorldModel.Knowledge do
+  @moduledoc "Bounded durable interpretation lifecycle and material scan history. No model output grants authority."
+  alias Jarvis.Contract
+  alias Jarvis.Core.WorldModel.{Evidence, Interpretation}
+
+  @limit 256
+  @scan_limit 128
+  @statuses ~w(running accepted failed cancelled interrupted)
+
+  def normalize(ledger) do
+    ledger |> Map.put_new("world_knowledge", %{}) |> Map.put_new("scan_history", [])
+  end
+
+  def valid?(ledger) do
+    rows = ledger["world_knowledge"]
+    scans = ledger["scan_history"]
+
+    is_map(rows) and map_size(rows) <= @limit and
+      Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
+      is_list(scans) and length(scans) <= @scan_limit and
+      Enum.all?(scans, &valid_evidence?(&1, "project_scan")) and
+      Enum.uniq_by(scans, & &1["id"]) == scans
+  end
+
+  defp valid_record?(id, row) do
+    Contract.keys?(
+      row,
+      ~w(id project_id context route status created_at_ms settled_at_ms result reason)
+    ) and
+      id == row["id"] and Contract.id?(id) and valid_context?(row["context"]) and
+      id == row["context"]["id"] and row["project_id"] == row["context"]["project_id"] and
+      Contract.keys?(row["route"], ~w(id model)) and Contract.id?(row["route"]["id"]) and
+      Contract.text?(row["route"]["model"], 256) and row["status"] in @statuses and
+      Contract.utc_ms?(row["created_at_ms"]) and
+      if(row["status"] == "running",
+        do: is_nil(row["settled_at_ms"]),
+        else: Contract.utc_ms?(row["settled_at_ms"])
+      ) and
+      (is_nil(row["reason"]) or Contract.id?(row["reason"])) and
+      if row["status"] == "accepted",
+        do: match?({:ok, _}, Interpretation.validate_result(row["context"], row["result"])),
+        else: is_nil(row["result"])
+  end
+
+  defp valid_evidence?(row, kind) do
+    Contract.keys?(row, ~w(id kind project_id record_id observed_at_ms data)) and
+      row["kind"] == kind and Contract.id?(row["project_id"]) and
+      Contract.id?(row["record_id"]) and Contract.utc_ms?(row["observed_at_ms"]) and
+      valid_data?(kind, row["data"]) and
+      row["id"] == Contract.digest(Map.delete(row, "id"))
+  end
+
+  defp valid_data?("project_scan", data),
+    do: Contract.keys?(data, ["facts"]) and Jarvis.Core.Ledger.valid_scan?(data["facts"])
+
+  defp valid_data?("activity_episode", data) do
+    Contract.keys?(data, ~w(source_id started_at_ms ended_at_ms duration_ms reason)) and
+      Contract.id?(data["source_id"]) and Contract.utc_ms?(data["started_at_ms"]) and
+      Contract.utc_ms?(data["ended_at_ms"]) and data["ended_at_ms"] >= data["started_at_ms"] and
+      is_integer(data["duration_ms"]) and data["duration_ms"] >= 0 and
+      data["reason"] in ~w(idle session_inactive workspace_changed)
+  end
+
+  defp valid_context?(context) do
+    Contract.keys?(context, ~w(id project_id purpose anchor_id evidence)) and
+      Contract.id?(context["project_id"]) and
+      context["purpose"] in ~w(interpret_episode interpret_scan) and
+      is_list(context["evidence"]) and length(context["evidence"]) in 1..2 and
+      Enum.all?(context["evidence"], fn e ->
+        kind =
+          if context["purpose"] == "interpret_episode",
+            do: "activity_episode",
+            else: "project_scan"
+
+        valid_evidence?(e, kind) and e["project_id"] == context["project_id"]
+      end) and Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
+      hd(context["evidence"])["id"] == context["anchor_id"] and
+      context["id"] == Contract.digest(Map.delete(context, "id"))
+  end
+
+  def episode_evidence(row) do
+    Evidence.new(
+      "activity_episode",
+      row["project_id"],
+      row["id"],
+      row["ended_at_ms"],
+      Map.take(row, ~w(source_id started_at_ms ended_at_ms duration_ms reason))
+    )
+  end
+
+  def scan_evidence(project, scan) do
+    Evidence.new("project_scan", project, project, scan["scanned_at_ms"], %{
+      "facts" => Map.take(scan, ~w(branch staged modified untracked conflicted))
+    })
+  end
+
+  @doc "Retain only material changes, not repeated identical scans."
+  def record_scan(ledger, project, scan, previous) do
+    evidence = scan_evidence(project, scan)
+
+    prior_material = Enum.find(ledger["scan_history"], &(&1["project_id"] == project))
+
+    if previous && prior_material && scan_evidence(project, previous)["data"] == evidence["data"] do
+      ledger
+    else
+      update_in(ledger, ["scan_history"], fn history ->
+        Enum.take(Enum.uniq_by([evidence | history], & &1["id"]), @scan_limit)
+      end)
+    end
+  end
+
+  def episode_context(row), do: context("interpret_episode", [episode_evidence(row)])
+
+  def scan_context(anchor, history) do
+    previous =
+      Enum.find(history, &(&1["project_id"] == anchor["project_id"] and &1["id"] != anchor["id"]))
+
+    context("interpret_scan", [anchor | List.wrap(previous)])
+  end
+
+  defp context(purpose, [anchor | _] = evidence) do
+    body = %{
+      "project_id" => anchor["project_id"],
+      "purpose" => purpose,
+      "anchor_id" => anchor["id"],
+      "evidence" => evidence
+    }
+
+    Map.put(body, "id", Contract.digest(body))
+  end
+
+  @doc "A context is retained only while every underlying evidence record exists."
+  def retained?(ledger, context) do
+    project = context["project_id"]
+
+    Map.has_key?(ledger["projects"], project) and
+      Enum.all?(context["evidence"], fn e ->
+        case e["kind"] do
+          "activity_episode" ->
+            Enum.any?(
+              ledger["episodes"],
+              &(&1["id"] == e["record_id"] and episode_evidence(&1) == e)
+            )
+
+          "project_scan" ->
+            e in ledger["scan_history"]
+
+          _ ->
+            false
+        end
+      end)
+  end
+
+  def start(ledger, context, route, now) do
+    id = context["id"]
+    rows = ledger["world_knowledge"]
+
+    cond do
+      Map.has_key?(rows, id) ->
+        {:error, :already_attempted}
+
+      not retained?(ledger, context) ->
+        {:error, :evidence_expired}
+
+      true ->
+        rows = make_room(rows)
+
+        row = %{
+          "id" => id,
+          "project_id" => context["project_id"],
+          "context" => context,
+          "route" => %{"id" => route.id, "model" => route.client.model},
+          "status" => "running",
+          "created_at_ms" => now,
+          "settled_at_ms" => nil,
+          "result" => nil,
+          "reason" => nil
+        }
+
+        {:ok, Map.put(ledger, "world_knowledge", Map.put(rows, id, row))}
+    end
+  end
+
+  # Only one automatic interpretation runs at a time. Evict the oldest
+  # terminal record when the bounded retained knowledge window is full.
+  defp make_room(rows) when map_size(rows) < @limit, do: rows
+
+  defp make_room(rows) do
+    {id, _} =
+      rows
+      |> Enum.reject(fn {_, row} -> row["status"] == "running" end)
+      |> Enum.min_by(fn {id, row} -> {row["created_at_ms"], id} end)
+
+    Map.delete(rows, id)
+  end
+
+  def settle(ledger, id, status, value, now) do
+    case ledger["world_knowledge"][id] do
+      %{"status" => "running"} = row ->
+        row =
+          Map.merge(row, %{
+            "status" => status,
+            "settled_at_ms" => now,
+            "result" => if(status == "accepted", do: value, else: nil),
+            "reason" => if(status == "accepted", do: nil, else: reason(value))
+          })
+
+        put_in(ledger, ["world_knowledge", id], row)
+
+      _ ->
+        ledger
+    end
+  end
+
+  defp reason(value) do
+    text = if is_atom(value), do: Atom.to_string(value), else: "inference_failed"
+    if Contract.id?(text), do: text, else: "inference_failed"
+  end
+
+  def recover(ledger, now) do
+    Enum.reduce(ledger["world_knowledge"], ledger, fn {id, _}, acc ->
+      settle(acc, id, "interrupted", :runtime_restarted, now)
+    end)
+  end
+
+  def prune(ledger) do
+    update_in(ledger, ["world_knowledge"], fn rows ->
+      Map.filter(rows, fn {_, row} -> retained?(ledger, row["context"]) end)
+    end)
+  end
+
+  def forget(ledger, project) do
+    ledger
+    |> update_in(
+      ["world_knowledge"],
+      &Map.reject(&1, fn {_, row} -> row["project_id"] == project end)
+    )
+    |> update_in(["scan_history"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
+  end
+
+  def records(ledger, project, limit) do
+    ledger["world_knowledge"]
+    |> Map.values()
+    |> Enum.filter(&(&1["project_id"] == project))
+    |> Enum.sort_by(&{&1["created_at_ms"], &1["id"]}, :desc)
+    |> Enum.take(limit)
+  end
+end

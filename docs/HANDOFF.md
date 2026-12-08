@@ -1,6 +1,12 @@
 # JARVIS — Working desktop implementation and host handoff
 
-**Implementation candidate | Jarvis 0.1.0 | updated 2026-12-07**
+**Historical host integration reference | Jarvis 0.1.0**
+
+For the latest portable buildout, use [WORLD_MODEL_STATUS.md](WORLD_MODEL_STATUS.md)
+and [WORLD_MODEL.md](WORLD_MODEL.md). The current automatic interpretation
+scheduler supersedes the earlier on-demand-only model; prior host integration
+claims below are historical, not qualification of this iteration. Menu Nook is
+out of scope for the current isolated Ubuntu buildout.
 
 The current revision adds the [world-model first slice](WORLD_MODEL.md) on
 baseline `b3b3d6fbecd624db57ab19f25a5e4dc1e0257a16`, which already includes

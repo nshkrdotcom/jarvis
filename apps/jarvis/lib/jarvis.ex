@@ -26,6 +26,19 @@ defmodule Jarvis do
   @doc "Bounded, versioned project world model with evidence-linked state and history."
   def world_model(server, project, opts \\ []), do: call(server, {:world_model, project, opts})
 
+  @doc "Read bounded material world changes using a runtime-local cursor; compare the returned epoch after reconnect."
+  def world_changes(server, cursor \\ 0), do: call(server, {:world_changes, cursor})
+
+  @doc "Inspect selected background route, admitted attention and retention status."
+  def world_status(server), do: call(server, :world_status)
+
+  @doc "Trusted host opt-in to future automatic local interpretation; nil disables and cancels it."
+  def configure_background(server, route_id), do: call(server, {:configure_background, route_id})
+
+  @doc "Prepare an exact reviewed scan for the current missing-evidence question."
+  def prepare_world_scan(server, project, operation_id),
+    do: call(server, {:prepare_world_scan, project, operation_id})
+
   @doc "Return a reviewed scan candidate for missing or stale evidence; never dispatch it."
   def world_scan_proposal(server, project, operation_id),
     do: call(server, {:world_scan_proposal, project, operation_id})

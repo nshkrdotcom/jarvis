@@ -14,3 +14,9 @@ live source reducer. Its `Evidence`, `Graph`, `Temporal`, `Query`, `Context`,
 `Interpretation` and `Assistance` modules own pure evidence identities, temporal
 views, local context compilation and inert candidates. No new writer or model
 fact admission path is introduced.
+
+`WorldModel.Knowledge` owns bounded material scan history, frozen evidence
+contexts, retained interpretation records and their recovery/retention rules.
+`WorldModel.Interpretation` validates schema and citations; model prose remains
+separate from deterministic assertions. Scan questions are derived from
+committed evidence and reviewed operation metadata. All domain logic is pure.

@@ -1,219 +1,140 @@
-# World-model-first Jarvis
+# Jarvis: continuous world-model loop
 
-**Design and first source slice | 2026-12-07 | schema 1 | unreleased**
-
-Jarvis maintains a small, inspectable model of the user's explicitly enrolled
-work. A model completion is a consumer of evidence, not a replacement for the
-world model or a grant of execution authority. Elixir/OTP is the runtime
-substrate, not the domain architecture.
-
-## Architecture
+Current source contract. Qualification and roadmap: [WORLD_MODEL_STATUS.md](WORLD_MODEL_STATUS.md).
+The world model is maintained knowledge, not a model's conversation or an
+independent database. Native sources remain host-owned; this iteration changes
+only the portable Jarvis library.
 
 ```mermaid
 flowchart LR
-  A[Consented host observations] --> B[Canonical admission]
-  B --> C[Deterministic source reducer]
-  C --> D[Committed ledger]
-  C --> E[Live source state]
-  D --> F[Project world model]
-  E --> F
-  F --> G[Evidence query and temporal policy]
-  G --> H[Bounded local interpretation]
-  H -. unverified commentary or hypothesis .-> I[Host review]
-  G --> J[Inert capability proposal]
-  J --> I
-  I --> K[Existing prepare and confirm gate]
-  K --> L[Reviewed capability executor]
-  L --> D
+  A[Authorized observations] --> B[Deterministic world and ledger]
+  B --> C[Maintained project model]
+  C --> D[Bounded attention]
+  D --> E[Local structured completion]
+  E --> F[Validate and reconcile]
+  F --> B
+  C --> G[Missing-evidence question]
+  G --> H[Exact prepare / confirm]
+  H --> I[Host read-only scan]
+  I --> B
+  C --> J[Change feed / recall]
 ```
 
-The loop is observation, grounding, interpretation, proposal, approval,
-execution, receipt, and re-observation. No provider is invoked on the ingress
-path. The host owns native transport, explicit capture consent, authenticated
-UI, project registry, private paths, and actual native display evidence.
+## Operating contracts
 
-## Source organization
+- `Jarvis.Runtime` remains the serialized owner, existing Task.Supervisor the
+  worker boundary, and the existing `Store` the atomic persistence boundary.
+  A completed callback reconciles affected read models and attention. No
+  provider IO in the runtime process. No new application, process tree or SDK.
+- Default read models have per-project semantic revisions (content digests,
+  not counters). A coarse dirty key avoids rebuilding on unchanged heartbeats;
+  scoped keys prevent unrelated project updates rebuilding other graphs. Live
+  evidence time means the last material semantic transition, not liveness.
+  Existing source TTL still uses the last admitted sample.
+- `world_changes/1,2` is a bounded 128-change feed with runtime-local cursor,
+  epoch, current project revision map, and reset indication. If epoch changes
+  or the cursor falls outside retained changes, refresh the authorized views.
+  It is a polling API, not a native push or durable event log. Default query
+  views are maintained; nondefault limits reconstruct on demand.
+- Background cognition is disabled by default. A trusted host sets the
+  `background_route` startup option or calls `configure_background/2` with a
+  configured, qualified, structured local route. `nil` cancels/disables it.
+  Explicit test routes require `test_mode: true`. No cloud fallback. Existing
+  automatic session review is declined while this route is selected; manual
+  review/briefing still works. A host must integrate this setting deliberately.
+- A new closed episode of at least one second, with an intact authorized source
+  binding and ordinary idle/workspace boundary, or a material verified scan,
+  can trigger automatic interpretation. Interrupted, gap, lock, pause and
+  disconnect boundaries do not trigger episode cognition. Queue cap 32, one
+  background worker, one newest queued item per project/purpose, 60-second
+  cooldown per project/purpose, 60-second deadline. Coalesced/dropped work
+  does not delete the underlying deterministic evidence. Admitted manual work
+  has priority over starting new background work. No automatic retries or
+  startup backlog replay. Inspect `world_status/1` for current queue and counts.
+- The frozen context contains the exact new episode or new material scan and
+  optional previous material scan. The model returns bounded `summary` and
+  `hypotheses` with request-local references `e1` / `e2`; deterministic validation
+  maps them to actual evidence digests. Accepted means schema/citation admitted,
+  **not** factually verified. Both summary and hypotheses remain model
+  interpretation; no arbitrary predicates, tools, effects or fact promotion.
+- Knowledge records include immutable context identity, evidence, route/model,
+  lifecycle status and accepted result. Reserve before dispatch; atomically
+  settle accepted knowledge; interruption on restart is terminal. Late output
+  after binding loss, pause, route switch, or evidence removal cannot settle as
+  accepted. Historical scan interpretations need project authority, not a live
+  desktop source. Evidence and records have bounded retention (see status).
+- Scan status question has a stable project-specific `question_id`, state
+  (`open`, `acquiring`, `resolved`, `deferred`), latest correlated job and
+  resolution evidence. It is derived from durable scan/job records and current
+  freshness. `prepare_world_scan/3` binds that question to the review preview
+  and existing dispatcher; confirmation refuses a resolved/in-progress gap.
+  Existing `world_scan_proposal/3` remains an inert compatibility API. No
+  standing grants yet. A scan only establishes branch and status counts.
+- Historical `:brief_world` remains an explicitly named local request. It now
+  includes up to three accepted historical interpretations with original
+  evidence, labelled unverified. Generic receipt churn and heartbeats do not
+  change the cognitive context; relevant knowledge and question changes do.
 
-The existing poncho component layout is unchanged. All new modules compile
-into the same `:jarvis` application; there is no new application or daemon.
-
-| Boundary | Implementation |
-| --- | --- |
-| Observation admission | `Jarvis.Observation`, `Jarvis.Host.Activity`, `Jarvis.Host.Stream`, existing policy |
-| Session and temporal reduction | `Jarvis.Core.World`, `Jarvis.Core.Review`, `Jarvis.Core.Ledger` |
-| Persistence | Existing `Jarvis.Store`, `Memory`, `SQLite`; no new schema or database |
-| Project read model | `Jarvis.Core.WorldModel` |
-| Evidence identity | `WorldModel.Evidence` |
-| Entities, assertions and relations | `WorldModel.Graph` |
-| Freshness and bounded history | `WorldModel.Temporal` |
-| Evidence and timeline queries | `WorldModel.Query` |
-| Unverified candidate contract | `WorldModel.Interpretation` |
-| Missing-evidence questions and reviewed scan proposal | `WorldModel.Assistance` |
-| Bounded historical context | `WorldModel.Context` |
-| Local-only briefing | Existing `Jarvis.Cognition` worker, new `:brief_world` request |
-| Effects and receipts | Existing `Jarvis.Proposal`, capability catalog, runtime prepare/confirm, ledger and outbox |
-
-The first read model is rebuilt from already committed data on demand. There
-is no competing graph store, duplicated event log, second writer, background
-agent scheduler, or separate source of truth. The durable ledger remains the
-system of record; live source state is volatile. This is not yet an append-only
-observation ledger or a complete historical knowledge graph. Retained episodes
-and reviews are semantic records, and only the latest project scan is retained.
-
-## Public first slice
+## Trusted host usage
 
 ```elixir
 alias Jarvis.Host.Stream
-alias Jarvis.Core.WorldModel.Query
 
 {:ok, jarvis} = Jarvis.start_link(sources: ["desktop"], projects: ["work"])
-{:ok, binding} = Stream.open(jarvis, "desktop", "work")
-{:ok, binding} = Stream.sample(binding, :active)
-{:ok, view} = Jarvis.world_model(jarvis, "work", limit: 16)
-{:ok, _binding} = Stream.sample(binding, :idle)
-{:ok, history} = Jarvis.world_model(jarvis, "work")
-Query.timeline(history)
+{:ok, initial} = Jarvis.world_changes(jarvis)
+{:ok, stream} = Stream.open(jarvis, "desktop", "work")
+{:ok, stream} = Stream.sample(stream, :active)
+# After observed activity, host samples idle; no synthetic work claims.
+{:ok, _stream} = Stream.sample(stream, :idle)
+{:ok, changes} = Jarvis.world_changes(jarvis, initial["cursor"])
+{:ok, view} = Jarvis.world_model(jarvis, "work")
 ```
 
-`world_model/2,3` checks enrollment, expires lost sources and returns a
-consistent view from one serialized state owner. Expiration can close an
-interval and commit its last recorded boundary before the reply. A failed
-store returns `:store_unavailable`. A paused profile may read retained records,
-not claim live focus or dispatch effects. This is a private trusted-host API,
-not a wire endpoint. Existing `recall/2`, history, reviews and host contracts
-retain their old shapes.
-
-### Version 1 JSON-safe view
-
-- `version`, `project_id`, `ledger_revision`, `as_of_ms`, `mode`: envelope.
-  The ledger revision is profile-wide, not a revision of this project alone.
-- `entities`: opaque, project-scoped identities for the project, sources,
-  episodes, closed reviews, checkpoints, reminders, and settled operations.
-- `evidence`: minimized records with `id`, `kind`, `project_id`, `record_id`,
-  `observed_at_ms`, and allowlisted `data`. IDs are deterministic content
-  digests, not signatures or authentication. Identical content can have the
-  same digest across profiles. Only use a view in its authorized host profile.
-- `assertions`: `subject_id`, `predicate`, `value`, `basis`, `freshness`,
-  `evidence_ids`, `id`. Basis is `observed`, `recorded`, `derived`, or `unknown`;
-  freshness is `current`, `stale`, `historical`, or `unknown`. A current scan
-  means recorded within the freshness window, not a guarantee the files have
-  not changed. An unknown assertion is not negative evidence.
-- `relations`: typed `from_id`/`to_id` links and evidence references.
-- `episodes`, `commitments`, `receipts`: lists of evidence IDs. Resolve from
-  the same view. Use `Query.timeline/1` for chronological order.
-- `questions`: explicit gaps (task/file identity, and missing/stale scan).
-- `suggestions`: candidate capability metadata, never dispatch or availability.
-- `truncated`: per-collection indication that retained records were omitted.
-
-`limit` is an integer 1–32, default 16, applied independently to closed
-activity episodes, closed review sessions, checkpoints, reminders and settled
-receipts. Unknown options are rejected. The source cap remains 32. At most 194
-unique evidence rows can be returned (enrollment, scan, 32 live rows, and five
-collections of 32). Records are selected by their retained timestamp with
-stable ID tie-break; reminders by creation time. Their latest status time is
-used on the timeline. There is no claim of completeness beyond retention or
-truncation. Graph edges, assertions and references resolve inside the view.
-
-Live focus means a coarse recent-input interval within an explicitly pinned
-project, never proof of actual work, foreground window, task, file or intent.
-No qualifying observation means `unknown`; explicit non-engagement in the
-available pinned samples can mean `not_observed`, not that the user did no
-work. Pause, source loss and restart invalidate live observations. Scan
-freshness uses the existing five-minute policy, restart stale flag and a
-conservative check for future timestamps after a clock change. Historical
-records may describe an incomplete boundary. A receipt describes a recorded
-operation outcome, not proof of a separate external effect. Transport-only
-notification receipt is not display.
-
-Checkpoint text, reminder labels, raw input, native generations, paths,
-credentials, clipboard, screenshots and model outputs are not projected.
-The enrolled ID and scan branch are still private project data. Hosts must not
-expose the projection on the legacy dashboard or an unauthenticated endpoint.
-Existing authorized APIs provide reviewed note content separately. Pause before
-clearing active history; use the existing `clear_history/2`, `forget_session/3`
-and `forget_project/2` deletion contracts. No extra graph copy is retained.
-Existing job receipts and tombstones remain subject to the ledger's retention
-policy; this is logical deletion, not forensic disk erasure. Drop cached host
-views on deletion or scope change.
-
-### Reviewed evidence acquisition
-
-When a scan is missing or stale, ask for a read-only capability candidate:
+For a model-enabled instance, configure `routes: [route]` and
+`background_route: route.id`, where the local route is qualified and has
+`structured?: true` (see application README). The consuming host must install
+its provider SDK; the library does not add it to its dependency graph.
 
 ```elixir
-{:ok, proposal} = Jarvis.world_scan_proposal(jarvis, "work", "scan-1")
-{:ok, preview} = Jarvis.prepare_proposal(jarvis, proposal)
-# Present preview.preview to the authenticated user. Only after approval:
+:ok = Jarvis.configure_background(jarvis, "local-ollama")
+status = Jarvis.world_status(jarvis)
+{:ok, preview} = Jarvis.prepare_world_scan(jarvis, "work", "scan-1")
+# Only after the user approves the exact preview:
 {:ok, %{status: :accepted}} = Jarvis.confirm(jarvis, "scan-1", preview.digest)
-# Poll Jarvis.job/2; on verified completion refresh world_model/2.
 ```
 
-This requires an enrolled project, running store, enabled scan capability and
-configured host scanner. It never calls `Jarvis.scan/3` automatically, even
-when the legacy host permits explicit scans without separate preview. No file
-path or shell command is generated. A stale proposal is an inert suggestion;
-`prepare_proposal` and `confirm` still independently check existing policy and
-bind exact arguments. The host may refresh suggestions before presenting one.
+Scan requires a host-owned registered read-only executor. Poll `Jarvis.job/2`
+for receipt, then `world_model/2` for the updated question and interpretation.
+The old `recall/2`, `world_scan_proposal/3`, explicit cognition and review APIs
+remain. For a local briefing use `%Jarvis.Cognition.Request{kind: :brief_world,
+id: "brief-1", project_id: "work", route: "local-ollama"}` and
+`Jarvis.submit_cognition/2`.
 
-### Local model interpretation
+## View and retention
 
-With a qualified local route configured at startup (see the app README), the
-host explicitly chooses a route/model:
+The version-1 JSON-safe envelope retains project, profile-wide ledger revision,
+query time, mode, entities, relations, assertions, evidence, episodes,
+commitments, receipts, questions, suggestions and truncation. It adds
+`semantic_revision`, `interpretations` and `scan_question` (the latter remains
+visible even after resolution). The 1–32 query limit applies independently to
+history collections, scan history and interpretations. Supporting evidence for
+returned interpretations is included even when outside the primary view limit.
+`Query.resolve/2` and `Query.timeline/1` resolve original evidence, not model
+commentary. The default 16-record projection is a bounded view, not complete
+history. Project identity and branch are private. No native paths, keys, raw
+input, clipboard, screenshots, audio, note bodies or provider prompts are
+included. Model text is untrusted and should be displayed as such.
 
-```elixir
-alias Jarvis.Cognition.Request
+Schema-1 ledger normalization adds `scan_history` and `world_knowledge`.
+Material scan history holds 128 records globally; interpretation records hold
+256 globally (oldest terminal first when full). Evidence eviction removes
+interpretations that depend on it. This bounds the aggregate independently of
+manual job slots; it is not a permanent archive. `clear_history/2` clears
+project interpretation and material scan history; current scan facts remain.
+`forget_session/3` prunes interpretations of deleted episodes;
+`forget_project/2` removes the project's new collections. Pause before deleting
+active history. Logical deletion is not forensic erasure or backup deletion.
 
-request = %Request{
-  id: "world-brief-1",
-  project_id: "work",
-  kind: :brief_world,
-  route: "local-ollama"
-}
-{:ok, %{status: :accepted}} = Jarvis.submit_cognition(jarvis, request)
-# Poll Jarvis.job/2; its transient result includes world_evidence_ids.
-```
-
-This new request requires a named local route, or a deliberately configured
-`test_mode` route. No cloud preview, default-route fallback, custom field
-selection, model tool calls, or raw sensor data. The context contains at most
-one latest retained record each of enrollment, scan, closed activity episode,
-closed review, checkpoint metadata, reminder metadata, plus scan freshness
-and gaps. It excludes live heartbeat data, generic operation receipts, global
-ledger revision, and query time, so reserving a job does not invalidate its
-own context. A changed selected record/freshness invalidates approval and
-completion; receipt-only churn does not. The existing bounded task supervisor,
-deadline, locality enforcement, cancellation, and result cache are reused.
-
-The model is asked to cite evidence IDs, but text is unverified commentary;
-the returned input-reference list does not establish sentence-level citation
-correctness. The pure `Interpretation.hypothesis/2` contract is a future
-structured-candidate seam: exact keys `statement` (1–1024 bytes) and
-`evidence_ids` (1–8 distinct resolvable IDs). Its result is marked `unverified`.
-Reference membership is not truth, trust, or authorization. No hypothesis is
-persisted or wired into automatic inference in this slice.
-
-## Incremental roadmap (not implemented)
-
-1. Qualify this source on the supported BEAM toolchain and the real Nook host.
-   Measure query latency, bounded worker utilization, database write rate and
-   memory before introducing caches, queues, or additional OTP processes.
-2. Host-owned explicit file/project enrollment and read-only evidence tools.
-   New typed evidence must define scope, provenance, retention and invalidation;
-   no arbitrary path access or file contents inferred from input counts.
-3. Add independently opted-in, visibly controlled, minimized visual context.
-   Keep raw material outside durable records, bound local processing, require
-   explicit source/capability policy and privacy review before any ingestion.
-4. Extend structured entity identity, relation resolution, uncertainty and
-   conflict handling only as new validated evidence exists. Add reversible,
-   reviewed promotion of candidate facts; never promote free-text summaries.
-5. Add similarly scoped IDE/browser or audio adapters as separate contracts.
-   Do not add new sensors by expanding the existing coarse wire allowlist.
-
-The purpose is continuity of understanding, not unrestricted autonomous
-computer control. The project model must remain useful without a running LLM.
-
-## Qualification
-
-See [QUALIFICATION.md](QUALIFICATION.md) for exact environment blockers,
-source delivery baseline and next commands. No native integration changes are
-included; Menu Nook was not supplied for this revision.
+The initial model still cannot know the actual task or file from coarse activity.
+No automated file acquisition, visual/audio observation, general autonomous
+planning, arbitrary commands, or model-written facts are implemented.

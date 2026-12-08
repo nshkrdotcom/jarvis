@@ -16,3 +16,9 @@ enabled test route). The bounded historical evidence context has no live input,
 note bodies or generic receipts. Cloud preview is denied for this request.
 Completion remains transient commentary; evidence input references do not
 establish semantic truth or authorize actions.
+
+Automatic episode/scan interpretation is a separate structured local-only
+completion path (`Cognition.interpret/2`). Its evidence-bound summaries and
+hypotheses can be durably retained by the runtime, never as verified facts.
+Explicit world briefings include a bounded selection of those records and
+original supporting evidence. No provider SDK dependency or lock change.

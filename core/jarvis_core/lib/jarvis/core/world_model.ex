@@ -4,7 +4,9 @@ defmodule Jarvis.Core.WorldModel do
   ledger and live deterministic source state. No second persistence layer,
   model-written facts, raw capture, or inferred file/task identity.
   """
-  alias Jarvis.Core.WorldModel.{Assistance, Evidence, Graph, Temporal}
+  alias Jarvis.Contract
+  alias Jarvis.Core.World
+  alias Jarvis.Core.WorldModel.{Assistance, Evidence, Graph, Knowledge, Temporal}
 
   @version 1
   @default_limit 16
@@ -58,8 +60,19 @@ defmodule Jarvis.Core.WorldModel do
         Enum.map(reminders, &reminder_evidence(&1, ledger["outbox"][&1["id"]])) ++
         Enum.map(receipts, &receipt_evidence/1)
 
+    {scans, scans_truncated} = select(ledger["scan_history"], project_id, "observed_at_ms", limit)
+    interpretations = Knowledge.records(ledger, project_id, limit)
+
+    scan_question =
+      Assistance.scan_question(ledger, project_id, freshness, List.wrap(scan_evidence))
+
+    supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
+
     evidence =
-      Enum.uniq_by([enrollment] ++ List.wrap(scan_evidence) ++ live ++ history, & &1["id"])
+      Enum.uniq_by(
+        [enrollment] ++ List.wrap(scan_evidence) ++ live ++ history ++ scans ++ supporting,
+        & &1["id"]
+      )
 
     {entities, relations, record_assertions} = graph(project, live ++ history)
     focus = focus_state(live)
@@ -98,17 +111,91 @@ defmodule Jarvis.Core.WorldModel do
       "episodes" => refs_of(history, ["activity_episode", "review_session"]),
       "commitments" => refs_of(history, ["reminder"]),
       "receipts" => refs_of(history, ["operation_receipt"]),
-      "questions" => Assistance.questions(freshness),
-      "suggestions" => Assistance.suggestions(freshness, List.wrap(scan_evidence)),
+      "interpretations" =>
+        Enum.map(interpretations, &Map.put(&1, "basis", "model_interpretation")),
+      "questions" => Assistance.questions(freshness, scan_question),
+      "scan_question" => scan_question,
+      "suggestions" =>
+        if(scan_question["status"] == "acquiring",
+          do: [],
+          else: Assistance.suggestions(freshness, List.wrap(scan_evidence))
+        ),
       "truncated" => %{
         "episodes" => episodes_truncated,
         "sessions" => sessions_truncated,
         "checkpoints" => checkpoints_truncated,
         "reminders" => reminders_truncated,
-        "receipts" => receipts_truncated
+        "receipts" => receipts_truncated,
+        "scan_history" => scans_truncated
       }
     }
   end
+
+  @doc false
+  def change_key(ledger, world, now) do
+    streams =
+      Map.new(world.streams, fn {id, stream} ->
+        {id, {World.semantic_source(stream), stream.semantic_at_ms}}
+      end)
+
+    freshness =
+      Map.new(world.projects, fn id ->
+        row = ledger["projects"][id]
+        {id, Temporal.scan_freshness(row["scan"], row["scan_stale"], now)}
+      end)
+
+    {world.mode, world.projects, streams, freshness,
+     Map.take(
+       ledger,
+       ~w(projects episodes review_sessions checkpoints reminders outbox jobs receipts world_knowledge scan_history)
+     )}
+  end
+
+  @doc false
+  def scope_keys(ledger, world, now) do
+    streams =
+      world.streams
+      |> Enum.filter(fn {_, stream} -> stream.generation && stream.project_id end)
+      |> Enum.group_by(fn {_, stream} -> stream.project_id end, fn {id, stream} ->
+        {id, World.semantic_source(stream), stream.semantic_at_ms}
+      end)
+
+    # Group once before rebuilding affected views. Open review progress and
+    # reservation-only jobs are not part of the maintained read model.
+    rows =
+      [
+        ledger["episodes"],
+        Enum.filter(Map.values(ledger["review_sessions"]), &(&1["phase"] == "closed")),
+        Map.values(ledger["checkpoints"]),
+        Map.values(ledger["reminders"]),
+        Map.values(ledger["world_knowledge"]),
+        ledger["scan_history"]
+      ]
+      |> Enum.map(fn collection -> Enum.group_by(collection, & &1["project_id"]) end)
+
+    operations =
+      ledger["jobs"]
+      |> Enum.filter(fn {id, job} -> ledger["receipts"][id] || job["world_question"] end)
+      |> Enum.group_by(fn {_, job} -> job["project_id"] end, fn {id, job} ->
+        {id, Map.take(job, ~w(type status world_question created_at_ms)), ledger["receipts"][id]}
+      end)
+
+    Map.new(world.projects, fn project ->
+      row = ledger["projects"][project]
+      reminders = Enum.at(rows, 3)[project] || []
+      outbox = Map.take(ledger["outbox"], Enum.map(reminders, & &1["id"]))
+
+      {project,
+       {world.mode, row, Temporal.scan_freshness(row["scan"], row["scan_stale"], now),
+        Enum.sort(Map.get(streams, project, [])),
+        Enum.map(rows, &Enum.sort_by(Map.get(&1, project, []), fn r -> r["id"] end)),
+        Enum.sort(Map.get(operations, project, [])), outbox}}
+    end)
+  end
+
+  @doc "Stable semantic identity, excluding clock and profile-wide commit bookkeeping."
+  def semantic_revision(view),
+    do: Contract.digest(Map.drop(view, ~w(as_of_ms ledger_revision semantic_revision)))
 
   defp select(rows, project, timestamp, limit) do
     rows |> Enum.filter(&(&1["project_id"] == project)) |> Temporal.recent(timestamp, limit)
@@ -118,11 +205,7 @@ defmodule Jarvis.Core.WorldModel do
   defp scan_value(scan), do: Map.take(scan, ~w(branch staged modified untracked conflicted))
   defp scan_evidence(_, nil), do: nil
 
-  defp scan_evidence(project, scan) do
-    Evidence.new("project_scan", project, project, scan["scanned_at_ms"], %{
-      "facts" => scan_value(scan)
-    })
-  end
+  defp scan_evidence(project, scan), do: Knowledge.scan_evidence(project, scan)
 
   defp live_evidence(%{mode: :paused}, _, _, _), do: []
 
@@ -133,12 +216,18 @@ defmodule Jarvis.Core.WorldModel do
     end)
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.map(fn {source, s} ->
-      Evidence.new("live_activity", project, source, max(0, wall + s.last_seen_at_ms - mono), %{
-        "source_id" => source,
-        "session" => Atom.to_string(s.session),
-        "engaged" => s.engaged,
-        "observing_focus" => s.started_at_ms != nil
-      })
+      Evidence.new(
+        "live_activity",
+        project,
+        source,
+        max(0, wall + (s.semantic_at_ms || s.last_seen_at_ms) - mono),
+        %{
+          "source_id" => source,
+          "session" => Atom.to_string(s.session),
+          "engaged" => s.engaged,
+          "observing_focus" => s.started_at_ms != nil
+        }
+      )
     end)
   end
 
@@ -153,15 +242,7 @@ defmodule Jarvis.Core.WorldModel do
   defp focus_freshness("unknown"), do: "unknown"
   defp focus_freshness(_), do: "current"
 
-  defp episode_evidence(row) do
-    Evidence.new(
-      "activity_episode",
-      row["project_id"],
-      row["id"],
-      row["ended_at_ms"],
-      Map.take(row, ~w(source_id started_at_ms ended_at_ms duration_ms reason))
-    )
-  end
+  defp episode_evidence(row), do: Knowledge.episode_evidence(row)
 
   defp session_evidence(row) do
     Evidence.new(

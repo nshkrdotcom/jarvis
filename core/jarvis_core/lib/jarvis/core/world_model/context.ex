@@ -6,17 +6,34 @@ defmodule Jarvis.Core.WorldModel.Context do
   """
 
   def compile(view) do
+    scan = Enum.find(view["assertions"], &(&1["predicate"] == "project.scan"))
+    current_scan = Enum.filter(view["evidence"], &(&1["id"] in scan["evidence_ids"]))
+
     selected =
-      for kind <- ~w(enrollment project_scan activity_episode review_session checkpoint reminder),
+      for kind <- ~w(enrollment activity_episode review_session checkpoint reminder),
           row = latest(view["evidence"], kind),
           do: row
 
-    scan = Enum.find(view["assertions"], &(&1["predicate"] == "project.scan"))
+    selected = selected ++ current_scan
+
+    # Include a small number of accepted historical interpretations, labelled
+    # as model commentary. Include their original evidence rather than using
+    # commentary as evidence for a new fact.
+    interpretations =
+      view
+      |> Map.get("interpretations", [])
+      |> Enum.filter(&(&1["status"] == "accepted"))
+      |> Enum.take(3)
+
+    supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
+    selected = Enum.uniq_by(selected ++ supporting, & &1["id"])
 
     %{
       "scan_freshness" => scan["freshness"],
       "project_id" => view["project_id"],
       "evidence" => selected,
+      "interpretations" =>
+        Enum.map(interpretations, &Map.take(&1, ~w(id basis route result settled_at_ms))),
       "questions" => view["questions"]
     }
   end

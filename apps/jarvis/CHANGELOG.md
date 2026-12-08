@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Maintain scoped semantic world views and a bounded cursor-based change feed.
+- Add opt-in local structured episode/scan interpretation, bounded attention,
+  evidence-linked durable knowledge, retention and restart cancellation.
+- Correlate reviewed scan acquisitions to persistent-evidence questions and
+  include accepted interpretations in historical recall. Require pause before
+  clearing history. Add integrated world-loop regression scenarios.
+
 - Add a bounded project world-model projection with content-bound evidence,
   entities, assertions, relationships, temporal history and unresolved gaps.
 - Add local-only historical world briefings and an inert reviewed scan

@@ -14,3 +14,10 @@ The explicit instance facade serves `world_model/2,3` and
 `world_scan_proposal/3`. The read model is built from the same state owner and
 ledger; source freshness is checked before the public query. The new local
 world briefing uses the existing bounded cognition workers and revalidation.
+
+The runtime now maintains default project projections and a bounded material
+change feed. An explicitly selected structured local background route enables
+one supervised interpretation at a time, with per-project/purpose cooldown,
+coalescing and a bounded queue. Durable knowledge is committed before exposure;
+source/route revocation cancels pending and in-flight automatic work. See
+`docs/WORLD_MODEL.md` and `docs/WORLD_MODEL_STATUS.md` in the source checkout.
