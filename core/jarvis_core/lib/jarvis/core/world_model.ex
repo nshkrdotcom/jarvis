@@ -22,6 +22,7 @@ defmodule Jarvis.Core.WorldModel do
     Resources,
     Resumption,
     TaskQuestions,
+    TaskSteps,
     Temporal
   }
 
@@ -109,6 +110,9 @@ defmodule Jarvis.Core.WorldModel do
     resume_evidence = if task_resume, do: task_resume["evidence"], else: []
     task_questions = TaskQuestions.selected(ledger, project_id)
     task_question_evidence = if task_questions, do: task_questions["evidence"], else: []
+
+    task_steps =
+      if task_resume, do: TaskSteps.build(ledger, project_id, task_resume, task_questions)
 
     user_evidence =
       Intent.evidence(project_id, intent) ++
@@ -217,6 +221,7 @@ defmodule Jarvis.Core.WorldModel do
       "task_resume" => if(task_resume, do: Map.delete(task_resume, "evidence"), else: nil),
       "task_questions" =>
         if(task_questions, do: Map.delete(task_questions, "evidence"), else: nil),
+      "task_steps" => if(task_steps, do: Map.delete(task_steps, "evidence"), else: nil),
       "acquisition_plans" => acquisition_plans,
       "resources" => Enum.take(Resources.view(ledger, project_id), limit),
       "active_resources" => Graph.refs(active_resources),

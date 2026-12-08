@@ -562,4 +562,211 @@ defmodule Jarvis.TaskResumptionTest do
       GenServer.stop(server)
     end
   end
+
+  defmodule HeldReader do
+    @behaviour Jarvis.Host.Executor
+    @impl true
+    def scan(_, _, _), do: {:error, :not_configured}
+
+    @impl true
+    def read_resource("work", "doc", revision, _, owner) do
+      send(owner, {:held_read, self(), revision})
+
+      receive do
+        :release -> {:ok, %{"revision" => revision, "text" => "Held synthetic excerpt."}}
+      after
+        5_000 -> {:error, :fixture_timeout}
+      end
+    end
+  end
+
+  defp draft_fixture(server) do
+    assert {:ok, _} = Jarvis.create_task(server, "work", "a", "Review note")
+    assert {:ok, _} = Jarvis.create_task(server, "work", "b", "Prerequisite")
+    assert {:ok, _} = Jarvis.select_task(server, "work", "a")
+    assert {:ok, _} = Jarvis.enroll_resource(server, "work", "doc", "document", "Note", 1)
+    assert {:ok, _} = Jarvis.create_question(server, "work", "qa", "What changed?", "a")
+    id = Jarvis.Core.WorldModel.Acquisition.user_id("work", "qa")
+    assert {:ok, _} = Jarvis.plan_question_read(server, "work", id, 1, "doc", 1)
+    id
+  end
+
+  defp saved_step(server) do
+    assert {:ok, packet} = Jarvis.task_steps(server, "work", "a")
+
+    assert %{"id" => id, "can_prepare_review" => true} =
+             Enum.find(packet["steps"], &(&1["kind"] == "review_saved_read"))
+
+    closed_refs(packet)
+    id
+  end
+
+  test "task steps are scoped, advisory and exact reviewed reads remain consent bound" do
+    {_, opts} = fixture()
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      question = draft_fixture(server)
+      first = saved_step(server)
+      assert {:error, :unknown_task} = Jarvis.task_steps(server, "other", "a")
+      assert {:ok, packet} = Jarvis.task_steps(server, "work", "a")
+      assert {:ok, view} = Jarvis.world_model(server, "work", limit: 1)
+      assert view["task_steps"] == Map.delete(packet, "evidence")
+      closed_refs(Map.put(view, "evidence_ids", packet["evidence_ids"]))
+      assert [%{"id" => advisory}] = Enum.filter(packet["steps"], &(&1["kind"] == "ask_user"))
+
+      assert {:error, :task_step_not_reviewable} =
+               Jarvis.prepare_task_step(server, "work", "a", advisory)
+
+      assert {:ok, _} =
+               Jarvis.revise_task_plan(server, "work", "a", 0, %{
+                 "prerequisites" => ["b"],
+                 "progress" => nil
+               })
+
+      assert {:ok, blocked} = Jarvis.task_steps(server, "work", "a")
+      assert blocked["readiness"] == "waiting_for_prerequisites"
+
+      assert [%{"kind" => "review_prerequisites", "target" => %{"waiting_for" => ["b"]}}] =
+               blocked["steps"]
+
+      closed_refs(blocked)
+
+      assert {:error, :task_step_not_reviewable} =
+               Jarvis.prepare_task_step(server, "work", "a", first)
+
+      assert {:ok, _} =
+               Jarvis.revise_task(server, "work", "b", 1, %{
+                 "description" => "Prerequisite",
+                 "status" => "completed",
+                 "progress" => nil
+               })
+
+      current = saved_step(server)
+      refute first == current
+      assert {:ok, preview} = Jarvis.prepare_task_step(server, "work", "a", current)
+      assert {:error, :unknown_job} = Jarvis.job(server, preview.operation_id)
+      refute_receive {:read, _}, 20
+
+      assert {:ok, %{status: :accepted}} =
+               Jarvis.confirm(server, preview.operation_id, preview.digest)
+
+      assert_receive {:read, 1}, 1_000
+      settled(server, preview.operation_id)
+      assert {:ok, acquired} = Jarvis.task_steps(server, "work", "a")
+
+      assert [
+               %{
+                 "kind" => "consider_candidate_evidence",
+                 "can_prepare_review" => false,
+                 "target" => %{"question_id" => ^question, "candidate_evidence_ids" => [excerpt]}
+               }
+             ] = acquired["steps"]
+
+      assert {:ok, [%{"kind" => "resource_excerpt"}]} = Query.resolve(acquired, [excerpt])
+      assert {:ok, questions} = Jarvis.task_questions(server, "work", "a")
+      assert [%{"status" => "open", "resolution" => nil}] = questions["questions"]
+      closed_refs(acquired)
+    after
+      GenServer.stop(server)
+    end
+  end
+
+  test "same-clock selection round trip revokes a guarded preview and a late read" do
+    {_, opts} = fixture()
+    opts = Keyword.put(opts, :executor, {HeldReader, self()})
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      draft_fixture(server)
+      id = saved_step(server)
+      assert {:ok, preview} = Jarvis.prepare_task_step(server, "work", "a", id)
+      assert {:ok, _} = Jarvis.select_task(server, "work", "b")
+      assert {:ok, unselected} = Jarvis.task_steps(server, "work", "a")
+      assert unselected["selected"] == false
+      refute Enum.any?(unselected["steps"], & &1["can_prepare_review"])
+      assert {:ok, _} = Jarvis.select_task(server, "work", "a")
+
+      assert {:error, :task_step_changed} =
+               Jarvis.confirm(server, preview.operation_id, preview.digest)
+
+      refute_receive {:held_read, _, _}, 20
+      id = saved_step(server)
+      assert {:ok, read} = Jarvis.prepare_task_step(server, "work", "a", id)
+      assert {:ok, %{status: :accepted}} = Jarvis.confirm(server, read.operation_id, read.digest)
+      assert_receive {:held_read, worker, 1}, 1_000
+      assert {:ok, _} = Jarvis.select_task(server, "work", "b")
+      assert {:ok, _} = Jarvis.select_task(server, "work", "a")
+      send(worker, :release)
+      assert :ok = await_failed(server, read.operation_id, 200)
+      assert {:ok, packet} = Jarvis.task_questions(server, "work", "a")
+
+      assert [
+               %{
+                 "status" => "open",
+                 "acquired_evidence" => [],
+                 "last_acquisition" => %{"status" => "failed"}
+               }
+             ] = packet["questions"]
+
+      assert is_binary(saved_step(server))
+    after
+      GenServer.stop(server)
+    end
+  end
+
+  defp await_failed(_, _, 0), do: flunk("read did not fail")
+
+  defp await_failed(server, id, remaining) do
+    case Jarvis.job(server, id) do
+      {:ok, %{job: %{"status" => "failed"}}} ->
+        :ok
+
+      {:ok, %{job: %{"status" => status}}} when status in ~w(pending running) ->
+        Process.sleep(10)
+        await_failed(server, id, remaining - 1)
+
+      other ->
+        flunk("unexpected read outcome: #{inspect(other)}")
+    end
+  end
+
+  test "task step projection survives restart but old reviews and stale revisions do not" do
+    {clock, opts} = fixture()
+    {:ok, server} = Jarvis.start_link(opts)
+
+    {packet, preview} =
+      try do
+        draft_fixture(server)
+        id = saved_step(server)
+        assert {:ok, packet} = Jarvis.task_steps(server, "work", "a")
+        assert {:ok, preview} = Jarvis.prepare_task_step(server, "work", "a", id)
+        {packet, preview}
+      after
+        GenServer.stop(server)
+      end
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, ^packet} = Jarvis.task_steps(server, "work", "a")
+
+      assert {:error, :unknown_preview} =
+               Jarvis.confirm(server, preview.operation_id, preview.digest)
+
+      id = saved_step(server)
+      advance(clock)
+      assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 2)
+
+      assert {:error, :task_step_not_reviewable} =
+               Jarvis.prepare_task_step(server, "work", "a", id)
+
+      assert {:ok, next} = Jarvis.task_steps(server, "work", "a")
+      assert [%{"kind" => "ask_user"}] = next["steps"]
+      closed_refs(next)
+      refute_receive {:read, _}, 20
+    after
+      GenServer.stop(server)
+    end
+  end
 end

@@ -1009,3 +1009,16 @@ Drafts and suggestions still require exact review; do not bind an approval
 to a display group or a stale question revision. The permanent local smoke
 and synthetic SQLite workload exercise exact question-bound reads and
 restart, alongside the original task packet. Source qualification pending.
+
+
+## WM-14 guarded task-step handoff
+
+Read `Jarvis.task_steps/3` or the selected `world_model/3` packet for advisory
+next steps and original evidence. Keep status/prerequisite review, asking a
+user, considering an excerpt and considering a read target separate from the
+single preparable step kind `review_saved_read`. Use `prepare_task_step/5`
+(default operation ID `:auto`) only for that current selected-task step; present
+its exact preview and require the ordinary confirmation. The runtime rejects
+stale task guards and late results, without changing other trusted read APIs.
+Steps are recomputed after restart; previews never survive it. Host execution
+pending. No Menu Nook, new storage, dependency or runtime visual changes.

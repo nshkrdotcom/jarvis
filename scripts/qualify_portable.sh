@@ -26,6 +26,18 @@ gate() {
 }
 
 
+format_source() {
+  mix format
+  (
+    cd apps/jarvis
+    find lib test examples ../../core -type f \( -name '*.ex' -o -name '*.exs' \) -print0 |
+      xargs -0 mix format
+    mix format --check-formatted
+  )
+  mix format scripts/*.exs scripts/live_consumer/*.exs
+  mix format --check-formatted
+}
+
 if [[ "${2:-}" == "--resume-visual" ]]; then
   for name in setup format source workload real-git local-loop history-summary weld hex; do
     grep -qx "$name: PASS" "$RUN/summary.txt"
@@ -44,7 +56,7 @@ if [[ "${2:-}" == "--resume-local" ]]; then
   cp "$RUN/local-loop.log" "$RETRY/previous.log"
   export WORLD_PROFILE="$RETRY/world-profile"
   export HISTORY_PROFILE="$RETRY/history-profile"
-  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs scripts/live_consumer/*.exs; mix format --check-formatted'
+  gate format-repair format_source
   gate source-repair mix quality --release
   cp "$CONSUMER/smoke.exs" "$RUN/consumer/smoke.exs"
   gate local-loop bash -euo pipefail -c '
@@ -55,6 +67,7 @@ if [[ "${2:-}" == "--resume-local" ]]; then
   grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
   grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
+grep -Fq TASK_STEP_REVIEW_VERIFIED "$RUN/local-loop.log"
 elif [[ "${2:-}" == "--resume-history" ]]; then
   # Requalify changed source; retain earlier measured fixture gates.
   for name in setup format source workload real-git local-loop; do
@@ -64,7 +77,7 @@ elif [[ "${2:-}" == "--resume-history" ]]; then
   RETRY="$(mktemp -d "$RUN/history-retry.XXXXXXXX")"
   cp "$RUN/history-summary.log" "$RETRY/previous.log"
   export HISTORY_PROFILE="$RETRY/profile"
-  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs scripts/live_consumer/*.exs; mix format --check-formatted'
+  gate format-repair format_source
   gate source-repair mix quality --release
 else
   export HISTORY_PROFILE="$RUN/history-profile"
@@ -89,7 +102,7 @@ PY
 
 
 gate setup mix setup --locked
-gate format bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs scripts/live_consumer/*.exs; mix format --check-formatted'
+gate format format_source
 git diff --check
 gate source mix quality --release
 
@@ -98,6 +111,7 @@ gate workload bash -euo pipefail -c '
   timeout 10m mix run ../../scripts/sustained_workload.exs "$RUN/workload"
 '
 grep -Fq SUSTAINED_WORKLOAD_VERIFIED "$RUN/workload.log"
+grep -Fq TASK_STEP_WORKLOAD_VERIFIED "$RUN/workload.log"
 
 gate real-git bash -euo pipefail -c '
   cd "$ROOT/apps/jarvis"
@@ -144,6 +158,7 @@ gate local-loop bash -euo pipefail -c '
 grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
+grep -Fq TASK_STEP_REVIEW_VERIFIED "$RUN/local-loop.log"
 
 fi
 

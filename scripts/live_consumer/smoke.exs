@@ -130,7 +130,12 @@ defmodule JarvisLiveSmoke do
           hd(questions["questions"])["read_drafts"]
 
         true = draft_id == draft["id"]
-        {:ok, read} = Jarvis.prepare_planned_read(server, @project, draft_id, "read-doc")
+        {:ok, steps} = Jarvis.task_steps(server, @project, "task")
+
+        %{"id" => step_id, "can_prepare_review" => true, "target" => %{"plan_id" => ^draft_id}} =
+          Enum.find(steps["steps"], &(&1["kind"] == "review_saved_read"))
+
+        {:ok, read} = Jarvis.prepare_task_step(server, @project, "task", step_id, "read-doc")
         {:error, :unknown_job} = Jarvis.job(server, "read-doc")
         {:ok, %{status: :accepted}} = Jarvis.confirm(server, "read-doc", read.digest)
         resource = await(server, "interpret_resource")
@@ -196,6 +201,10 @@ defmodule JarvisLiveSmoke do
 
       {:ok, ^task_packet} = Jarvis.task_resume(server, @project, "task")
       {:ok, ^question_packet} = Jarvis.task_questions(server, @project, "task")
+      {:ok, steps} = Jarvis.task_steps(server, @project, "task")
+      true = Enum.any?(steps["steps"], &(&1["kind"] == "consider_candidate_evidence"))
+      Enum.each(steps["evidence_ids"], fn id -> {:ok, [_]} = Query.resolve(steps, [id]) end)
+      IO.puts("TASK_STEP_REVIEW_VERIFIED")
       IO.puts("TASK_QUESTION_ASSISTANCE_VERIFIED")
       IO.puts("TASK_RESUMPTION_VERIFIED")
       IO.puts("PASS: SQLite restart without duplicate cognition")

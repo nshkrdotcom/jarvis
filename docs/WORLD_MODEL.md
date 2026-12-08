@@ -659,3 +659,28 @@ supporting records. Local briefing attempts to add the complete packet
 separately after `task_resume` and before general questions, within the
 existing 16 KB optional budget; the 24 KB hard request limit is unchanged.
 No new persistence or change to the legacy disclosure contract.
+
+
+## Advisory task steps and exact saved-read review (WM-14)
+
+`Jarvis.task_steps(server, project, task_id)` returns at most six advisory
+steps and original retained support, independently of the ordinary project
+page. `world_model/3` includes the selected task's packet. Waiting prerequisites
+or user-established inactive/blocked status suppress read-review steps. Ready
+tasks distinguish user questions, current candidate excerpts, saved-read
+review and historical-association suggestions. Unselected tasks can be
+inspected, but cannot prepare a task step read. Candidate evidence is not an
+answer; explicit user resolution is still required.
+
+`Jarvis.prepare_task_step(server, project, task_id, step_id, operation_id)`
+(default `:auto`) accepts only a current `review_saved_read` step. The trusted
+host still presents and confirms the ordinary exact preview. The task guard
+binds the frozen user selection, current task/goal and prerequisite plan
+state, and saved question/resource plan identity. Confirmation, dispatch and
+receipt admission revalidate these bindings. A runtime transition that breaks
+the guard revokes a prepared preview or invalidates an in-flight result even
+if the selection returns at the same clock value. A read that already started
+may have reached its executor; its stale result is not admitted. Restart
+restores only derived steps, not authority. Step IDs are content-bound hints,
+not authorization tokens. Existing read APIs and the local inference schema
+are unchanged. The step surface is not part of the model tool catalog.

@@ -96,6 +96,15 @@ After the existing portable qualifier succeeds, record measured results:
 
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
+WM-14 portable host qualification passed. The three new tests cover guarded
+saved-read review, same-clock revocation and restart/revision invalidation.
+The live consumer must emit `TASK_STEP_REVIEW_VERIFIED` and the extended
+workload must emit `TASK_STEP_WORKLOAD_VERIFIED`. The qualifier explicitly
+formats the app/core and scripts, then checks both formatter scopes.
+Record measured results only after the full qualifier succeeds:
+
+    python3 scripts/record_wm14_qualification.py EXISTING_RUN
+
 ## Regression checks
 
 From the repository root:
@@ -135,8 +144,9 @@ must exist; the target must not exist):
     mix run ../../scripts/sustained_workload.exs /tmp/jarvis/fresh-workload
 
 The synthetic host does not read any real project files or invoke models.
-The script runs 160 cycles, with 320 reviewed operations and real SQLite
-commits, and checks bounded history/receipts, stale approval rejection,
+The WM-14 script runs 640 cycles, with 1280 reviewed operations and real SQLite
+commits, three intermediate restarts and one final restart. It checks bounded
+history/receipts, stale approval rejection, guarded saved-read task steps,
 change-feed rollover and restart. Record report.json and the terminal
 SUSTAINED_WORKLOAD_VERIFIED marker. Report measured latency and storage;
 do not equate this accelerated fixture with a native or long-duration soak.

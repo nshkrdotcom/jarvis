@@ -16,6 +16,7 @@ defmodule Jarvis.Runtime do
     Resources,
     Resumption,
     TaskQuestions,
+    TaskSteps,
     VisualSelection
   }
 
@@ -573,6 +574,43 @@ defmodule Jarvis.Runtime do
       end
 
     {:reply, reply, state}
+  end
+
+  defp dispatch_call({:task_steps, project, task}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable} do
+        TaskSteps.project(state.ledger, project, task)
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:prepare_task_step, project, task, id, operation}, _from, state) do
+    reply =
+      with :ok <- authorize_project(state, project),
+           {:ok, task_ref, row} <- TaskSteps.bind(state.ledger, project, task, id),
+           {:ok, step} <- normalize_step(state, "resource.read", 1, row["arguments"], project) do
+        plan = %{
+          kind: :single,
+          project: project,
+          steps: [step],
+          recipe_ref: nil,
+          edit: nil,
+          question_ref: row["question_ref"],
+          task_step_ref: task_ref
+        }
+
+        prepare_read(state, operation, plan, %{
+          kind: :operation,
+          project_id: project,
+          steps: [step],
+          question_ref: row["question_ref"],
+          task_step_ref: task_ref
+        })
+      end
+
+    respond(reply, state)
   end
 
   defp dispatch_call({:task_plans, project}, _from, state) do
@@ -1586,6 +1624,7 @@ defmodule Jarvis.Runtime do
          :ok <- revision_current(state, plan.edit),
          :ok <- world_question_current(state, plan),
          :ok <- Acquisition.check(state.ledger, plan.project, Map.get(plan, :question_ref)),
+         :ok <- TaskSteps.check(state.ledger, plan.project, Map.get(plan, :task_step_ref)),
          :ok <- resource_read_available(state, plan),
          :ok <- validate_steps(state, plan.steps, plan.project) do
       :ok
@@ -1730,6 +1769,9 @@ defmodule Jarvis.Runtime do
             finish_run(state, id, "failed")
 
           Acquisition.check(state.ledger, run.project, Map.get(run, :question_ref)) != :ok ->
+            finish_run(state, id, "failed")
+
+          TaskSteps.check(state.ledger, run.project, Map.get(run, :task_step_ref)) != :ok ->
             finish_run(state, id, "failed")
 
           run.index >= length(run.steps) ->
@@ -2013,6 +2055,7 @@ defmodule Jarvis.Runtime do
       run ->
         with :ok <- authorize_project(state, entry.project),
              :ok <- Acquisition.check(state.ledger, entry.project, Map.get(run, :question_ref)),
+             :ok <- TaskSteps.check(state.ledger, entry.project, Map.get(run, :task_step_ref)),
              {:ok, value} <- result,
              {:ok, ledger} <-
                Resources.record(
@@ -2912,6 +2955,7 @@ defmodule Jarvis.Runtime do
       |> start_attention()
       |> start_periodic_history()
       |> prune_visual_selections()
+      |> revoke_task_steps()
       |> refresh_models()
 
     if next.visual_selections != before.visual_selections or
@@ -2926,6 +2970,31 @@ defmodule Jarvis.Runtime do
     else
       next
     end
+  end
+
+  # Remember invalidation even if a same-timestamp task switch later restores
+  # identical context. Existing unguarded operation APIs are not affected.
+  defp revoke_task_steps(state) do
+    invalidate = fn plan ->
+      case Map.get(plan, :task_step_ref) do
+        nil ->
+          plan
+
+        :invalid ->
+          plan
+
+        ref ->
+          if TaskSteps.check(state.ledger, plan.project, ref) == :ok,
+            do: plan,
+            else: Map.put(plan, :task_step_ref, :invalid)
+      end
+    end
+
+    previews =
+      Map.new(state.previews, fn {id, entry} -> {id, %{entry | plan: invalidate.(entry.plan)}} end)
+
+    runs = Map.new(state.runs, fn {id, run} -> {id, invalidate.(run)} end)
+    %{state | previews: previews, runs: runs}
   end
 
   defp validate_background_route(_, nil), do: :ok

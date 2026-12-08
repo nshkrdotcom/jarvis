@@ -7,7 +7,7 @@ defmodule Jarvis.SustainedWorkload do
   alias Jarvis.Store.SQLite
 
   @start 1_700_000_000_000
-  @rounds 160
+  @rounds 640
 
   defmodule Host do
     @behaviour Jarvis.Host.Executor
@@ -41,6 +41,7 @@ defmodule Jarvis.SustainedWorkload do
     read = fn -> Agent.get(clock, & &1) end
 
     opts = [
+      name: __MODULE__.Runtime,
       projects: ["work"],
       sources: ["desktop"],
       clock: read,
@@ -51,7 +52,8 @@ defmodule Jarvis.SustainedWorkload do
       episode_limit: 64
     ]
 
-    {:ok, server} = Jarvis.start_link(opts)
+    {:ok, _} = Jarvis.start_link(opts)
+    server = __MODULE__.Runtime
     started = System.monotonic_time(:millisecond)
 
     {first, last, times, capacity, coverage, epoch, history_capacity, storage} =
@@ -81,10 +83,27 @@ defmodule Jarvis.SustainedWorkload do
 
             {:ok, scan} = Jarvis.prepare_world_scan(server, "work")
             verify(server, scan)
-            {:ok, excerpt} = Jarvis.prepare_question_read(server, "work", question_id, 1, "doc")
+            {:ok, _} = Jarvis.plan_question_read(server, "work", question_id, 1, "doc", n)
+            {:ok, steps} = Jarvis.task_steps(server, "work", "task")
+
+            %{"id" => step_id, "can_prepare_review" => true} =
+              Enum.find(steps["steps"], &(&1["kind"] == "review_saved_read"))
+
+            {:ok, excerpt} = Jarvis.prepare_task_step(server, "work", "task", step_id)
             verify(server, excerpt)
 
-            if rem(n, 20) == 0 do
+            if rem(n, 160) == 0 and n < @rounds do
+              {:ok, packet} = Jarvis.task_steps(server, "work", "task")
+              {:ok, %{"epoch" => before_epoch}} = Jarvis.world_changes(server)
+              GenServer.stop(server)
+              {:ok, _} = Jarvis.start_link(opts)
+              {:ok, ^packet} = Jarvis.task_steps(server, "work", "task")
+              {:ok, %{"epoch" => after_epoch}} = Jarvis.world_changes(server)
+              check!(before_epoch != after_epoch, "intermediate runtime epoch")
+              {:ok, %{job: %{"status" => "verified"}}} = Jarvis.job(server, excerpt.operation_id)
+            end
+
+            if rem(n, 80) == 0 do
               status = Jarvis.world_status(server)
 
               IO.puts(
@@ -118,7 +137,7 @@ defmodule Jarvis.SustainedWorkload do
 
         {first, last, times, capacity, coverage, epoch, history_capacity, storage(path)}
       after
-        GenServer.stop(server)
+        if Process.whereis(server), do: GenServer.stop(server)
       end
 
     {:ok, restarted} = Jarvis.start_link(opts)
@@ -154,9 +173,21 @@ defmodule Jarvis.SustainedWorkload do
         }
       ] = questions["questions"]
 
+      {:ok, steps} = Jarvis.task_steps(restarted, "work", "task")
+      [%{"kind" => "consider_candidate_evidence", "can_prepare_review" => false}] = steps["steps"]
+      check!(steps["selected"] and steps["readiness"] == "ready", "task step state")
+
+      Enum.each(steps["evidence_ids"], fn id ->
+        {:ok, [_]} = Jarvis.Core.WorldModel.Query.resolve(steps, [id])
+      end)
+
       report = %{
         "scenario" => "accelerated synthetic workload; real SQLite; no model inference",
         "rounds" => @rounds,
+        "task_step_reviewed_reads" => @rounds,
+        "intermediate_restarts" => div(@rounds - 1, 160),
+        "synthetic_elapsed_ms" => read.() - @start,
+        "task_step_evidence_count" => length(steps["evidence"]),
         "reviewed_operations" => 2 * @rounds,
         "elapsed_ms" => System.monotonic_time(:millisecond) - started,
         "round_p50_ms" => percentile(times, 50),
@@ -175,6 +206,7 @@ defmodule Jarvis.SustainedWorkload do
 
       File.write!(Path.join(directory, "report.json"), JSON.encode!(report) <> "\n")
       IO.puts(JSON.encode!(report))
+      IO.puts("TASK_STEP_WORKLOAD_VERIFIED")
       IO.puts("SUSTAINED_WORKLOAD_VERIFIED")
     after
       GenServer.stop(restarted)

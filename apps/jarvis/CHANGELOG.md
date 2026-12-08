@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add evidence-bound advisory task steps and exact selected-task saved-read
+  preview preparation. Revalidate task/prerequisite/plan guards before
+  dispatch and receipt admission; revoke on intervening context changes.
+- Extend the synthetic SQLite workload to 640 cycles with intermediate
+  restarts; qualify the real local saved-read path without automatic answers.
+
 - Add task-specific question assistance with explicit task links, original
   model citations, exact read drafts and retained acquisition status.
 - Admit bounded complete support independently of task resumption; extend

@@ -120,6 +120,13 @@ defmodule Jarvis do
   def task_questions(server, project, task_id),
     do: call(server, {:task_questions, project, task_id})
 
+  @doc "Return advisory next steps for a task, with retained original evidence."
+  def task_steps(server, project, task_id), do: call(server, {:task_steps, project, task_id})
+
+  @doc "Prepare only a current selected-task saved read step. Confirmation is still required."
+  def prepare_task_step(server, project, task_id, step_id, operation_id \\ :auto),
+    do: call(server, {:prepare_task_step, project, task_id, step_id, operation_id})
+
   @doc "Return task plans and advisory readiness, not inferred completion."
   def task_plans(server, project), do: call(server, {:task_plans, project})
 

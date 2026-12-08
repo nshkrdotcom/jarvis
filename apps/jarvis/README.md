@@ -289,6 +289,19 @@ from other tasks is excluded. The selected task's packet is also available
 in `Jarvis.world_model/3`; local briefing admits it with complete support
 when the budget permits. Suggestions and drafts grant no execution authority.
 
+### Advisory next steps and reviewed task reads
+
+`Jarvis.task_steps/3` returns up to six retained-evidence advisory steps for
+an exact task, also available for the selected task in `world_model/3`.
+Prerequisite and task status, asking the user, considering candidate evidence,
+and considering a read target do not grant execution authority. Only a
+current selected ready task's `review_saved_read` step can enter
+`Jarvis.prepare_task_step/5` (default operation ID `:auto`). This returns the
+ordinary exact preview requiring confirmation. Task context, prerequisite
+state and saved plan changes revoke guarded previews and prevent stale
+results entering knowledge. After restart, query steps again; review does
+not survive restart. No model-written answer or implicit completion.
+
 ## Save a checkpoint and schedule a reminder
 
 ```elixir

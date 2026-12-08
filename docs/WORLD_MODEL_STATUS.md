@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-13 | 2026-12-08 | portable Jarvis | portable fixture qualified**
+**WM-14 | 2026-12-08 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -11,14 +11,14 @@ of scope for this portable series.
 
 ## 1. Baseline and working process
 
-- Sole input `jarvis-20261208-132242.zip`, archive commit
-  `aef4008047f32b2088c1424209a9972b6f1e1ab2`, reconstructed tree
-  `e8477dabe22a8ccef5cdc60e84f54b56be3b54dd`. ZIP integrity verified;
-  no older archive used. WM-12 host qualification recorded 72 tests passed,
+- Sole input `jarvis-20261208-133130.zip`, archive commit
+  `fded3e040d70a92333bda70aad94c063da11d476`, reconstructed tree
+  `d226070a38213b6660161a7c8fe2cbd7da40857f`. ZIP integrity verified;
+  no older archive used. WM-13 host qualification recorded 75 tests passed,
   one excluded, real Git/SQLite, actual local cognition, periodic synthesis,
-  task resumption, Weld and Hex. Workload: 320 operations, 9393 ms, p95
-  70 ms, 130 retained jobs. No eligible vision model installed.
-- WM-13 host gates passed; delivery environment has no BEAM.
+  task question assistance, Weld and Hex. Workload: 320 operations, 9712 ms,
+  p95 72 ms, 130 retained jobs. No eligible vision model installed.
+- WM-14 host gates passed; delivery environment has no BEAM.
   Preserve all four dependency locks and the existing local-only boundary.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
@@ -39,18 +39,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q | WM-13 portable release quality passed. |
-| 01 Continuous maintenance | Q/P | Periodic synthesis and accelerated workload qualified; native and long-duration soak pending. |
+| 00 Baseline | Q | WM-14 portable release quality passed. |
+| 01 Continuous maintenance | Q/P | Extended accelerated workload with intermediate restarts qualified; native and wall-clock soak pending. |
 | 02 Local interpretation | Q | Actual local episode/scan/resource regression and periodic historical synthesis passed. |
-| 03 Questions/acquisition | Q/P | Task question scope, exact drafts and reviewed candidate evidence qualified. |
-| 04 Goals/tasks | Q/P | Task-specific continuation and question assistance qualified; readiness advisory. |
+| 03 Questions/acquisition | Q/P | Task-step guarded reviewed reads and retained candidate evidence qualified. |
+| 04 Goals/tasks | Q/P | Task-specific next steps, prerequisite guards and question assistance qualified; readiness advisory. |
 | 05 File-aware understanding | Q/P | Task resource revision distinctions and excerpt invalidation qualified; native adapter pending. |
 | 06 Visual context | Q/P | Inert selection boundary qualified; runtime image transport blocked. Direct synthetic probe: not_run_no_eligible_local_model. |
-| 07 Longitudinal agent | Q/P | Task question continuity and restart qualified; long-duration soak pending. |
+| 07 Longitudinal agent | Q/P | Task-step continuation and repeated SQLite restart qualified; wall-clock soak pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/P | WM-13: 320 reviewed operations, 9712 ms, p95 72 ms; native soak pending. |
-| Package | Q | Fresh WM-13 Weld and Hex construction passed. |
+| Performance/privacy | Q/P | WM-14: 1280 reviewed operations, 48360 ms, p95 84 ms; native soak pending. |
+| Package | Q | Fresh WM-14 Weld and Hex construction passed. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -479,12 +479,43 @@ profile databases or local credentials. No source deletions or lock changes.
   resource reads plus 160 scans. Both verify candidate evidence after restart.
   Static/archive checks only here; host execution remains pending.
 
+### WM-14 advisory task continuation and guarded review
+
+- `Jarvis.task_steps/3` builds up to six evidence-bound advisory next steps
+  from task resumption and task questions. Unselected and blocked tasks
+  expose selection or prerequisite/status review; ready tasks distinguish
+  asking the user, considering current candidate evidence, saved-read
+  review, and historical-association suggestions. The selected task view
+  includes `task_steps` with all referenced support already in its evidence.
+  Question/step truncation is explicit. No new cognition request or cloud
+  disclosure field; these are deterministic host presentation surfaces.
+- `Jarvis.prepare_task_step/5` (default operation ID `:auto`) accepts only a
+  current saved-read step for the selected ready task. It reuses the exact
+  existing reviewed read capability; no execution until confirmation.
+  Preview binds a task guard (current explicit context and plan/prerequisite
+  state) plus saved plan identity. Confirmation, dispatch and receipt
+  admission revalidate; runtime transitions permanently mark invalidated
+  guards stale even if a same-timestamp selection later returns. Explicit
+  task-step authority never transfers to an ordinary advisory step.
+  Other existing trusted read APIs retain their contracts. Pause and restart
+  still invalidate previews. No model tool or implicit resolution.
+- Three new behavioral fixtures cover exact review and blocking, same-clock
+  selection round-trip and late-read rejection, restart and resource revision
+  invalidation. The permanent live consumer uses a guarded saved read and
+  verifies candidate evidence after restart. Accelerated workload now runs
+  640 cycles (1280 reviewed operations), three intermediate restarts and one
+  final restart, checks task step support and existing bounded retention.
+  Simulated time is about 54 hours; actual wall-clock and native soak remain
+  unqualified. The formatter gate now explicitly formats the app/core files
+  before checking both formatter scopes. Static/archive checks only here.
+
 ## 5. Next iteration
 
-Qualify WM-13. Continue with longer synthetic soak and reviewable task
-continuation surfaces, using native integration only in a separate phase.
-Runtime visual inference requires upstream explicit image transport and a
-qualified installed local vision model; Menu Nook remains separate.
+Qualify WM-14. Move from portable synthetic workloads toward a wall-clock
+local-runtime soak and a minimal explicit host consumption contract. Retain
+native integration as a separate phase. Runtime visual inference requires
+upstream explicit image transport and a qualified installed local vision model;
+Menu Nook remains separate.
 
 ## 6. Invariants / self-maintenance rules
 
@@ -635,4 +666,20 @@ source ZIP or test declarations for actual qualification.
 - Workload task question packet: 4 supporting records.
 - Direct synthetic Ollixir probe: not_run_no_eligible_local_model; runtime visual dispatch remains blocked.
 - Evidence: `/tmp/jarvis/wm13.Jh9nawbj`.
+- Native integration and long-duration soak pending.
+
+### WM-14 host qualification
+
+- Result: 78 passed, 1 excluded
+- Real Git/SQLite, local cognition, periodic synthesis and task resumption passed.
+- Task resumption and question assistance retained original citations across SQLite restart.
+- Actual saved-read task step required exact preview confirmation and retained candidate evidence without answering the question.
+- Guarded preview and late-read revocation fixtures passed.
+- Accelerated workload: 640 guarded reads, 3 intermediate restarts plus final restart; 193280000 ms simulated time.
+- Weld and Hex passed; all four dependency locks unchanged.
+- Workload: 1280 operations, 48360 ms, p95 84 ms, 130 retained jobs.
+- Workload task packet: 6 supporting records; 64 retained episodes.
+- Workload task question packet: 4 supporting records.
+- Direct synthetic Ollixir probe: not_run_no_eligible_local_model; runtime visual dispatch remains blocked.
+- Evidence: `/tmp/jarvis/wm14.dP8bzEzU`.
 - Native integration and long-duration soak pending.
