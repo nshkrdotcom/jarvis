@@ -216,10 +216,23 @@ defmodule Jarvis.StorageTest do
                "text" => "not committed"
              })
 
+    assert {:ok, %{"disposition" => "replace", "token" => token}} =
+             Jarvis.host_frame(server, "nook")
+
     Agent.update(agent, &%{&1 | fail: true})
     assert {:error, :store_write_failed} = Jarvis.confirm(server, "note", digest)
     assert Jarvis.snapshot(server).mode == :paused
     refute Jarvis.snapshot(server).storage_ok?
+
+    assert {:ok,
+            %{
+              "disposition" => "clear",
+              "reason" => "store_unavailable",
+              "view" => nil,
+              "token" => nil
+            }} =
+             Jarvis.host_frame(server, "nook", token)
+
     assert {:error, :store_unavailable} = Jarvis.resume(server)
     assert {:ok, []} = Jarvis.list(server, "checkpoints", "nook")
   end

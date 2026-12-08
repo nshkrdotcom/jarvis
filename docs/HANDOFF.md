@@ -1022,3 +1022,19 @@ its exact preview and require the ordinary confirmation. The runtime rejects
 stale task guards and late results, without changing other trusted read APIs.
 Steps are recomputed after restart; previews never survive it. Host execution
 pending. No Menu Nook, new storage, dependency or runtime visual changes.
+
+
+## WM-15 host presentation handoff
+
+Use a serialized `Jarvis.host_frame/2-3` poll for the explicitly displayed
+project. On replace, render the new view with its original evidence and
+remember the token; on unchanged, retain the matching cached view; on clear
+or any error, discard both. Poll with nil after switching scopes or losing
+cache. Native pause and transport loss must clear immediately on the host,
+without waiting for a server poll. Reject responses from a superseded host
+connection; do not persist display caches or use tokens as approval. A saved
+read still enters `prepare_task_step/5` and the ordinary exact confirmation
+path. No new wire protocol, native UI, or visual inference. The additional
+real-clock fixture measures actual timer-driven expiry and two periodic
+schedule evaluations on real SQLite and local Ollixir; source pending host
+qualification. Multi-day soak and native acceptance remain separate.

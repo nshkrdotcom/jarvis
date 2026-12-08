@@ -26,6 +26,9 @@ defmodule Jarvis do
   @doc "Bounded, versioned project world model with evidence-linked state and history."
   def world_model(server, project, opts \\ []), do: call(server, {:world_model, project, opts})
 
+  @doc "Poll a single project's atomic presentation frame. Clear cached content on clear or error."
+  def host_frame(server, project, token \\ nil), do: call(server, {:host_frame, project, token})
+
   @doc "Read bounded material world changes using a runtime-local cursor; compare the returned epoch after reconnect."
   def world_changes(server, cursor \\ 0), do: call(server, {:world_changes, cursor})
 

@@ -684,3 +684,35 @@ may have reached its executor; its stale result is not admitted. Restart
 restores only derived steps, not authority. Step IDs are content-bound hints,
 not authorization tokens. Existing read APIs and the local inference schema
 are unchanged. The step surface is not part of the model tool catalog.
+
+
+## Atomic project presentation (WM-15)
+
+`Jarvis.host_frame(server, project, token \\ nil)` is a pull-only trusted
+host interface for the default bounded projection. It checks expiry and
+returns the project view and status at one runtime cut, without a separate
+change-feed/lookup race. The version-1 envelope includes `project_id`,
+`as_of_ms`, `mode`, `storage_ok`, `disposition`, `token` and `view`.
+
+- `replace`: atomically replace the entire previous view and token; use
+  the original evidence in that same view for task-step and question display.
+- `unchanged`: keep only the matching cached view; no payload is repeated.
+  If the host lacks that exact cache, poll with nil. A heartbeat or unrelated
+  project update alone does not invalidate the semantic token.
+- `clear`: discard view and token. `reason` is `paused`, `unknown_project`
+  or `store_unavailable`. Clear on errors, transport failure, scope switch,
+  or host-local pause/consent revocation as well. Serialize polls for the
+  displayed project and reject late responses from a previous connection.
+
+The token binds project, semantic revision and volatile runtime consent
+session. It changes on runtime restart or pause/resume, even if content is
+unchanged; it is not an authorization, data-erasure claim or delivery ack.
+An unchanged poll does not refresh historical evidence timestamps. The
+`world_changes` feed remains available for independent trusted consumers.
+The runtime does not own a native UI or guarantee immediate host cache
+clearing without host participation. No native transport is added.
+
+The real-clock smoke qualifies timer-driven source expiry, periodic local
+summary admission and no-new-evidence suppression over two one-minute
+periods, without manual ticks or injected time. These source assertions
+are pending host execution; they do not establish long-duration stability.

@@ -18,6 +18,10 @@ This repository uses a poncho layout: one public Mix library and reusable source
 - [Qualification and build status](docs/QUALIFICATION.md) — source verification and outstanding runtime checks.
 - [Architecture and host integration handoff](docs/HANDOFF.md) — implementation status, boundaries and the path to Menu Nook integration.
 
+Portable hosts can poll `Jarvis.host_frame/2-3` for an atomic scoped world
+view and cache lifecycle. See the host handoff for clear-on-revocation rules;
+this does not implement the separate native application.
+
 ## Developer checks
 
 From the repository root, run `mix format` to format the workspace. Blitz runs

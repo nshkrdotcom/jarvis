@@ -255,6 +255,62 @@ defmodule Jarvis.Runtime do
     end
   end
 
+  # One project, one committed cut. No change-feed replay is necessary for
+  # presentation. A token is a cache validator, never a consent or dispatch grant.
+  defp dispatch_call({:host_frame, project, token}, _from, state) do
+    if Contract.id?(project) and
+         (is_nil(token) or (Contract.id?(token) and byte_size(token) == 64)) do
+      state = state |> expire_sources(state.clock.()) |> refresh_models()
+      now = state.wall.()
+
+      frame = %{
+        "version" => 1,
+        "project_id" => project,
+        "as_of_ms" => now,
+        "mode" => Atom.to_string(state.world.mode),
+        "storage_ok" => state.storage_ok?
+      }
+
+      reason =
+        cond do
+          not state.storage_ok? -> "store_unavailable"
+          not MapSet.member?(state.world.projects, project) -> "unknown_project"
+          state.world.mode == :paused -> "paused"
+          true -> nil
+        end
+
+      result =
+        if reason do
+          Map.merge(frame, %{
+            "disposition" => "clear",
+            "reason" => reason,
+            "token" => nil,
+            "view" => nil
+          })
+        else
+          view = Map.fetch!(state.models, project)
+
+          current =
+            Contract.digest({:host_frame_v1, state.session, project, view["semantic_revision"]})
+
+          if token == current do
+            Map.merge(frame, %{"disposition" => "unchanged", "token" => current, "view" => nil})
+          else
+            view =
+              view
+              |> Map.put("as_of_ms", now)
+              |> Map.put("ledger_revision", state.ledger["revision"])
+
+            Map.merge(frame, %{"disposition" => "replace", "token" => current, "view" => view})
+          end
+        end
+
+      {:reply, {:ok, result}, state}
+    else
+      {:reply, {:error, :invalid_host_frame}, state}
+    end
+  end
+
   defp dispatch_call({:world_changes, cursor}, _from, state)
        when is_integer(cursor) and cursor >= 0 do
     state = state |> expire_sources(state.clock.()) |> refresh_models()

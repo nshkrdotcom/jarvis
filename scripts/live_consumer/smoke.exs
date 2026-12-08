@@ -68,7 +68,7 @@ defmodule JarvisLiveSmoke do
 
     {:ok, server} = Jarvis.start_link(opts)
 
-    {ids, task_packet, question_packet} =
+    {ids, task_packet, question_packet, frame_token} =
       try do
         %{durable?: true} = Jarvis.snapshot(server)
         IO.puts("PASS: SQLite active")
@@ -130,7 +130,12 @@ defmodule JarvisLiveSmoke do
           hd(questions["questions"])["read_drafts"]
 
         true = draft_id == draft["id"]
-        {:ok, steps} = Jarvis.task_steps(server, @project, "task")
+
+        {:ok, %{"disposition" => "replace", "view" => shown}} =
+          Jarvis.host_frame(server, @project)
+
+        steps = shown["task_steps"]
+        Enum.each(steps["evidence_ids"], fn id -> {:ok, [_]} = Query.resolve(shown, [id]) end)
 
         %{"id" => step_id, "can_prepare_review" => true, "target" => %{"plan_id" => ^draft_id}} =
           Enum.find(steps["steps"], &(&1["kind"] == "review_saved_read"))
@@ -182,7 +187,15 @@ defmodule JarvisLiveSmoke do
           {:ok, [_]} = Query.resolve(view, [id])
         end)
 
-        {ids, packet, questions}
+        {:ok, %{"disposition" => "replace", "token" => token, "view" => frame_view}} =
+          Jarvis.host_frame(server, @project)
+
+        true = frame_view["task_questions"] == Map.delete(questions, "evidence")
+
+        {:ok, %{"disposition" => "unchanged", "view" => nil}} =
+          Jarvis.host_frame(server, @project, token)
+
+        {ids, packet, questions, token}
       after
         GenServer.stop(server)
       end
@@ -204,6 +217,18 @@ defmodule JarvisLiveSmoke do
       {:ok, steps} = Jarvis.task_steps(server, @project, "task")
       true = Enum.any?(steps["steps"], &(&1["kind"] == "consider_candidate_evidence"))
       Enum.each(steps["evidence_ids"], fn id -> {:ok, [_]} = Query.resolve(steps, [id]) end)
+
+      {:ok, %{"disposition" => "replace", "token" => next_token, "view" => restored}} =
+        Jarvis.host_frame(server, @project, frame_token)
+
+      true = next_token != frame_token
+      true = restored["task_steps"] == Map.delete(steps, "evidence")
+      :ok = Jarvis.pause(server)
+
+      {:ok, %{"disposition" => "clear", "reason" => "paused", "view" => nil}} =
+        Jarvis.host_frame(server, @project, next_token)
+
+      IO.puts("HOST_FRAME_VERIFIED")
       IO.puts("TASK_STEP_REVIEW_VERIFIED")
       IO.puts("TASK_QUESTION_ASSISTANCE_VERIFIED")
       IO.puts("TASK_RESUMPTION_VERIFIED")

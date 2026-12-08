@@ -150,3 +150,25 @@ history/receipts, stale approval rejection, guarded saved-read task steps,
 change-feed rollover and restart. Record report.json and the terminal
 SUSTAINED_WORKLOAD_VERIFIED marker. Report measured latency and storage;
 do not equate this accelerated fixture with a native or long-duration soak.
+
+
+## WM-15 atomic presentation and real-clock smoke
+
+WM-15 portable host qualification passed. The three new `host_frame_test.exs`
+fixtures check complete scoped support, pause/restart cache revocation and
+unrelated-project stability; the existing failing-store test checks clear
+on persistence failure. The permanent live consumer must emit
+`HOST_FRAME_VERIFIED`. The qualifier retains the 640-cycle accelerated
+workload and adds `wall-clock` (two actual one-minute periods, one accepted
+local summary, one unchanged-evidence evaluation, zero manual ticks,
+source expiry and one SQLite restart). The gate runs in the locked consumer
+with a fresh synthetic profile and a five-minute outer timeout. It neither
+pulls models nor reads private resources. Record `wall-clock/report.json`
+and `REAL_CLOCK_LOCAL_RUNTIME_VERIFIED` before recording the qualification.
+If only that fixture requires repair, retain completed gates using
+`bash scripts/qualify_portable.sh EXISTING_RUN --resume-wall-clock` before
+fresh package staging. Do not use this resume for broader runtime changes.
+
+    python3 scripts/record_wm15_qualification.py EXISTING_RUN
+
+This short real-clock smoke is not a multi-day soak or native acceptance.

@@ -409,3 +409,15 @@ submits only the latest closed episode to an explicit configured local route;
 check the correlated job/receipt with `Jarvis.job/2`. Commentary remains
 volatile and separate from durable facts. No model-directed file access or
 execution is enabled by this adapter.
+
+
+### Scoped host presentation
+
+`Jarvis.host_frame(server, project, token)` polls one explicitly displayed
+project. Start with nil; `replace` carries the complete bounded world view
+and next token, `unchanged` retains that exact cache, and `clear` carries
+neither. Clear the cache on pause, scope switch, communication failure or
+any error. Discard late responses from an old connection. The token changes
+across restart and consent-session changes and is never approval. Review a
+saved read using `prepare_task_step/5` and `confirm/3` exactly as before.
+This trusted in-VM boundary is not a native UI or transport security layer.

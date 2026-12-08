@@ -39,10 +39,28 @@ format_source() {
 }
 
 if [[ "${2:-}" == "--resume-visual" ]]; then
-  for name in setup format source workload real-git local-loop history-summary weld hex; do
+  for name in setup format source workload real-git local-loop history-summary wall-clock weld hex; do
     grep -qx "$name: PASS" "$RUN/summary.txt"
   done
   sha256sum -c "$RUN/locks.sha256"
+else
+if [[ "${2:-}" == "--resume-wall-clock" ]]; then
+  # Fixture-only repair: keep the completed live and accelerated regressions.
+  for name in setup format source workload real-git consumer-lock local-loop history-summary; do
+    grep -qx "$name: PASS" "$RUN/summary.txt"
+  done
+  sha256sum -c "$RUN/locks.sha256"
+  sha256sum -c "$RUN/consumer-lock.sha256"
+  cmp "$CONSUMER/mix.lock" "$RUN/consumer/mix.lock"
+  gate format-repair format_source
+  gate source-repair mix quality --release
+  if [[ -f "$RUN/wall-clock.log" ]]; then
+    RETRY="$(mktemp -d "$RUN/wall-clock-retry.XXXXXXXX")"
+    cp "$RUN/wall-clock.log" "$RETRY/previous.log"
+    if [[ -d "$RUN/wall-clock" ]]; then
+      mv "$RUN/wall-clock" "$RETRY/profile"
+    fi
+  fi
 else
 if [[ "${2:-}" == "--resume-local" ]]; then
   # Source-only citation repair: retain completed persistence/workload gates.
@@ -66,8 +84,9 @@ if [[ "${2:-}" == "--resume-local" ]]; then
   '
   grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
   grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
-grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
-grep -Fq TASK_STEP_REVIEW_VERIFIED "$RUN/local-loop.log"
+  grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
+  grep -Fq TASK_STEP_REVIEW_VERIFIED "$RUN/local-loop.log"
+  grep -Fq HOST_FRAME_VERIFIED "$RUN/local-loop.log"
 elif [[ "${2:-}" == "--resume-history" ]]; then
   # Requalify changed source; retain earlier measured fixture gates.
   for name in setup format source workload real-git local-loop; do
@@ -159,6 +178,7 @@ grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_STEP_REVIEW_VERIFIED "$RUN/local-loop.log"
+grep -Fq HOST_FRAME_VERIFIED "$RUN/local-loop.log"
 
 fi
 
@@ -168,6 +188,15 @@ gate history-summary bash -euo pipefail -c '
 '
 grep -Fq REAL_LOCAL_HISTORY_SUMMARY_VERIFIED "$RUN/history-summary.log"
 grep -Fq REAL_LOCAL_PERIODIC_HISTORY_VERIFIED "$RUN/history-summary.log"
+fi
+
+# Real-clock smoke uses no manual ticks and checks two actual minute periods.
+gate wall-clock bash -euo pipefail -c '
+  cd "$RUN/consumer"
+  timeout 5m mix run "$ROOT/scripts/wall_clock_smoke.exs" "$RUN/wall-clock"
+  test -f "$RUN/wall-clock/report.json"
+'
+grep -Fq REAL_CLOCK_LOCAL_RUNTIME_VERIFIED "$RUN/wall-clock.log"
 
 elixir scripts/stage_hex.exs "$RUN/weld-stage"
 gate weld bash -euo pipefail -c '

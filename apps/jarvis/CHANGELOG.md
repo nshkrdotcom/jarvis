@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add atomic scoped host presentation polling with complete evidence support,
+  stable cache tokens and clear on pause, removal or storage failure.
+- Exercise host-frame consumption in the local smoke and add actual timer
+  expiry and two real-clock periodic local synthesis evaluations.
+
 - Add evidence-bound advisory task steps and exact selected-task saved-read
   preview preparation. Revalidate task/prerequisite/plan guards before
   dispatch and receipt admission; revoke on intervening context changes.
