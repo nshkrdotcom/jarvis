@@ -283,4 +283,283 @@ defmodule Jarvis.TaskResumptionTest do
     refute Map.has_key?(compiled, "task_resume")
     assert compiled["evidence"] == []
   end
+
+  test "task questions retain reviewed drafts and candidate evidence without resolving the question" do
+    {clock, opts} = fixture()
+    {:ok, server} = Jarvis.start_link(opts)
+
+    packet =
+      try do
+        assert {:ok, _} = Jarvis.create_task(server, "work", "a", "Review")
+        assert {:ok, _} = Jarvis.create_task(server, "work", "b", "Other")
+        assert {:ok, _} = Jarvis.select_task(server, "work", "a")
+        assert {:ok, _} = Jarvis.create_question(server, "work", "qa", "What changed?", "a")
+        assert {:ok, _} = Jarvis.enroll_resource(server, "work", "doc", "document", "Note", 1)
+        assert {:ok, stream} = Stream.open(server, "desktop", "work")
+        _stream = interval(stream, clock, "doc")
+        advance(clock)
+        assert {:ok, _} = Jarvis.create_question(server, "work", "qb", "Other?", "b")
+        assert {:ok, packet} = Jarvis.task_questions(server, "work", "a")
+        assert [q] = packet["questions"]
+        id = q["question_id"]
+        assert q["basis"] == "explicit_user_task"
+        assert [%{"requires_review" => true, "resource_id" => "doc"}] = q["suggestions"]
+        closed_refs(packet)
+
+        assert {:ok, draft} = Jarvis.plan_question_read(server, "work", id, 1, "doc", 1)
+        assert {:ok, planned} = Jarvis.task_questions(server, "work", "a")
+        assert [q] = planned["questions"]
+        assert [%{"plan_id" => plan_id, "requires_review" => true}] = q["read_drafts"]
+        assert plan_id == draft["id"]
+        assert q["suggestions"] == [] and q["last_acquisition"] == nil
+        refute_receive {:read, _}, 20
+        assert {:ok, preview} = Jarvis.prepare_planned_read(server, "work", plan_id)
+        refute_receive {:read, _}, 20
+
+        assert {:ok, %{status: :accepted}} =
+                 Jarvis.confirm(server, preview.operation_id, preview.digest)
+
+        assert_receive {:read, 1}, 1_000
+        settled(server, preview.operation_id)
+        assert {:ok, acquired} = Jarvis.task_questions(server, "work", "a")
+        assert [q] = acquired["questions"]
+        assert q["status"] == "open" and q["resolution"] == nil and q["read_drafts"] == []
+
+        assert [%{"evidence_id" => excerpt, "question_revision_matches" => true}] =
+                 q["acquired_evidence"]
+
+        assert q["last_acquisition"]["status"] == "verified"
+        closed_refs(acquired)
+        assert {:ok, view} = Jarvis.world_model(server, "work", limit: 1)
+        assert view["task_questions"] == Map.delete(acquired, "evidence")
+        assert Context.compile(view)["task_questions"] == view["task_questions"]
+        assert {:error, :unknown_task} = Jarvis.task_questions(server, "other", "a")
+
+        assert {:ok, %{"questions" => [%{"text" => "Other?"}]}} =
+                 Jarvis.task_questions(server, "work", "b")
+
+        advance(clock)
+        assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 2)
+        assert {:ok, stale} = Jarvis.task_questions(server, "work", "a")
+        assert [q] = stale["questions"]
+        assert q["acquired_evidence"] == []
+        refute q["last_acquisition"]["resource_revision_matches"]
+        assert {:error, :unknown_evidence} = Query.resolve(stale, [excerpt])
+        assert {:ok, _} = Jarvis.plan_question_read(server, "work", id, 1, "doc", 2)
+
+        assert {:ok, _} =
+                 Jarvis.revise_question(server, "work", "qa", 1, %{
+                   "status" => "resolved",
+                   "resolution" => "User answered."
+                 })
+
+        assert {:ok, final} = Jarvis.task_questions(server, "work", "a")
+        assert [q] = final["questions"]
+        assert q["status"] == "resolved" and q["read_drafts"] == []
+        assert q["resolution_basis"] == "user_asserted"
+        refute q["last_acquisition"]["question_revision_matches"]
+        closed_refs(final)
+        final
+      after
+        GenServer.stop(server)
+      end
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, ^packet} = Jarvis.task_questions(server, "work", "a")
+      assert :ok = Jarvis.pause(server)
+      assert :ok = Jarvis.clear_history(server, "work")
+      assert {:ok, cleared} = Jarvis.task_questions(server, "work", "a")
+
+      assert [%{"status" => "resolved", "acquired_evidence" => [], "read_drafts" => []}] =
+               cleared["questions"]
+
+      closed_refs(cleared)
+    after
+      GenServer.stop(server)
+    end
+  end
+
+  test "model questions require every original citation to refer to the same explicit task" do
+    alias Jarvis.Core.Ledger
+    alias Jarvis.Core.WorldModel.{History, Intent, Interpretation, Knowledge, TaskQuestions}
+    alias Jarvis.Cognition.Route
+
+    ledger = Ledger.new() |> Ledger.enroll("work")
+
+    {:ok, ledger, _} =
+      Intent.apply(
+        ledger,
+        "work",
+        {:create, "tasks", "a", %{"description" => "Review", "goal_id" => nil}},
+        @now
+      )
+
+    {:ok, ledger, _} =
+      Intent.apply(
+        ledger,
+        "work",
+        {:create, "tasks", "b", %{"description" => "Other", "goal_id" => nil}},
+        @now
+      )
+
+    {:ok, ledger, _} = Intent.apply(ledger, "work", {:select, "a"}, @now)
+    a = Intent.context(ledger, "work")
+    {:ok, ledger, _} = Intent.apply(ledger, "work", {:select, "b"}, @now + 2_000)
+    b = Intent.context(ledger, "work")
+
+    episodes =
+      Enum.map([{a, 1}, {b, 2}], fn {task_context, n} ->
+        %{
+          "id" => "episode-#{n}",
+          "project_id" => "work",
+          "source_id" => "desktop",
+          "started_at_ms" => @now + n * 2_000 - 1_000,
+          "ended_at_ms" => @now + n * 2_000,
+          "duration_ms" => 1_000,
+          "reason" => "session_inactive",
+          "task_context" => task_context
+        }
+      end)
+
+    ledger = Map.put(ledger, "episodes", episodes)
+    assert {:ok, context} = History.summary_context(ledger, "work", @now, @now + 10_000)
+    assert Enum.map(context["evidence"], &get_in(&1, ~w(data task_context task id))) == ["b", "a"]
+
+    response = %{
+      "summary" => %{"text" => "Two observations", "evidence_refs" => "e1,e2"},
+      "hypotheses" => [],
+      "questions" => [
+        %{"text" => "Only task A?", "evidence_refs" => "e2"},
+        %{"text" => "Both tasks?", "evidence_refs" => "e1,e2"},
+        %{"text" => "Only task B?", "evidence_refs" => "e1"}
+      ]
+    }
+
+    assert {:ok, result} = Interpretation.reconcile(context, response)
+
+    route = %Route{
+      id: "mock",
+      mode: :test,
+      destination: "in-process fixture",
+      account: "fixture",
+      qualified?: true,
+      structured?: true,
+      client:
+        Inference.Client.new!(
+          adapter: Inference.Adapters.Mock,
+          model: "fixture",
+          adapter_opts: [response_object: response]
+        )
+    }
+
+    assert {:ok, ledger} = Knowledge.start(ledger, context, route, @now + 5_000)
+    ledger = Knowledge.settle(ledger, context["id"], "accepted", result, @now + 5_001)
+    assert Ledger.valid?(ledger)
+    assert {:ok, a_packet} = TaskQuestions.project(ledger, "work", "a")
+
+    assert [
+             %{
+               "text" => "Only task A?",
+               "task_revisions_at_citation" => [1],
+               "original_task_revisions_match" => true
+             } = q
+           ] = a_packet["questions"]
+
+    assert {:ok, b_packet} = TaskQuestions.project(ledger, "work", "b")
+    assert [%{"text" => "Only task B?"}] = b_packet["questions"]
+    assert q["suggestions"] == []
+    closed_refs(a_packet)
+
+    assert {:ok, ledger, _} =
+             Knowledge.revise_question(
+               ledger,
+               "work",
+               q["question_id"],
+               0,
+               %{"status" => "resolved", "resolution" => "User answer"},
+               @now + 6_000
+             )
+
+    assert {:ok, ledger, _} =
+             Intent.apply(
+               ledger,
+               "work",
+               {:revise, "tasks", "a", 1,
+                %{"description" => "Revised", "status" => "active", "progress" => nil}},
+               @now + 7_000
+             )
+
+    assert {:ok, next} = TaskQuestions.project(ledger, "work", "a")
+
+    assert [
+             %{
+               "status" => "resolved",
+               "original_task_revisions_match" => false,
+               "resolution_evidence_ids" => [id]
+             }
+           ] = next["questions"]
+
+    assert {:ok, [%{"kind" => "model_question_answer"}]} = Query.resolve(next, [id])
+
+    assert {:ok, ledger, _} =
+             Intent.apply(
+               ledger,
+               "work",
+               {:correct, context["id"], "User correction"},
+               @now + 8_000
+             )
+
+    assert {:ok, %{"questions" => []}} = TaskQuestions.project(ledger, "work", "a")
+    assert {:ok, %{"questions" => []}} = TaskQuestions.project(ledger, "work", "b")
+  end
+
+  test "task question projection is bounded and independently admitted with complete support" do
+    {clock, opts} = fixture()
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, _} = Jarvis.create_task(server, "work", "a", "Review")
+      assert {:ok, _} = Jarvis.select_task(server, "work", "a")
+
+      for n <- 1..5 do
+        advance(clock)
+        assert {:ok, _} = Jarvis.create_question(server, "work", "q-#{n}", "Question #{n}?", "a")
+      end
+
+      assert {:ok, _} =
+               Jarvis.revise_question(server, "work", "q-5", 1, %{
+                 "status" => "deferred",
+                 "resolution" => nil
+               })
+
+      assert {:ok, _} =
+               Jarvis.revise_question(server, "work", "q-4", 1, %{
+                 "status" => "resolved",
+                 "resolution" => "Answer"
+               })
+
+      assert {:ok, packet} = Jarvis.task_questions(server, "work", "a")
+      assert packet["retained_counts"] == %{"open" => 3, "deferred" => 1, "resolved" => 1}
+      assert packet["truncated"]
+
+      assert Enum.map(packet["questions"], & &1["text"]) == [
+               "Question 3?",
+               "Question 2?",
+               "Question 1?"
+             ]
+
+      closed_refs(packet)
+      assert {:ok, view} = Jarvis.world_model(server, "work", limit: 1)
+      assert Context.compile(view)["task_questions"] == view["task_questions"]
+      assert Context.compile(view)["task_resume"] == view["task_resume"]
+      missing = put_in(view, ["task_questions", "evidence_ids"], ["absent"])
+      compiled = Context.compile(missing)
+      refute Map.has_key?(compiled, "task_questions")
+      assert compiled["task_resume"] == view["task_resume"]
+    after
+      GenServer.stop(server)
+    end
+  end
 end

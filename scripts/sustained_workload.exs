@@ -2,6 +2,7 @@
 # A synthetic, accelerated clock and in-process host executor; actual SQLite,
 # runtime transitions, reviewed operations and recovery. Never reads user files.
 defmodule Jarvis.SustainedWorkload do
+  alias Jarvis.Core.WorldModel.Acquisition
   alias Jarvis.Host.Stream
   alias Jarvis.Store.SQLite
 
@@ -58,6 +59,8 @@ defmodule Jarvis.SustainedWorkload do
         {:ok, _} = Jarvis.create_task(server, "work", "task", "Synthetic workload")
         {:ok, _} = Jarvis.select_task(server, "work", "task")
         {:ok, _} = Jarvis.enroll_resource(server, "work", "doc", "document", "Fixture", 1)
+        {:ok, _} = Jarvis.create_question(server, "work", "q", "What changed?", "task")
+        question_id = Acquisition.user_id("work", "q")
 
         {first, last, times} =
           Enum.reduce(1..@rounds, {nil, nil, []}, fn n, {first, _, times} ->
@@ -78,7 +81,7 @@ defmodule Jarvis.SustainedWorkload do
 
             {:ok, scan} = Jarvis.prepare_world_scan(server, "work")
             verify(server, scan)
-            {:ok, excerpt} = Jarvis.prepare_resource_read(server, "work", "doc")
+            {:ok, excerpt} = Jarvis.prepare_question_read(server, "work", question_id, 1, "doc")
             verify(server, excerpt)
 
             if rem(n, 20) == 0 do
@@ -139,6 +142,18 @@ defmodule Jarvis.SustainedWorkload do
       check!(resource["last_reported_revision"] == @rounds, "reported resource revision")
       check!(is_binary(resource["task_excerpt_evidence_id"]), "current task excerpt")
 
+      {:ok, questions} = Jarvis.task_questions(restarted, "work", "task")
+
+      [
+        %{
+          "status" => "open",
+          "last_acquisition" => %{"status" => "verified", "resource_revision_matches" => true},
+          "acquired_evidence" => [
+            %{"resource_revision" => @rounds, "question_revision_matches" => true}
+          ]
+        }
+      ] = questions["questions"]
+
       report = %{
         "scenario" => "accelerated synthetic workload; real SQLite; no model inference",
         "rounds" => @rounds,
@@ -151,6 +166,8 @@ defmodule Jarvis.SustainedWorkload do
         "resource_history_capacity" => history_capacity,
         "task_resume_retained_counts" => packet["retained_counts"],
         "task_resume_evidence_count" => length(packet["evidence"]),
+        "task_question_retained_counts" => questions["retained_counts"],
+        "task_question_evidence_count" => length(questions["evidence"]),
         "retained_complete_interval_ms" => coverage["coverage"]["union_ms"],
         "storage_before_restart" => storage,
         "storage_after_restart" => storage(path)

@@ -54,6 +54,7 @@ if [[ "${2:-}" == "--resume-local" ]]; then
   '
   grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
   grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
+grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
 elif [[ "${2:-}" == "--resume-history" ]]; then
   # Requalify changed source; retain earlier measured fixture gates.
   for name in setup format source workload real-git local-loop; do
@@ -142,6 +143,7 @@ gate local-loop bash -euo pipefail -c '
 '
 grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
+grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
 
 fi
 

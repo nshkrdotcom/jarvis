@@ -86,30 +86,35 @@ defmodule Jarvis.Core.WorldModel.Context do
     }
 
     base
-    |> add_resumption(view)
+    |> add_packet(view, "task_resume")
+    |> add_packet(view, "task_questions")
     |> add_questions(questions, view["evidence"])
   end
 
-  # A task packet and all its citations enter together or not at all.
-  defp add_resumption(base, %{"task_resume" => %{"evidence_ids" => refs} = packet} = view) do
-    index = Map.new(view["evidence"] ++ base["evidence"], &{&1["id"], &1})
+  # Each task packet and all its citations enter together or not at all.
+  defp add_packet(base, view, key) do
+    case view[key] do
+      %{"evidence_ids" => refs} = packet ->
+        index = Map.new(view["evidence"] ++ base["evidence"], &{&1["id"], &1})
 
-    if Enum.all?(refs, &Map.has_key?(index, &1)) do
-      evidence = Enum.uniq_by(base["evidence"] ++ Enum.map(refs, &index[&1]), & &1["id"])
+        if Enum.all?(refs, &Map.has_key?(index, &1)) do
+          evidence = Enum.uniq_by(base["evidence"] ++ Enum.map(refs, &index[&1]), & &1["id"])
 
-      candidate =
+          candidate =
+            base
+            |> Map.put(key, packet)
+            |> Map.put("evidence", evidence)
+            |> Map.put("consolidation", History.summarize(evidence))
+
+          if fits?(candidate), do: candidate, else: base
+        else
+          base
+        end
+
+      _ ->
         base
-        |> Map.put("task_resume", packet)
-        |> Map.put("evidence", evidence)
-        |> Map.put("consolidation", History.summarize(evidence))
-
-      if fits?(candidate), do: candidate, else: base
-    else
-      base
     end
   end
-
-  defp add_resumption(base, _), do: base
 
   # Questions must carry all referenced evidence, not orphan IDs. Add each
   # question atomically with its support. Do not truncate its evidence links.

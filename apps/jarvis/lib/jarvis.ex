@@ -116,6 +116,10 @@ defmodule Jarvis do
   @doc "Read a task-specific continuation packet with retained original evidence. Does not select or execute the task."
   def task_resume(server, project, task_id), do: call(server, {:task_resume, project, task_id})
 
+  @doc "Read bounded task-associated questions and reviewed acquisition status, without granting authority."
+  def task_questions(server, project, task_id),
+    do: call(server, {:task_questions, project, task_id})
+
   @doc "Return task plans and advisory readiness, not inferred completion."
   def task_plans(server, project), do: call(server, {:task_plans, project})
 

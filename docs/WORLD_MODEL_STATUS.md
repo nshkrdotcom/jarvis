@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-12 | 2026-12-08 | portable Jarvis | portable fixture qualified**
+**WM-13 | 2026-12-08 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -11,16 +11,14 @@ of scope for this portable series.
 
 ## 1. Baseline and working process
 
-- Sole input `jarvis-20261208-131459.zip`, clean checkout commit
-  `b5762873cf6fa2882fefb6bf04b72f8d86722feb`, tree
-  `4b9873335435cd06a8c40998f37b7b91eceffafa`. ZIP CRCs and the
-  reconstructed tracked working tree match HEAD; no earlier archive used.
-  WM-11 host qualification recorded 69 tests passed, one excluded, real
-  Git/SQLite, actual local cognition and periodic synthesis, Weld and Hex.
-  The permanent live consumer and its resolved lock are present. Workload:
-  320 reviewed operations, 9176 ms, p95 67 ms, 130 retained jobs. Direct
-  vision probe found no eligible model; Inference transport is text-only.
-- WM-12 host gates passed; delivery environment has no BEAM.
+- Sole input `jarvis-20261208-132242.zip`, archive commit
+  `aef4008047f32b2088c1424209a9972b6f1e1ab2`, reconstructed tree
+  `e8477dabe22a8ccef5cdc60e84f54b56be3b54dd`. ZIP integrity verified;
+  no older archive used. WM-12 host qualification recorded 72 tests passed,
+  one excluded, real Git/SQLite, actual local cognition, periodic synthesis,
+  task resumption, Weld and Hex. Workload: 320 operations, 9393 ms, p95
+  70 ms, 130 retained jobs. No eligible vision model installed.
+- WM-13 host gates passed; delivery environment has no BEAM.
   Preserve all four dependency locks and the existing local-only boundary.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
@@ -41,18 +39,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q | WM-12 portable release quality passed. |
+| 00 Baseline | Q | WM-13 portable release quality passed. |
 | 01 Continuous maintenance | Q/P | Periodic synthesis and accelerated workload qualified; native and long-duration soak pending. |
 | 02 Local interpretation | Q | Actual local episode/scan/resource regression and periodic historical synthesis passed. |
-| 03 Questions/acquisition | Q/P | Reviewed acquisition and exact presentation-only question grouping qualified; broader planning pending. |
-| 04 Goals/tasks | Q/P | Task-specific continuation qualified; readiness remains advisory. |
+| 03 Questions/acquisition | Q/P | Task question scope, exact drafts and reviewed candidate evidence qualified. |
+| 04 Goals/tasks | Q/P | Task-specific continuation and question assistance qualified; readiness advisory. |
 | 05 File-aware understanding | Q/P | Task resource revision distinctions and excerpt invalidation qualified; native adapter pending. |
 | 06 Visual context | Q/P | Inert selection boundary qualified; runtime image transport blocked. Direct synthetic probe: not_run_no_eligible_local_model. |
-| 07 Longitudinal agent | Q/P | Task-specific continuation and restart qualified; long-duration soak pending. |
+| 07 Longitudinal agent | Q/P | Task question continuity and restart qualified; long-duration soak pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/P | WM-12: 320 reviewed operations, 9393 ms, p95 70 ms; native soak pending. |
-| Package | Q | Fresh WM-12 Weld and Hex construction passed. |
+| Performance/privacy | Q/P | WM-13: 320 reviewed operations, 9712 ms, p95 72 ms; native soak pending. |
+| Package | Q | Fresh WM-13 Weld and Hex construction passed. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -452,13 +450,41 @@ profile databases or local credentials. No source deletions or lock changes.
 - Portable qualifier formats the checked-in live consumer explicitly.
   New source and archive statically checked; compilation and runtime pending.
 
+### WM-13 task-scoped question assistance
+
+- `Jarvis.task_questions/3` returns an independent read-only inventory of
+  at most three retained questions for an exact enrolled task. Open first,
+  then deferred, then resolved; explicit user questions first within each
+  status. Counts describe the entire retained inventory, not just the page.
+- Include model questions only if all original citations carry the same
+  frozen explicitly selected task. Mixed-task and unbound citations are
+  not attributed. Task revision mismatch remains visible; correction and
+  evidence expiry remove associated model questions. Answers remain user
+  assertions, with original/answer citations retained.
+- Include up to two saved current drafts, two historical-association read
+  suggestions for explicit user questions, and two retained reviewed excerpts
+  acquired under that task. Preserve exact question/resource revision and
+  latest retained attempt status, distinguishing stale revisions. Receipts
+  and current metadata support attempts; no excerpt from another task enters
+  the task packet. No automatic resolution, approval or execution.
+- Add the selected task's `task_questions` packet to the maintained project
+  view and admit it independently of `task_resume` into bounded local recall.
+  All referenced support enters together or the optional packet is omitted.
+  No legacy cloud disclosure change, new dependency, storage or job type.
+- Three focused test declarations cover exact drafts, receipt and excerpt
+  expiry, explicit answers, SQLite restart, mixed-task citation rejection,
+  corrections, independent scope and complete-support local briefing.
+  The permanent live consumer reviews an actual synthetic file through a
+  question-bound draft, and the accelerated workload uses 160 question-bound
+  resource reads plus 160 scans. Both verify candidate evidence after restart.
+  Static/archive checks only here; host execution remains pending.
+
 ## 5. Next iteration
 
-Qualify WM-12. Continue purposeful assistance with exact task-linked question
-and acquisition status, and long-duration/native soak. Runtime visual inference
-still needs both an upstream explicit image-part transport and an installed,
-qualified local vision model. Do not bypass this boundary. Menu Nook remains
-separate.
+Qualify WM-13. Continue with longer synthetic soak and reviewable task
+continuation surfaces, using native integration only in a separate phase.
+Runtime visual inference requires upstream explicit image transport and a
+qualified installed local vision model; Menu Nook remains separate.
 
 ## 6. Invariants / self-maintenance rules
 
@@ -595,4 +621,18 @@ source ZIP or test declarations for actual qualification.
 - Workload task packet: 5 supporting records; 64 retained episodes.
 - Direct synthetic Ollixir probe: not_run_no_eligible_local_model; runtime visual dispatch remains blocked.
 - Evidence: `/tmp/jarvis/wm12.NdpOlbH7`.
+- Native integration and long-duration soak pending.
+
+### WM-13 host qualification
+
+- Result: 75 passed, 1 excluded
+- Real Git/SQLite, local cognition, periodic synthesis and task resumption passed.
+- Task resumption and question assistance retained original citations across SQLite restart.
+- Actual reviewed question-bound acquisition retained evidence without answering the question.
+- Weld and Hex passed; all four dependency locks unchanged.
+- Workload: 320 operations, 9712 ms, p95 72 ms, 130 retained jobs.
+- Workload task packet: 6 supporting records; 64 retained episodes.
+- Workload task question packet: 4 supporting records.
+- Direct synthetic Ollixir probe: not_run_no_eligible_local_model; runtime visual dispatch remains blocked.
+- Evidence: `/tmp/jarvis/wm13.Jh9nawbj`.
 - Native integration and long-duration soak pending.

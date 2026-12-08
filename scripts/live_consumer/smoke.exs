@@ -68,7 +68,7 @@ defmodule JarvisLiveSmoke do
 
     {:ok, server} = Jarvis.start_link(opts)
 
-    {ids, task_packet} =
+    {ids, task_packet, question_packet} =
       try do
         %{durable?: true} = Jarvis.snapshot(server)
         IO.puts("PASS: SQLite active")
@@ -111,7 +111,26 @@ defmodule JarvisLiveSmoke do
 
         IO.puts("PASS: Reviewed actual Git scan resolved question")
         {:ok, _} = Jarvis.enroll_resource(server, @project, "doc", "document", "Release note", 1)
-        {:ok, read} = Jarvis.prepare_resource_read(server, @project, "doc", "read-doc")
+
+        {:ok, _} =
+          Jarvis.create_question(
+            server,
+            @project,
+            "q",
+            "What does the release note report?",
+            "task"
+          )
+
+        {:ok, questions} = Jarvis.task_questions(server, @project, "task")
+        question_id = hd(questions["questions"])["question_id"]
+        {:ok, draft} = Jarvis.plan_question_read(server, @project, question_id, 1, "doc", 1)
+        {:ok, questions} = Jarvis.task_questions(server, @project, "task")
+
+        [%{"plan_id" => draft_id, "requires_review" => true}] =
+          hd(questions["questions"])["read_drafts"]
+
+        true = draft_id == draft["id"]
+        {:ok, read} = Jarvis.prepare_planned_read(server, @project, draft_id, "read-doc")
         {:error, :unknown_job} = Jarvis.job(server, "read-doc")
         {:ok, %{status: :accepted}} = Jarvis.confirm(server, "read-doc", read.digest)
         resource = await(server, "interpret_resource")
@@ -142,7 +161,23 @@ defmodule JarvisLiveSmoke do
         end)
 
         IO.puts("PASS: Task resumption and complete local briefing support")
-        {ids, packet}
+        {:ok, questions} = Jarvis.task_questions(server, @project, "task")
+
+        %{
+          "question_id" => ^question_id,
+          "status" => "open",
+          "read_drafts" => [],
+          "acquired_evidence" => [%{"evidence_id" => ^excerpt_ref}],
+          "last_acquisition" => %{"status" => "verified"}
+        } = hd(questions["questions"])
+
+        true = view["task_questions"] == Map.delete(questions, "evidence")
+
+        Enum.each(questions["evidence_ids"], fn id ->
+          {:ok, [_]} = Query.resolve(view, [id])
+        end)
+
+        {ids, packet, questions}
       after
         GenServer.stop(server)
       end
@@ -160,6 +195,8 @@ defmodule JarvisLiveSmoke do
         Jarvis.world_status(server)
 
       {:ok, ^task_packet} = Jarvis.task_resume(server, @project, "task")
+      {:ok, ^question_packet} = Jarvis.task_questions(server, @project, "task")
+      IO.puts("TASK_QUESTION_ASSISTANCE_VERIFIED")
       IO.puts("TASK_RESUMPTION_VERIFIED")
       IO.puts("PASS: SQLite restart without duplicate cognition")
       IO.puts("REAL_LOCAL_WORLD_LOOP_VERIFIED")

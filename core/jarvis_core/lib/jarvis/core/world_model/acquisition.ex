@@ -211,17 +211,18 @@ defmodule Jarvis.Core.WorldModel.Acquisition do
   end
 
   @doc "Attach at most two currently retained reviewed excerpts per displayed question."
-  def decorate(ledger, project, questions) do
+  def decorate(ledger, project, questions, task_id \\ nil) do
     if Enum.any?(questions, &(&1["kind"] in ~w(user_question model_question))),
-      do: decorate_questions(ledger, project, questions),
+      do: decorate_questions(ledger, project, questions, task_id),
       else: {questions, []}
   end
 
-  defp decorate_questions(ledger, project, questions) do
+  defp decorate_questions(ledger, project, questions, task_id) do
     candidates =
       for row <- Resources.rows(ledger, project),
           evidence = row["excerpt"],
           not is_nil(evidence),
+          is_nil(task_id) or get_in(evidence, ~w(data task_context task id)) == task_id,
           ref = get_in(ledger, ["jobs", evidence["data"]["operation_id"], "question_ref"]),
           not is_nil(ref),
           do: {ref, evidence}

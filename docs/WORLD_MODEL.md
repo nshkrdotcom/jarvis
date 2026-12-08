@@ -631,3 +631,31 @@ before adding general questions, if the 16 KB optional budget permits. The
 24 KB hard local briefing limit still applies. The packet is not added to
 legacy cloud disclosure fields. Task history does not establish work completed,
 readiness is advisory, and open questions carry no acquisition authority.
+
+
+## Task-scoped question assistance (WM-13)
+
+`Jarvis.task_questions(server, project, task_id)` is an independent,
+read-only projection. It selects at most three retained questions, open
+before deferred before resolved, and user-established before model-derived
+within each status. An explicit user task link is distinct from a model
+question for which every original citation has the same frozen task ID.
+Mixed-task and unbound model questions are not attributed to a task. Preserve
+original task revisions, user resolution and all cited support. Counts and
+truncation describe retained records only.
+
+A question displays at most two current inert saved read drafts, two
+historical-association suggestions (explicit user questions only), and two
+currently retained reviewed candidate excerpts acquired under the same task.
+Latest retained job status is advisory history, not a promise of present
+access: exact question and resource revisions can be stale. Receipt and
+metadata references support that status. Do not expose another task's
+acquired excerpt through this packet. Evidence acquisition never resolves
+semantic questions without explicit user action. Existing reviewed proposal
+and confirmation APIs are the only dispatch authority.
+
+`world_model/3` adds the selected task's `task_questions` packet and its
+supporting records. Local briefing attempts to add the complete packet
+separately after `task_resume` and before general questions, within the
+existing 16 KB optional budget; the 24 KB hard request limit is unchanged.
+No new persistence or change to the legacy disclosure contract.

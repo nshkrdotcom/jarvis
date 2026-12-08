@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add task-specific question assistance with explicit task links, original
+  model citations, exact read drafts and retained acquisition status.
+- Admit bounded complete support independently of task resumption; extend
+  actual local and accelerated SQLite question-bound acquisition fixtures.
+
 - Add read-only, task-specific continuation packets with retained original
   evidence, explicit readiness, revision distinctions and bounded questions.
 - Include complete selected-task support in local recall within its budget;

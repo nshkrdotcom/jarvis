@@ -997,3 +997,15 @@ briefing atomically within the existing optional budget. No new storage or
 execution path. Source qualification pending; the permanent live consumer
 and workload both check task resumption and SQLite recovery. No Menu Nook or
 runtime visual changes.
+
+
+## WM-13 task question assistance handoff
+
+Use `Jarvis.task_questions/3` for a task-specific queue independent of the
+project page and `world_model/3` for the selected task's queue. Display
+explicit user links and original model citations distinctly. A retained
+verified receipt is not a current resource revision or a user answer.
+Drafts and suggestions still require exact review; do not bind an approval
+to a display group or a stale question revision. The permanent local smoke
+and synthetic SQLite workload exercise exact question-bound reads and
+restart, alongside the original task packet. Source qualification pending.

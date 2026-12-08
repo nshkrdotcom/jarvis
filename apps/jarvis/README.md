@@ -278,6 +278,17 @@ The selected task's packet is also included in `Jarvis.world_model/3` and may
 enter local briefing as a complete evidence-bound unit when the budget permits.
 No new execution authority or inferred completion is granted.
 
+### Task-specific question and acquisition status
+
+`Jarvis.task_questions/3` returns up to three retained task questions with
+original evidence, explicit user answer status, exact read drafts, candidate
+evidence and latest retained attempt status. Model questions are included
+only when every original citation belongs to the same explicitly selected
+task. Stale revisions remain distinct from current ones. Acquired evidence
+from other tasks is excluded. The selected task's packet is also available
+in `Jarvis.world_model/3`; local briefing admits it with complete support
+when the budget permits. Suggestions and drafts grant no execution authority.
+
 ## Save a checkpoint and schedule a reminder
 
 ```elixir

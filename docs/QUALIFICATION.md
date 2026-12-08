@@ -85,6 +85,15 @@ existing world-loop marker. Run the portable qualifier and record the result:
 No dependency changes or vision model download. The live consumer remains
 versioned, independent of old temporary directories.
 
+WM-13 extends task question assistance with exact drafts, receipt/revision
+status and cited task-scoped model questions. WM-13 portable host qualification passed.
+The three new tests in `task_resumption_test.exs` cover lifecycle, scope and
+support. The live consumer must emit `TASK_QUESTION_ASSISTANCE_VERIFIED`;
+the workload retains 160 reviewed question-bound reads and 160 scans.
+After the existing portable qualifier succeeds, record measured results:
+
+    python3 scripts/record_wm13_qualification.py EXISTING_RUN
+
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
 ## Regression checks
