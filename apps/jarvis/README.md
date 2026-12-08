@@ -42,6 +42,11 @@ acquired evidence is candidate support, not an answer. Omit the operation ID
 with `prepare_resource_read/3` to allocate a durable never-reused ID and
 bounded terminal read retention. Use `history/4,5` for bounded time-range
 queries and deterministic consolidation of retained evidence.
+Omit the ID with `Jarvis.prepare_world_scan/2` to share the managed read-only
+retention policy. `Jarvis.activity_coverage/4` clips retained closed intervals
+to a time range and merges overlaps, excluding interrupted boundaries from
+totals; this measures observed interval envelopes, not actual work. Older
+unpinned managed receipts expire; caller-assigned identities are preserved.
 
 The first vertical slice is project briefing and resumption: pin a registered
 project, observe coarse activity, retrieve branch and working-tree counts, save a

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Extend never-reused managed read identities to reviewed scans and retain
+  latest scan outcomes while compacting unpinned terminal read-only jobs.
+- Add clipped retained activity coverage and overlap-aware consolidation.
+- Add accelerated SQLite workload measurement and restart/retention tests.
+
 - Add revision-controlled task prerequisites and evidence-linked user progress.
 - Derive advisory readiness and recommend reads from retained task associations.
 - Save exact question/resource revision drafts and reuse reviewed dispatch.

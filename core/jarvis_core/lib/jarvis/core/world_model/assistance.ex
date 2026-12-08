@@ -1,6 +1,7 @@
 defmodule Jarvis.Core.WorldModel.Assistance do
   @moduledoc "Deterministic unresolved questions and non-executing next-step suggestions."
   alias Jarvis.{Contract, Proposal}
+  alias Jarvis.Core.Ledger
   alias Jarvis.Core.WorldModel.Graph
 
   @doc "Stable project-scoped identity for the current-status knowledge gap."
@@ -22,11 +23,7 @@ defmodule Jarvis.Core.WorldModel.Assistance do
   def scan_question(ledger, project, freshness, evidence) do
     id = scan_question_id(project)
 
-    attempt =
-      ledger["jobs"]
-      |> Map.values()
-      |> Enum.filter(&(&1["project_id"] == project and &1["world_question"] == id))
-      |> Enum.max_by(&{&1["created_at_ms"], &1["id"]}, fn -> nil end)
+    attempt = Ledger.latest_scan_attempt(ledger, project, id)
 
     status =
       cond do

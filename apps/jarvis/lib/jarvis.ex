@@ -36,7 +36,7 @@ defmodule Jarvis do
   def configure_background(server, route_id), do: call(server, {:configure_background, route_id})
 
   @doc "Prepare an exact reviewed scan for the current missing-evidence question."
-  def prepare_world_scan(server, project, operation_id),
+  def prepare_world_scan(server, project, operation_id \\ :auto),
     do: call(server, {:prepare_world_scan, project, operation_id})
 
   @doc "Return a reviewed scan candidate for missing or stale evidence; never dispatch it."
@@ -107,6 +107,10 @@ defmodule Jarvis do
   @doc "Query a bounded retained historical window [from_ms, until_ms), with deterministic task associations."
   def history(server, project, from_ms, until_ms, opts \\ []),
     do: call(server, {:history, project, from_ms, until_ms, opts})
+
+  @doc "Clipped coverage of retained closed activity intervals, merging overlapping reports."
+  def activity_coverage(server, project, from_ms, until_ms),
+    do: call(server, {:activity_coverage, project, from_ms, until_ms})
 
   @doc "Remove enrolled resource and dependent knowledge while paused."
   def forget_resource(server, project, id),

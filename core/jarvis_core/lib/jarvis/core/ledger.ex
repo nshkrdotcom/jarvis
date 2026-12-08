@@ -120,7 +120,7 @@ defmodule Jarvis.Core.Ledger do
         (row["status"] == "deleted" or Contract.id?(row["project_id"])) and
         (not Map.has_key?(row, "managed_read") or
            (row["managed_read"] == true and managed_id?(id) and
-              (row["type"] == "resource.read" or row["status"] == "deleted"))) and
+              (row["type"] in ~w(resource.read project.scan) or row["status"] == "deleted"))) and
         (not Map.has_key?(row, "question_ref") or valid_question_ref?(row["question_ref"]))
 
   defp valid_row?("receipts", id, row),
@@ -170,6 +170,8 @@ defmodule Jarvis.Core.Ledger do
       "remaining" => @max_jobs - count,
       "receipts" => map_size(data["receipts"]),
       "managed_read_serial" => data["managed_read_serial"],
+      "managed_retained" =>
+        Enum.count(data["jobs"], fn {_, job} -> job["managed_read"] == true end),
       "managed_unpinned_terminal_limit" => @managed_terminal_limit
     }
   end
@@ -205,12 +207,13 @@ defmodule Jarvis.Core.Ledger do
     end
   end
 
-  @doc "Retire only runtime-issued terminal reads not referenced by current excerpts."
+  @doc "Retire only runtime-issued terminal read-only jobs without current evidence obligations."
   def compact_reads(data) do
     pinned =
       data["resources"]
       |> Map.values()
       |> MapSet.new(&get_in(&1, ["excerpt", "data", "operation_id"]))
+      |> MapSet.union(latest_scan_ids(data))
 
     retired =
       data["jobs"]
@@ -226,6 +229,37 @@ defmodule Jarvis.Core.Ledger do
     data
     |> update_in(["jobs"], &Map.drop(&1, retired))
     |> update_in(["receipts"], &Map.drop(&1, retired))
+  end
+
+  # Keep the latest attempt supporting each current scan question, including
+  # failed/uncertain outcomes. Older managed receipts are intentionally bounded.
+  defp latest_scan_ids(data) do
+    data["jobs"]
+    |> Enum.filter(fn {_, row} ->
+      row["type"] == "project.scan" and is_binary(row["world_question"]) and
+        Map.has_key?(data["projects"], row["project_id"])
+    end)
+    |> Enum.group_by(fn {_, row} -> {row["project_id"], row["world_question"]} end)
+    |> Map.values()
+    |> MapSet.new(fn rows ->
+      {id, _} = Enum.max_by(rows, &scan_attempt_order/1)
+      id
+    end)
+  end
+
+  @doc false
+  def latest_scan_attempt(data, project, question) do
+    data["jobs"]
+    |> Enum.filter(fn {_, row} ->
+      row["type"] == "project.scan" and row["project_id"] == project and
+        row["world_question"] == question
+    end)
+    |> Enum.max_by(&scan_attempt_order/1, fn -> {nil, nil} end)
+    |> elem(1)
+  end
+
+  defp scan_attempt_order({id, row}) do
+    {row["created_at_ms"], if(row["managed_read"] == true, do: managed_serial(id), else: 0), id}
   end
 
   def reserve(data, id, digest, type, project, now) do

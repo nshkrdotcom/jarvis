@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-06 | 2026-12-08 | portable Jarvis | portable fixture qualified**
+**WM-07 | 2026-12-08 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -11,12 +11,12 @@ of scope for this portable series.
 
 ## 1. Baseline and working process
 
-- Input `jarvis-20261208-114845.zip`, archive commit
-  `5f4c75e6aee0e85d0efda02633dbb4bdb8bb98ab`, reconstructed Git tree
-  `62f322c30bb97e01068f921c109d025e1e1ace57`.
-  The included WM-05 host record reports full portable qualification;
-  the user also supplied the 50-pass source result. WM-06 is not yet
-  executed. No new runtime dependencies or lock changes.
+- Input `jarvis-20261208-115900.zip`, archive commit
+  `18c2c7f6d92d1b8f92accba024b22b705a0c8f27`, reconstructed Git tree
+  `a54f63ac498e990a01a7f1a02c528def8b84636c`. Its included WM-06 host
+  record reports 53 tests passed, one excluded, and successful real
+  Git/SQLite, local Ollixir, Weld and Hex gates. WM-07 is a source
+  candidate; no new runtime dependencies or lock changes.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
   Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
@@ -36,18 +36,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q | WM-05 qualified; WM-06 release quality pending. |
+| 00 Baseline | Q | WM-06 qualified; WM-07 release quality pending. |
 | 01 Continuous maintenance | Q/P | Semantic task plans and acquisition suggestions participate in maintained project scope; sustained workloads pending. |
-| 02 Local interpretation | Q | WM-05 live regression passed; WM-06 extends local brief context without changing the automatic worker. |
+| 02 Local interpretation | Q | WM-06 live regression passed; WM-07 adds deterministic interval-union context. |
 | 03 Questions/acquisition | Q/P | Inert evidence-based suggestions, saved exact-revision drafts, reviewed reads; broader planning and question deduplication pending. |
 | 04 Goals/tasks | Q/P | Explicit task DAG, readiness derived from user status and retained evidence-linked user progress; automatic inference of dependencies/progress intentionally absent. |
 | 05 File-aware understanding | Q/P | WM-05 active resource context and revision metadata qualified; native adapter and broader acquisition pending. |
 | 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route and evidence association pending. |
-| 07 Longitudinal agent | Q/P | Retained history, readiness and user-confirmed progress in continuation; broader historical synthesis and other job retention pending. |
+| 07 Longitudinal agent | Q/P | WM-07 adds clipped cross-source interval coverage and managed reviewed scan retention; broader historical synthesis pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/P | Bounded plan records and dependent evidence invalidation; workload and OS controls pending. |
-| Package | Q | WM-05 Hex and Weld 0.20.4 passed; WM-06 staging pending. |
+| Performance/privacy | Q/P | Accelerated SQLite workload driver added; observed measurements and real sustained/native workload pending. |
+| Package | Q | WM-06 Hex and Weld 0.20.4 passed; WM-07 staging pending. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -269,15 +269,46 @@ profile databases or local credentials. No source deletions or lock changes.
   draft execution and stale revision rejection. These are test declarations,
   not observed passes. This environment lacks BEAM.
 
+### WM-07 source delta
+
+- Reuse the durable `wm-read-` namespace and monotonic serial for reviewed
+  scans as well as resource reads. `prepare_world_scan/2` allocates an ID;
+  `prepare_world_scan/3` retains explicit caller IDs. Both require exact
+  reviewed confirmation. No automatic acquisition or additional effects.
+- Compact terminal managed read-only jobs across both kinds: 128 unpinned
+  plus current excerpt-supporting receipts, latest retained scan attempt
+  per enrolled project/question, and in-flight jobs. Use the same ordering
+  for the scan question projection and compaction; numeric managed serial
+  breaks same-time ties. Old unpinned receipts may expire; old IDs cannot
+  be reissued or replayed, and an expired uncertain scan can no longer be
+  reconciled by its retired ID. Caller-assigned IDs remain untouched.
+- `activity_coverage/4` uses half-open intersection, not observation-end
+  pagination. Clip retained closed interval envelopes to the requested
+  window, merge overlaps, separately report summed source duration and
+  union duration overall and by source/explicit selected task. Include
+  resolvable retained episode evidence (at most 256); count but exclude
+  interrupted boundaries from totals. No open interval estimation, proof
+  of work, completeness claim or inferred task. Recent deterministic
+  consolidation adds `complete_interval_union_ms`; the legacy raw source
+  duration remains unchanged. No new persistent copies of evidence.
+- Three focused test declarations exercise coverage across actual SQLite
+  restart and deletion, managed scan approval/recovery and retention.
+- `scripts/sustained_workload.exs` drives 160 synthetic clock cycles with
+  real SQLite, 320 reviewed read-only operations, resource revisions,
+  source changes, change-feed rollover and restart. Reports host-measured
+  cycle latency and DB/WAL bytes; verifies caps, pinned receipts, no replay
+  and no active-resource resurrection. This is accelerated load with a
+  fixture host, no inference or native capture; not a 24-hour soak test.
+- No BEAM in the delivery environment. Runtime behavior, timing and new
+  test pass counts are unverified until the host gates execute.
+
 ## 5. Next iteration
 
-First qualify WM-06 on the user host: locked setup, format, full release
-quality, real Git/SQLite, existing actual local Ollixir consumer, fresh Weld
-stage and independent Hex build. No publishing.
-
-Next: sustained workload measurement and wider managed operation retention,
-then bounded longitudinal consolidation with reviewed progress and separately
-consented selected visual context. Native Menu Nook work remains deferred.
+Qualify WM-07: release quality, synthetic sustained workload, real Git/SQLite,
+existing actual local Ollixir regression, Weld and independent Hex build.
+Then deepen longitudinal assistance with evidence-bound summaries over retained
+windows and separately consented selected visual context. Production host
+resource adapter, Menu Nook and Windows performance remain deferred.
 
 ## 6. Invariants / self-maintenance rules
 
@@ -309,3 +340,14 @@ source ZIP or test declarations for actual qualification.
 - Release quality, real Git/SQLite, local cognition regression,
   Weld verification and Hex construction passed.
 - Evidence: `/tmp/jarvis/wm06.Ul6m8ii9`.
+
+### WM-07 host qualification
+
+- Result: 56 passed, 1 excluded
+- Real Git/SQLite, local cognition, Weld and Hex passed.
+- Reviewed workload operations: 320.
+- Workload elapsed: 8991 ms.
+- Cycle p50: 58 ms.
+- Cycle p95: 67 ms.
+- Retained jobs: 130.
+- Evidence: `/tmp/jarvis/wm07.amWsVRAL`.

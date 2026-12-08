@@ -328,7 +328,11 @@ defmodule Jarvis.Runtime do
   defp dispatch_call({:prepare_world_scan, project, id}, _from, state) do
     reply =
       with :ok <- authorize_project(state, project),
-           {:ok, _} <- WorldModel.Assistance.propose_scan(world_model(state, project), id),
+           {:ok, _} <-
+             WorldModel.Assistance.propose_scan(
+               world_model(state, project),
+               if(id == :auto, do: "auto", else: id)
+             ),
            {:ok, step} <-
              normalize_step(state, "project.scan", 1, %{"project_id" => project}, project) do
         question = WorldModel.Assistance.scan_question_id(project)
@@ -342,7 +346,7 @@ defmodule Jarvis.Runtime do
           world_question: question
         }
 
-        prepare(state, id, plan, %{
+        prepare_read(state, id, plan, %{
           kind: :operation,
           project_id: project,
           steps: [step],
@@ -368,6 +372,16 @@ defmodule Jarvis.Runtime do
            true <- state.storage_ok? || {:error, :store_unavailable},
            {:ok, limit} <- WorldModel.limit(opts) do
         History.project(state.ledger, project, from, until_ms, limit)
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:activity_coverage, project, from, until_ms}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable} do
+        History.activity_coverage(state.ledger, project, from, until_ms)
       end
 
     {:reply, reply, state}
@@ -1491,7 +1505,10 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  defp job_metadata(%{world_question: id}), do: %{"world_question" => id}
+  defp job_metadata(%{world_question: id} = plan) do
+    metadata = %{"world_question" => id}
+    if Map.get(plan, :managed_read), do: Map.put(metadata, "managed_read", true), else: metadata
+  end
 
   defp job_metadata(%{kind: :cognition} = plan),
     do: %{"route" => plan.preview.route, "context_digest" => plan.context_digest}

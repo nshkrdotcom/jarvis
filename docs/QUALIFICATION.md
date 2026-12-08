@@ -11,6 +11,10 @@ WM-06 extends portable task planning, evidence-linked progress and durable
 acquisition suggestions. Portable host qualification passed. Run the complete
 release suite; `task_planning_test.exs` adds three focused scenarios.
 
+WM-07 adds managed reviewed scans, interval coverage and an accelerated
+SQLite workload. Portable host qualification passed; prior WM-06 results are
+retained. Run the full suite and the workload before claiming qualification.
+
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
 ## Regression checks
@@ -42,3 +46,17 @@ No temporary dependency override is required.
 
 Production Windows integration and sustained workload qualification
 remain pending.
+
+## Accelerated sustained-operation workload
+
+From apps/jarvis, run against a fresh private output directory (the parent
+must exist; the target must not exist):
+
+    mix run ../../scripts/sustained_workload.exs /tmp/jarvis/fresh-workload
+
+The synthetic host does not read any real project files or invoke models.
+The script runs 160 cycles, with 320 reviewed operations and real SQLite
+commits, and checks bounded history/receipts, stale approval rejection,
+change-feed rollover and restart. Record report.json and the terminal
+SUSTAINED_WORKLOAD_VERIFIED marker. Report measured latency and storage;
+do not equate this accelerated fixture with a native or long-duration soak.

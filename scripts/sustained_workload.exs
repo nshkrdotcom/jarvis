@@ -1,0 +1,202 @@
+# From apps/jarvis: mix run ../../scripts/sustained_workload.exs /fresh/private/path
+# A synthetic, accelerated clock and in-process host executor; actual SQLite,
+# runtime transitions, reviewed operations and recovery. Never reads user files.
+defmodule Jarvis.SustainedWorkload do
+  alias Jarvis.Host.Stream
+  alias Jarvis.Store.SQLite
+
+  @start 1_700_000_000_000
+  @rounds 160
+
+  defmodule Host do
+    @behaviour Jarvis.Host.Executor
+
+    @impl true
+    def scan("work", _, clock) do
+      value = Agent.get(clock, & &1)
+
+      {:ok,
+       %{
+         "branch" => "main",
+         "staged" => 0,
+         "modified" => div(value, 301_000) |> rem(100_000),
+         "untracked" => 0,
+         "conflicted" => 0
+       }}
+    end
+
+    @impl true
+    def read_resource("work", "doc", revision, _, _) do
+      {:ok, %{"revision" => revision, "text" => "Synthetic revision #{revision}."}}
+    end
+  end
+
+  def run([directory]) do
+    directory = Path.expand(directory)
+    File.mkdir!(directory)
+    File.chmod!(directory, 0o700)
+    path = Path.join(directory, "profile.db")
+    {:ok, clock} = Agent.start_link(fn -> @start end)
+    read = fn -> Agent.get(clock, & &1) end
+
+    opts = [
+      projects: ["work"],
+      sources: ["desktop"],
+      clock: read,
+      wall_clock: read,
+      store: {SQLite, path},
+      executor: {Host, clock},
+      allow_scan_without_approval: false,
+      episode_limit: 64
+    ]
+
+    {:ok, server} = Jarvis.start_link(opts)
+    started = System.monotonic_time(:millisecond)
+
+    {first, last, times, capacity, coverage, epoch, history_capacity, storage} =
+      try do
+        {:ok, _} = Jarvis.create_task(server, "work", "task", "Synthetic workload")
+        {:ok, _} = Jarvis.select_task(server, "work", "task")
+        {:ok, _} = Jarvis.enroll_resource(server, "work", "doc", "document", "Fixture", 1)
+
+        {first, last, times} =
+          Enum.reduce(1..@rounds, {nil, nil, []}, fn n, {first, _, times} ->
+            begin_ms = System.monotonic_time(:millisecond)
+            Agent.update(clock, &(&1 + 301_000))
+            :ok = Jarvis.tick(server)
+
+            if n > 1 do
+              {:ok, _} = Jarvis.observe_resource(server, "work", "doc", n)
+            end
+
+            {:ok, stream} = Stream.open(server, "desktop", "work")
+            {:ok, stream} = Stream.sample(stream, :active)
+            {:ok, stream} = Stream.resource(stream, "doc", n)
+            Agent.update(clock, &(&1 + 1_000))
+            {:ok, stream} = Stream.sample(stream, :idle)
+            :ok = Stream.close(stream)
+
+            {:ok, scan} = Jarvis.prepare_world_scan(server, "work")
+            verify(server, scan)
+            {:ok, excerpt} = Jarvis.prepare_resource_read(server, "work", "doc")
+            verify(server, excerpt)
+
+            if rem(n, 20) == 0 do
+              status = Jarvis.world_status(server)
+
+              IO.puts(
+                "Round #{n}/#{@rounds}; retained jobs: #{status["operation_capacity"]["retained"]}"
+              )
+            end
+
+            elapsed = System.monotonic_time(:millisecond) - begin_ms
+            {first || scan, excerpt, [elapsed | times]}
+          end)
+
+        capacity = Jarvis.world_status(server)["operation_capacity"]
+        check!(capacity["managed_read_serial"] == 2 * @rounds, "managed serial")
+        check!(capacity["retained"] == 130, "bounded terminal and pinned jobs")
+        check!(capacity["receipts"] == 130, "bounded receipts")
+        check!(capacity["managed_retained"] == 130, "managed count")
+        {:error, :unknown_job} = Jarvis.job(server, first.operation_id)
+        {:error, :unknown_preview} = Jarvis.confirm(server, first.operation_id, first.digest)
+
+        {:ok, %{"coverage" => %{"interval_count" => 64, "union_ms" => 64_000}} = coverage} =
+          Jarvis.activity_coverage(server, "work", @start, read.() + 1)
+
+        {:ok, %{"reset_required" => true, "epoch" => epoch}} = Jarvis.world_changes(server, 0)
+        history_capacity = Jarvis.world_status(server)["resource_history_capacity"]
+        check!(history_capacity["resource_focus"]["retained"] == 128, "bounded focus history")
+
+        check!(
+          history_capacity["resource_revision"]["retained"] == 128,
+          "bounded revision history"
+        )
+
+        {first, last, times, capacity, coverage, epoch, history_capacity, storage(path)}
+      after
+        GenServer.stop(server)
+      end
+
+    {:ok, restarted} = Jarvis.start_link(opts)
+
+    try do
+      {:ok, ^coverage} = Jarvis.activity_coverage(restarted, "work", @start, read.() + 1)
+      {:ok, %{"epoch" => new_epoch}} = Jarvis.world_changes(restarted)
+      check!(epoch != new_epoch, "runtime epoch changed")
+      {:error, :unknown_preview} = Jarvis.confirm(restarted, first.operation_id, first.digest)
+      {:ok, %{job: %{"status" => "verified"}}} = Jarvis.job(restarted, last.operation_id)
+      {:ok, preview} = Jarvis.prepare_world_scan(restarted, "work")
+      check!(preview.operation_id == "wm-read-#{2 * @rounds + 1}", "serial survived restart")
+      :ok = Jarvis.deny(restarted, preview.operation_id)
+      {:ok, %{"active_resources" => []}} = Jarvis.world_model(restarted, "work")
+
+      report = %{
+        "scenario" => "accelerated synthetic workload; real SQLite; no model inference",
+        "rounds" => @rounds,
+        "reviewed_operations" => 2 * @rounds,
+        "elapsed_ms" => System.monotonic_time(:millisecond) - started,
+        "round_p50_ms" => percentile(times, 50),
+        "round_p95_ms" => percentile(times, 95),
+        "round_max_ms" => Enum.max(times),
+        "operation_capacity" => capacity,
+        "resource_history_capacity" => history_capacity,
+        "retained_complete_interval_ms" => coverage["coverage"]["union_ms"],
+        "storage_before_restart" => storage,
+        "storage_after_restart" => storage(path)
+      }
+
+      File.write!(Path.join(directory, "report.json"), JSON.encode!(report) <> "\n")
+      IO.puts(JSON.encode!(report))
+      IO.puts("SUSTAINED_WORKLOAD_VERIFIED")
+    after
+      GenServer.stop(restarted)
+      Agent.stop(clock)
+    end
+  end
+
+  def run(_), do: raise("Provide one fresh private output directory")
+
+  defp verify(server, preview) do
+    {:ok, %{status: :accepted}} = Jarvis.confirm(server, preview.operation_id, preview.digest)
+    await(server, preview.operation_id, 1_000)
+  end
+
+  defp await(_, _, 0), do: raise("Operation did not settle")
+
+  defp await(server, id, attempts) do
+    case Jarvis.job(server, id) do
+      {:ok, %{job: %{"status" => "verified"}}} ->
+        :ok
+
+      {:ok, %{job: %{"status" => status}}} when status in ~w(pending running) ->
+        Process.sleep(10)
+        await(server, id, attempts - 1)
+
+      other ->
+        raise "Unexpected operation outcome: #{inspect(other)}"
+    end
+  end
+
+  defp storage(path) do
+    Map.new([path, path <> "-wal", path <> "-shm"], fn file ->
+      bytes =
+        case File.stat(file) do
+          {:ok, stat} -> stat.size
+          {:error, :enoent} -> 0
+        end
+
+      {Path.basename(file), bytes}
+    end)
+  end
+
+  defp percentile(values, p) do
+    sorted = Enum.sort(values)
+    Enum.at(sorted, div(length(sorted) * p + 99, 100) - 1)
+  end
+
+  defp check!(true, _), do: :ok
+  defp check!(false, name), do: raise("Workload invariant failed: #{name}")
+end
+
+Jarvis.SustainedWorkload.run(System.argv())

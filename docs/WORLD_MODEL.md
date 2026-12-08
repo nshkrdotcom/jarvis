@@ -394,4 +394,46 @@ removes the inert suggestion, not an independently prepared preview; use
 question or resource revision changes, the excerpt is acquired, or history
 is cleared. No silent rebinding to a newer revision; no automatic tool dispatch.
 The existing confirmation and settlement checks remain authoritative, and
-acquired evidence is still not an answer. WM-06 host execution is pending.
+acquired evidence is still not an answer. WM-06 passed host qualification.
+
+
+## Bounded longitudinal coverage and managed scans (WM-07)
+
+For a reviewed scan, omit the operation ID to use the existing durable
+read-only operation namespace:
+
+```elixir
+{:ok, preview} = Jarvis.prepare_world_scan(jarvis, "work")
+# Present preview.preview; only after deliberate approval:
+{:ok, %{status: :accepted}} = Jarvis.confirm(jarvis, preview.operation_id, preview.digest)
+```
+
+The managed serial is shared with resource reads and is never reused. Across
+both kinds retain at most 128 unpinned terminal jobs, plus pending/running jobs,
+current excerpt-supporting receipts and the latest scan attempt per enrolled
+project/question. A retired ID cannot be replayed; its receipt and uncertain
+scan reconciliation are no longer available. Caller-assigned operation IDs and
+mutating/workflow identities are not automatically compacted. No schema version
+change or second store is required.
+
+```elixir
+{:ok, coverage} = Jarvis.activity_coverage(jarvis, "work", from_ms, until_ms)
+```
+
+Unlike `history/4,5`, this query includes retained episodes whose intervals
+intersect the half-open UTC window, even if their end is outside it. It clips
+the intervals, merges overlapping envelopes, and reports `summed_source_ms`
+and `union_ms` overall and by source and explicitly selected task (nil denotes
+unselected). Only ordinary closure reasons (idle, session inactive, workspace
+changed, task changed) enter totals. Interrupted, disconnected, paused,
+reconnected and gap boundaries remain available as evidence but excluded from
+coverage. Groups can overlap; do not add their union durations. At most 256
+retained episodes are returned, independent of history pagination. The result
+is not proof of elapsed work, continuous attention or a complete log. The
+existing raw source-duration field is unchanged; recent consolidation also
+reports the union of ordinary closed interval envelopes.
+
+The workload script at `scripts/sustained_workload.exs` uses a synthetic clock,
+fixture host and real SQLite to exercise 320 reviewed operations, bounded
+history, change-feed rollover and restart. It emits latency and storage
+measurements, not a claim about actual native or model throughput.
