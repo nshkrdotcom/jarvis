@@ -105,7 +105,7 @@ defmodule Jarvis.Core.WorldModel.ResourceHistory do
     Enum.reduce(world.streams, ledger, fn {source, stream}, acc ->
       old = previous.streams[source]
 
-      if binding(old) != binding(stream) do
+      if resource_binding(old) != resource_binding(stream) do
         case live(ledger, source, stream, mono, wall, "resource_focus") do
           nil ->
             acc
@@ -130,7 +130,7 @@ defmodule Jarvis.Core.WorldModel.ResourceHistory do
     end)
   end
 
-  defp binding(stream),
+  defp resource_binding(stream),
     do: {stream.generation, stream.missing, stream.resource, stream.resource_at_ms}
 
   def active(ledger, world, project, mono, wall) do

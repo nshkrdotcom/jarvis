@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-05 | 2026-12-07 | portable Jarvis | source candidate**
+**WM-05 | 2026-12-07 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -15,7 +15,7 @@ of scope for this portable series.
   `90f1c51cbe3981653e1d3246298ee7a17c96ee88`, Git tree
   `e202e3be580b9b1191f703c8d1bb66363a897573`. Reconstructed tree matches.
   WM-04 portable source, real Git/SQLite, local Ollixir and packaging qualified.
-  WM-05 source is not yet compiled or executed on the host.
+  WM-05 portable host qualification passed.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
   Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
@@ -35,18 +35,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q/S | WM-04 qualified; WM-05 compilation, tests and staging pending. |
-| 01 Continuous maintenance | Q/S/P | New source-bound resource observations and semantic history; sustained workload pending. |
-| 02 Local interpretation | Q/S | WM-04 live local cognition passed; WM-05 preserves the route and extends local recall. |
-| 03 Questions/acquisition | S/P | Exact question-revision reviewed resource reads and candidate evidence; general planning and semantic deduplication pending. |
-| 04 Goals/tasks | S/P | Frozen selected task context in resource history; inferred dependencies/progress pending. |
-| 05 File-aware understanding | S/P | Active enrolled revision reports and material metadata history; native adapter and broader acquisition pending. |
+| 00 Baseline | Q | WM-04 qualified; WM-05 compilation, tests and staging pending. |
+| 01 Continuous maintenance | Q/P | New source-bound resource observations and semantic history; sustained workload pending. |
+| 02 Local interpretation | Q | WM-04 live local cognition passed; WM-05 preserves the route and extends local recall. |
+| 03 Questions/acquisition | Q/P | Exact question-revision reviewed resource reads and candidate evidence; general planning and semantic deduplication pending. |
+| 04 Goals/tasks | Q/P | Frozen selected task context in resource history; inferred dependencies/progress pending. |
+| 05 File-aware understanding | Q/P | Active enrolled revision reports and material metadata history; native adapter and broader acquisition pending. |
 | 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route, evidence association pending. |
-| 07 Longitudinal agent | S/P | Bounded time-range history and deterministic consolidation; managed read retention; broader historical synthesis and other job retention pending. |
+| 07 Longitudinal agent | Q/P | Bounded time-range history and deterministic consolidation; managed read retention; broader historical synthesis and other job retention pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | S/P | Independent resource freshness, bounded metadata, replay-safe managed read retention; actual workload and OS controls pending. |
-| Package | Q/S | WM-04 Hex and Weld 0.20.4 passed; WM-05 fresh staging pending. |
+| Performance/privacy | Q/P | Independent resource freshness, bounded metadata, replay-safe managed read retention; actual workload and OS controls pending. |
+| Package | Q | WM-04 Hex and Weld 0.20.4 passed; WM-05 fresh staging pending. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -261,3 +261,15 @@ correlated receipts; native pause independent. Preserve source and dependency
 contracts. Each iteration updates the baseline, scope table, implemented
 behavior, observed evidence and next smallest operating slice. Never substitute
 source ZIP or test declarations for actual qualification.
+
+### WM-05 host qualification — 2026-12-08
+
+- Renamed resource_binding helper to avoid Kernel conflict.
+- Four focused tests passed.
+- Release quality: 50 passed, 1 excluded.
+- Development and production compilation passed.
+- Real Git/SQLite and local Ollixir regression passed.
+- Fresh Weld verification and Hex construction passed.
+- Dependency locks unchanged.
+- Native integration and sustained workload remain pending.
+- Final evidence: `/tmp/jarvis/wm05-final.DqPfC62j`.

@@ -4,11 +4,8 @@ WM-04 portable runtime, real Git/SQLite recovery, actual local cognition,
 reviewed synthetic resource acquisition, Hex build and Weld verification
 passed on the user host.
 
-WM-05 extends the qualified baseline but has not yet executed. Its four
-new tests are in `apps/jarvis/test/resource_context_test.exs` and cover
-resource observations, history, question-linked reads and managed retention.
-Run them with warnings-as-errors and the full release suite after formatting.
-Do not report a WM-05 pass until the host gates actually pass.
+WM-05 passed focused tests, release quality, real Git/SQLite,
+local cognition regression, Weld and Hex construction.
 
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
