@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-06 | 2026-12-08 | portable Jarvis | source candidate**
+**WM-06 | 2026-12-08 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -36,18 +36,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q/S | WM-05 qualified; WM-06 release quality pending. |
-| 01 Continuous maintenance | Q/S/P | Semantic task plans and acquisition suggestions participate in maintained project scope; sustained workloads pending. |
-| 02 Local interpretation | Q/S | WM-05 live regression passed; WM-06 extends local brief context without changing the automatic worker. |
-| 03 Questions/acquisition | Q/S/P | Inert evidence-based suggestions, saved exact-revision drafts, reviewed reads; broader planning and question deduplication pending. |
-| 04 Goals/tasks | Q/S/P | Explicit task DAG, readiness derived from user status and retained evidence-linked user progress; automatic inference of dependencies/progress intentionally absent. |
+| 00 Baseline | Q | WM-05 qualified; WM-06 release quality pending. |
+| 01 Continuous maintenance | Q/P | Semantic task plans and acquisition suggestions participate in maintained project scope; sustained workloads pending. |
+| 02 Local interpretation | Q | WM-05 live regression passed; WM-06 extends local brief context without changing the automatic worker. |
+| 03 Questions/acquisition | Q/P | Inert evidence-based suggestions, saved exact-revision drafts, reviewed reads; broader planning and question deduplication pending. |
+| 04 Goals/tasks | Q/P | Explicit task DAG, readiness derived from user status and retained evidence-linked user progress; automatic inference of dependencies/progress intentionally absent. |
 | 05 File-aware understanding | Q/P | WM-05 active resource context and revision metadata qualified; native adapter and broader acquisition pending. |
 | 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route and evidence association pending. |
-| 07 Longitudinal agent | Q/S/P | Retained history, readiness and user-confirmed progress in continuation; broader historical synthesis and other job retention pending. |
+| 07 Longitudinal agent | Q/P | Retained history, readiness and user-confirmed progress in continuation; broader historical synthesis and other job retention pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/S/P | Bounded plan records and dependent evidence invalidation; workload and OS controls pending. |
-| Package | Q/S | WM-05 Hex and Weld 0.20.4 passed; WM-06 staging pending. |
+| Performance/privacy | Q/P | Bounded plan records and dependent evidence invalidation; workload and OS controls pending. |
+| Package | Q | WM-05 Hex and Weld 0.20.4 passed; WM-06 staging pending. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -302,3 +302,10 @@ source ZIP or test declarations for actual qualification.
 - Dependency locks unchanged.
 - Native integration and sustained workload remain pending.
 - Final evidence: `/tmp/jarvis/wm05-final.DqPfC62j`.
+
+### WM-06 host qualification
+
+- Result: 53 passed, 1 excluded
+- Release quality, real Git/SQLite, local cognition regression,
+  Weld verification and Hex construction passed.
+- Evidence: `/tmp/jarvis/wm06.Ul6m8ii9`.
