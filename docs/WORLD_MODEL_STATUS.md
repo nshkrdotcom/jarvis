@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-04 | 2026-12-07 | portable Jarvis | source candidate**
+**WM-04 | 2026-12-07 | portable Jarvis | portable runtime qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -34,19 +34,19 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q WM-02; WM-04 pending | WM-02 green; WM-03 stopped on redundant clause; removed in WM-04. Current format/compile/tests pending. |
-| 01 Continuous maintenance | Q WM-02; S extended | Maintained bounded views, scoped semantic revisions, change feed. WM-03 intent; WM-04 resource/question lifecycle participates. No measured sustained workload. |
-| 02 Local interpretation | Q mock WM-02; S extended | Bounded auto episode/scan/excerpt cognition, immutable evidence contexts, durable reconciliation and correction. Actual local model rejected WM-02 output; WM-04 constrains refs, adds questions and sanitized diagnostics. Real response still needs qualification. |
-| 03 Questions/acquisition | P/S | Existing reviewed scan; durable user questions; WM-04 model questions with explicit resolution/deferral/reopening and derived resource-revision gaps linked to reviewed reads. General cross-context question deduplication, model-to-capability mapping, standing grants and autonomous chained acquisition pending. |
-| 04 Goals/tasks | S/P | WM-03 explicit goals/tasks/progress/selection, frozen episode attribution, correction, continuation and deletion. WM-04 freezes selected task at resource dispatch. Inferred task association, verified progress, dependencies/planning absent. |
-| 05 File-aware understanding | S/P | WM-04 opaque host resource registry, monotonic revisions, exact reviewed 2 KiB excerpt read, receipt, graph/evidence and local interpretation, revision invalidation. Host adapter must implement private path resolution, access/revision verification and selected content policy. No general filesystem read, automatic discovery, editor transport, active-file observation or resource history beyond latest revision. |
+| 00 Baseline | Q | Portable release quality passed. |
+| 01 Continuous maintenance | Q/P | Maintained views qualified; sustained workload pending. |
+| 02 Local interpretation | Q | Actual local episode, scan and resource cognition passed. |
+| 03 Questions/acquisition | Q/P | Reviewed acquisition qualified; general planning pending. |
+| 04 Goals/tasks | Q/P | Explicit tasks and frozen cognition context qualified. |
+| 05 File-aware understanding | Q/P | Reviewed synthetic resource acquisition qualified. |
 | 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route, evidence association pending. |
 | 07 Longitudinal agent | P | Bounded activity, scans, retained interpretations, goals/tasks/questions/corrections, resource excerpts and continuation. Historical query ranges, consolidation, useful proactive assistance and sustainable operation retention pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
 | Performance/privacy | P | Bounded state and local route policy; actual CPU/RAM/VRAM, long-running retention, backend containment and OS controls pending. |
-| Package | Q partial; S fix pending | WM-02 fresh stage compile/tests/Hex build passed; Weld inventory missing mix.lock. WM-03 preserved lock in staging config; retest deferred by compiler warning. |
-| Maintainer dependency | Open | Weld 0.20.3 requires hex_core ~>0.21.1. 0.21.1 reports two HIGH advisories; host resolver offers 0.22.0 outside range. No compatible remediation resolved. |
+| Package | Q | Fresh Hex build and Weld 0.20.4 verification passed. |
+| Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta
 
@@ -166,22 +166,38 @@ normal test declarations plus one real-checkout opt-in (not a pass count).
 ZIP is complete tracked source only; no Git metadata, dependency/build output,
 profile databases or local credentials. No source deletions or lock changes.
 
+
+### WM-04 final host qualification
+
+- Qualified runtime baseline: `123ef7c92ec2efce878a94bb621f61784bd98b89`.
+- Elixir 1.20.5 / OTP 29 on WSL2.
+- Source release quality and real Git/SQLite smoke passed.
+- Actual local Ollixir episode, scan and resource cognition
+  passed using esc-qwen3:14b-nothink.
+- Reviewed acquisition, task context, recall and restart passed.
+- source: Result: 46 passed, 1 excluded.
+- real-git: Result: 3 passed.
+- hex-package: Result: 46 passed, 1 excluded.
+- Weld 0.20.4 published, signed registry and archive verified.
+- Jarvis now uses the normal Weld dependency without overrides.
+- Hex Core 0.22.0 addresses both prior dependency advisories.
+- Maintainer dependency audit and final Weld verification passed.
+- Final independent Hex build passed; no Jarvis publication.
+- Runtime source and application dependency lock unchanged.
+- Functional evidence: `/tmp/jarvis/wm04.hxgtCXKG`.
+- Final qualification evidence: `/tmp/jarvis/wm04-complete.ebBuM8l4`.
+- Production Windows integration and sustained workload pending.
+
 ## 5. Next iteration
 
-1. Qualify source on user host with `mix setup --locked`, `mix format`,
-   `mix quality --release`. Fix real diagnostics without dropping flags.
-2. Reuse the previous synthetic local consumer to establish actual local
-   structured interpretation, not just backend readiness. If failure remains,
-   inspect bounded synthetic response using `Interpretation.prompt/1`,
-   `model_input/1`, `schema/1`, `reconcile/2`; do not log private data.
-3. Separate fresh stage for Weld verification; keep package and dependency
-   review separate. Retain exact evidence in this file. See runbook.
-4. Next functional slice after qualification: semantic active resource
-   observations and explicit task associations; bounded material resource
-   history, reviewed acquisition linked to useful task gaps, historical
-   continuation/consolidation, sustainable job retention. Model-question
-   resolution through new verified evidence remains pending. Only later
-   introduce selected visual context and real host-specific integration.
+WM-05: semantic context and longitudinal understanding.
+
+- Active resource observations and task associations.
+- Bounded material resource revision history.
+- Purposeful, reviewed acquisition for unresolved questions.
+- Historical continuation and consolidation.
+- Sustainable job and knowledge retention.
+- Preserve the qualified automatic local cognition loop.
 
 ## 6. Invariants / self-maintenance rules
 

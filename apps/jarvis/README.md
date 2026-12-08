@@ -27,7 +27,7 @@ and `correct_interpretation/4`. The host owns authorization and presentation.
 Host-enrolled resource versions and reviewed excerpts can now contribute
 semantic evidence. Use `enroll_resource/6`, `observe_resource/4`, `resources/2`,
 `prepare_resource_read/4` and `confirm/3`; the trusted host implements
-`Jarvis.Host.Executor.read_resource/5`. Jarvis never resolves paths or chooses
+`c:Jarvis.Host.Executor.read_resource/5`. Jarvis never resolves paths or chooses
 an arbitrary file. Excerpts are bounded, tied to a reviewed revision and
 interpreted on the same local route. Model questions remain tentative; use
 `revise_model_question/5` for explicit user resolution or deferral. See the
