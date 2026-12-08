@@ -99,6 +99,7 @@ gate history-summary bash -euo pipefail -c '
   timeout 3m mix run "$ROOT/scripts/history_summary_smoke.exs" "$HISTORY_PROFILE"
 '
 grep -Fq REAL_LOCAL_HISTORY_SUMMARY_VERIFIED "$RUN/history-summary.log"
+grep -Fq REAL_LOCAL_PERIODIC_HISTORY_VERIFIED "$RUN/history-summary.log"
 
 elixir scripts/stage_hex.exs "$RUN/weld-stage"
 gate weld bash -euo pipefail -c '

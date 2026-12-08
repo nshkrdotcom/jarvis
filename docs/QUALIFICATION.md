@@ -21,6 +21,14 @@ qualification passed. Three new focused scenarios are in
 `history_summary_test.exs`; `scripts/history_summary_smoke.exs` exercises actual
 Ollixir using synthetic resource revisions and SQLite restart/deletion.
 
+WM-09 adds explicit periodic synthesis settings and a durable evaluation
+cursor. WM-09 portable host qualification passed. `history_schedule_test.exs`
+covers opt-in, SQLite restart, suspension and recovery/deduplication. The
+history smoke now exercises scheduled admission using the existing actual
+Ollixir route, explicit-window deduplication, restart and unchanged-evidence
+skip. It must emit both `REAL_LOCAL_HISTORY_SUMMARY_VERIFIED` and
+`REAL_LOCAL_PERIODIC_HISTORY_VERIFIED`.
+
 Run the consolidated portable qualifier from the repository root:
 
     bash scripts/qualify_portable.sh
@@ -36,6 +44,10 @@ failed and earlier gates passed, after applying a source repair use:
 
 This reruns release quality, retries history in a fresh profile, and finishes
 Weld and Hex without repeating the previously passing fixture gates.
+
+After every WM-09 gate passes, record measured results with:
+
+    python3 scripts/record_wm09_qualification.py EXISTING_RUN
 
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 

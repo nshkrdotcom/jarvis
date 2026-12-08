@@ -58,6 +58,16 @@ world briefing. It remains model commentary, not an assertion, complete
 history or authorization. Underlying evidence expiry or deletion invalidates
 its dependent summary and questions. See the world-model guide for limits.
 
+For optional periodic synthesis, configure a local background route, then use
+`Jarvis.configure_history_schedule/4` with expected revision `0` and fields
+`%{"interval_ms" => 60_000, "lookback_ms" => 600_000}`. Inspect the current
+revision, next due time and last evaluation with `Jarvis.history_schedule/2`.
+Pass the current revision and `nil` to disable. This is separately opt-in per
+project, survives restart, and only runs on the explicitly selected matching
+route/model. Missed periods coalesce; unchanged evidence does not trigger
+repeat inference. Pause or route change suspends scheduling; clearing history
+or forgetting the project removes the schedule. No automatic resource reads.
+
 The first vertical slice is project briefing and resumption: pin a registered
 project, observe coarse activity, retrieve branch and working-tree counts, save a
 checkpoint, schedule a reminder, and request a local-model briefing. A reviewed

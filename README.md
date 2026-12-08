@@ -13,7 +13,7 @@ A platform-independent cognitive runtime for Elixir applications. Jarvis keeps d
 This repository uses a poncho layout: one public Mix library and reusable source components.
 
 - [Jarvis library](apps/jarvis/README.md) — API, quick start and architecture.
-- [World-model architecture and operating loop](docs/WORLD_MODEL.md) — continuous maintenance, local interpretation, explicit task context, reviewed question-driven acquisition, active resources, bounded revision history, task readiness, deliberate acquisition drafts, managed scan retention, clipped interval coverage, evidence-bound historical synthesis and recall.
+- [World-model architecture and operating loop](docs/WORLD_MODEL.md) — continuous maintenance, local interpretation, explicit task context, reviewed question-driven acquisition, active resources, bounded revision history, task readiness, deliberate acquisition drafts, managed scan retention, clipped interval coverage, evidence-bound historical synthesis, opt-in periodic synthesis and recall.
 - [Living world-model status / next handoff](docs/WORLD_MODEL_STATUS.md) — scope coverage, actual evidence, pending work and iteration protocol.
 - [Qualification and build status](docs/QUALIFICATION.md) — source verification and outstanding runtime checks.
 - [Architecture and host integration handoff](docs/HANDOFF.md) — implementation status, boundaries and the path to Menu Nook integration.

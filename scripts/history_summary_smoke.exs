@@ -6,7 +6,8 @@ defmodule JarvisHistorySummarySmoke do
   alias Jarvis.Store.SQLite
 
   @now 1_700_000_000_000
-  @end_ms @now + 10_000
+  @period 60_000
+  @settings %{"interval_ms" => @period, "lookback_ms" => 600_000}
 
   def run(dir) do
     File.mkdir!(dir)
@@ -52,13 +53,24 @@ defmodule JarvisHistorySummarySmoke do
         Agent.update(clock, &(&1 + 1_000))
         {:ok, _} = Jarvis.observe_resource(server, "fixture", "doc", 3)
         :ok = Jarvis.configure_background(server, route.id)
-        {:ok, %{"id" => id}} = Jarvis.request_history_summary(server, "fixture", @now, @end_ms)
-        IO.puts("History synthesis admitted: #{id}")
+        {:ok, nil} = Jarvis.history_schedule(server, "fixture")
+
+        {:ok, %{"next_due_at_ms" => due}} =
+          Jarvis.configure_history_schedule(server, "fixture", 0, @settings)
+
+        Agent.update(clock, &(&1 + @period))
+        :ok = Jarvis.tick(server)
+
+        {:ok, %{"last_outcome" => "admitted", "last_summary_id" => id}} =
+          Jarvis.history_schedule(server, "fixture")
+
+        IO.puts("Periodic history synthesis admitted: #{id}")
         record = await(server, id, 120_000)
         %{"status" => "accepted", "context" => context, "result" => result} = record
         %{"purpose" => "summarize_history", "evidence" => [_, _]} = context
         {:ok, [_, _]} = Query.resolve(context, result["summary"]["evidence_ids"])
-        {:ok, ^record} = Jarvis.request_history_summary(server, "fixture", @now, @end_ms)
+        %{"from_ms" => from, "until_ms" => ^due} = context["window"]
+        {:ok, ^record} = Jarvis.request_history_summary(server, "fixture", from, due)
         IO.inspect(record, label: "Accepted synthetic window summary")
         record
       after
@@ -69,10 +81,19 @@ defmodule JarvisHistorySummarySmoke do
 
     try do
       {:ok, ^record} = Jarvis.history_summary(server, "fixture", record["id"])
+      {:ok, %{"status" => "route_unselected"}} = Jarvis.history_schedule(server, "fixture")
+      Agent.update(clock, &(&1 + @period))
+      :ok = Jarvis.tick(server)
+      {:ok, [^record]} = Jarvis.history_summaries(server, "fixture")
+      :ok = Jarvis.configure_background(server, route.id)
+      {:ok, %{"last_outcome" => "no_new_evidence"}} = Jarvis.history_schedule(server, "fixture")
+      {:ok, [^record]} = Jarvis.history_summaries(server, "fixture")
       :ok = Jarvis.pause(server)
       :ok = Jarvis.clear_history(server, "fixture")
       {:error, :unknown_history_summary} = Jarvis.history_summary(server, "fixture", record["id"])
+      {:ok, nil} = Jarvis.history_schedule(server, "fixture")
       IO.puts("REAL_LOCAL_HISTORY_SUMMARY_VERIFIED")
+      IO.puts("REAL_LOCAL_PERIODIC_HISTORY_VERIFIED")
     after
       GenServer.stop(server)
     end

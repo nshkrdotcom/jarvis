@@ -948,3 +948,14 @@ Model prose and optional notes are volatile. Review checkpoint approval binds
 the edited text and current review revision, and ordinary job receipts remain
 idempotent. Source disconnection and pause invalidate review work. Run the full
 Elixir suite and packaged Windows qualification before relying on these paths.
+
+## WM-09 periodic history handoff
+
+Portable Jarvis adds revision-controlled opt-in schedule rows to the existing
+SQLite ledger. The runtime timer and ordinary transition boundary check due
+projects, without introducing a separate process or effect authority. Admission
+and watermark advance are atomic; a matching local route and idle background
+slot are required. Pause, route mismatch and disabled settings stop periodic
+work, and explicit history removal deletes the schedule. Qualification uses
+synthetic clock advancement and real Ollixir/SQLite; it does not establish a
+real-time multi-day soak or native host acceptance. See WORLD_MODEL_STATUS.md.

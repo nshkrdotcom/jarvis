@@ -112,6 +112,13 @@ defmodule Jarvis do
   def request_history_summary(server, project, from_ms, until_ms),
     do: call(server, {:request_history_summary, project, from_ms, until_ms})
 
+  @doc "Configure opt-in periodic history synthesis. Expected revision 0 creates; nil disables."
+  def configure_history_schedule(server, project, expected_revision, fields),
+    do: call(server, {:configure_history_schedule, project, expected_revision, fields})
+
+  @doc "Inspect durable periodic synthesis settings and last evaluation; nil means not configured."
+  def history_schedule(server, project), do: call(server, {:history_schedule, project})
+
   @doc "Read a retained historical synthesis by its exact context ID, including its original evidence."
   def history_summary(server, project, id), do: call(server, {:history_summary, project, id})
 

@@ -8,6 +8,7 @@ defmodule Jarvis.Runtime do
   alias Jarvis.Core.WorldModel.{
     Acquisition,
     History,
+    HistorySchedule,
     Intent,
     Knowledge,
     Planning,
@@ -293,6 +294,10 @@ defmodule Jarvis.Runtime do
       "active" => active,
       "dropped" => state.attention_dropped,
       "retained_interpretations" => map_size(state.ledger["world_knowledge"]),
+      "history_schedules" =>
+        state.ledger["history_schedules"]
+        |> Map.take(MapSet.to_list(state.world.projects))
+        |> Map.new(fn {project, row} -> {project, history_schedule_public(state, row)} end),
       "operation_capacity" => Ledger.operation_capacity(state.ledger),
       "resource_history_capacity" => ResourceHistory.capacity(state.ledger),
       "task_plan_capacity" => %{
@@ -372,6 +377,35 @@ defmodule Jarvis.Runtime do
            true <- state.storage_ok? || {:error, :store_unavailable},
            {:ok, limit} <- WorldModel.limit(opts) do
         History.project(state.ledger, project, from, until_ms, limit)
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:configure_history_schedule, project, expected, fields}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable},
+         :ok <- if(is_nil(fields), do: :ok, else: running(state)),
+         {:ok, ledger, row} <-
+           HistorySchedule.configure(
+             state.ledger,
+             project,
+             expected,
+             fields,
+             state.routes[state.background_route],
+             state.wall.()
+           ) do
+      reply_commit(state, ledger, {:ok, row})
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:history_schedule, project}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable} do
+        {:ok, history_schedule_public(state, state.ledger["history_schedules"][project])}
       end
 
     {:reply, reply, state}
@@ -1065,6 +1099,7 @@ defmodule Jarvis.Runtime do
         |> Resources.clear_history(project)
         |> ResourceHistory.clear(project)
         |> Acquisition.clear(project)
+        |> HistorySchedule.clear(project)
 
       world = %{
         state.world
@@ -1105,6 +1140,7 @@ defmodule Jarvis.Runtime do
         |> Knowledge.forget(project)
         |> Intent.forget(project)
         |> Resources.forget_project(project)
+        |> HistorySchedule.clear(project)
         |> update_in(["jobs"], fn jobs ->
           Map.new(jobs, fn {id, job} ->
             if job["project_id"] == project,
@@ -2749,6 +2785,11 @@ defmodule Jarvis.Runtime do
          do: Acquisition.prune(ledger),
          else: ledger
 
+    ledger =
+      if state.ledger["world_knowledge"] != ledger["world_knowledge"],
+        do: HistorySchedule.prune(ledger),
+        else: ledger
+
     next = Ledger.bump(ledger)
 
     case state.store.save(state.store_ref, state.ledger["revision"], next) do
@@ -2794,10 +2835,16 @@ defmodule Jarvis.Runtime do
       |> cancel_attention()
       |> collect_attention(before)
       |> start_attention()
+      |> start_periodic_history()
       |> refresh_models()
 
     if next.attention != before.attention or
-         (next.attention != [] and next.active != before.active) do
+         (next.attention != [] and next.active != before.active) or
+         next.ledger["history_schedules"] != before.ledger["history_schedules"] or
+         (map_size(next.ledger["history_schedules"]) > 0 and
+            (next.active != before.active or next.runs != before.runs or
+               next.review_pending != before.review_pending or
+               next.background_route != before.background_route)) do
       schedule(next)
     else
       next
@@ -2842,8 +2889,18 @@ defmodule Jarvis.Runtime do
     running(state) == :ok and state.background_route == entry.route_id and
       not is_nil(entry.route_id) and entry.epoch == state.session and
       MapSet.member?(state.world.projects, entry.project) and
-      Knowledge.retained?(state.ledger, entry.context) and binding_current?(state, entry.binding)
+      Knowledge.retained?(state.ledger, entry.context) and binding_current?(state, entry.binding) and
+      periodic_current?(state, entry)
   end
+
+  defp periodic_current?(state, %{schedule_revision: revision, project: project}) do
+    row = state.ledger["history_schedules"][project]
+
+    HistorySchedule.matches?(row, state.routes[state.background_route]) and
+      row["revision"] == revision
+  end
+
+  defp periodic_current?(_, _), do: true
 
   defp binding_current?(_, nil), do: true
 
@@ -3041,14 +3098,7 @@ defmodule Jarvis.Runtime do
           {:ok, ledger} ->
             case commit(state, ledger) do
               {:ok, next} ->
-                next = %{
-                  next
-                  | attention_last: Map.put(next.attention_last, attention_key(entry), now)
-                }
-
-                start_worker(next, entry, @interpret_timeout, fn ->
-                  Cognition.interpret(route, entry.context)
-                end)
+                launch_attention(next, entry, route, now)
 
               {:error, next} ->
                 next
@@ -3060,6 +3110,118 @@ defmodule Jarvis.Runtime do
       else
         start_attention(state)
       end
+    end
+  end
+
+  defp launch_attention(state, entry, route, now) do
+    next = %{state | attention_last: Map.put(state.attention_last, attention_key(entry), now)}
+
+    start_worker(next, entry, @interpret_timeout, fn ->
+      Cognition.interpret(route, entry.context)
+    end)
+  end
+
+  defp history_schedule_public(_, nil), do: nil
+
+  defp history_schedule_public(state, row) do
+    status =
+      cond do
+        not row["enabled"] ->
+          "disabled"
+
+        not state.storage_ok? ->
+          "store_unavailable"
+
+        state.world.mode == :paused ->
+          "paused"
+
+        not HistorySchedule.matches?(row, state.routes[state.background_route]) ->
+          "route_unselected"
+
+        is_nil(row["next_due_at_ms"]) ->
+          "time_exhausted"
+
+        true ->
+          "armed"
+      end
+
+    record = state.ledger["world_knowledge"][row["last_summary_id"]]
+    outcome = if record, do: Knowledge.public_record(state.ledger, record)["status"], else: nil
+    Map.merge(row, %{"status" => status, "last_summary_status" => outcome})
+  end
+
+  defp periodic_candidates(state) do
+    if map_size(state.ledger["history_schedules"]) > 0 and background_slot?(state) and
+         state.attention == [] and not is_nil(state.background_route) do
+      route = state.routes[state.background_route]
+      now = state.clock.()
+      wall = state.wall.()
+
+      for {project, row} <- state.ledger["history_schedules"],
+          MapSet.member?(state.world.projects, project),
+          HistorySchedule.matches?(row, route),
+          is_integer(row["next_due_at_ms"]) do
+        cooldown =
+          case state.attention_last[{project, "summarize_history"}] do
+            nil -> 0
+            last -> max(0, last + @attention_cooldown - now)
+          end
+
+        {max(cooldown, max(0, row["next_due_at_ms"] - wall)), row}
+      end
+    else
+      []
+    end
+  end
+
+  # No catch-up queue. A due period is evaluated once at the current wall time.
+  # Admission and cursor advancement share one durable commit before worker IO.
+  defp start_periodic_history(state) do
+    due =
+      state
+      |> periodic_candidates()
+      |> Enum.filter(fn {delay, _} -> delay == 0 end)
+      |> Enum.min_by(fn {_, row} -> {row["next_due_at_ms"], row["project_id"]} end, fn -> nil end)
+
+    case due do
+      nil ->
+        state
+
+      {_, row} ->
+        now = state.wall.()
+
+        if now < row["next_due_at_ms"] do
+          state
+        else
+          evaluate_periodic_history(state, row, now)
+        end
+    end
+  end
+
+  defp evaluate_periodic_history(state, row, now) do
+    case HistorySchedule.evaluate(state.ledger, row, now) do
+      {:skip, ledger} ->
+        {_, next} = commit(state, ledger)
+        next
+
+      {:admit, context} ->
+        entry = Map.put(attention_entry(state, context, nil), :schedule_revision, row["revision"])
+        route = state.routes[entry.route_id]
+
+        case Knowledge.start(state.ledger, context, route, now) do
+          {:ok, ledger} ->
+            ledger = HistorySchedule.advance(ledger, row, now, "admitted", entry.id)
+
+            case commit(state, ledger) do
+              {:ok, next} -> launch_attention(next, entry, route, state.clock.())
+              {:error, next} -> next
+            end
+
+          {:error, _} ->
+            ledger = HistorySchedule.advance(state.ledger, row, now, "unavailable", nil)
+            {_, next} = commit(state, ledger)
+            next
+        end
     end
   end
 
@@ -3162,6 +3324,7 @@ defmodule Jarvis.Runtime do
       delays =
         [30_000] ++
           attention_delays ++
+          Enum.map(periodic_candidates(state), &elem(&1, 0)) ++
           if(due, do: [max(0, due - state.wall.())], else: []) ++
           for(
             {_, s} <- state.world.streams,

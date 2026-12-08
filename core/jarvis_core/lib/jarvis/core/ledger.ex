@@ -4,6 +4,7 @@ defmodule Jarvis.Core.Ledger do
 
   alias Jarvis.Core.WorldModel.{
     Acquisition,
+    HistorySchedule,
     Intent,
     Knowledge,
     Planning,
@@ -34,6 +35,7 @@ defmodule Jarvis.Core.Ledger do
     |> ResourceHistory.normalize()
     |> Planning.normalize()
     |> Acquisition.normalize()
+    |> HistorySchedule.normalize()
   end
 
   # Existing schema-1 profiles migrate additively at the next atomic commit.
@@ -48,6 +50,7 @@ defmodule Jarvis.Core.Ledger do
       |> ResourceHistory.normalize()
       |> Planning.normalize()
       |> Acquisition.normalize()
+      |> HistorySchedule.normalize()
 
   def normalize(data), do: data
 
@@ -57,11 +60,12 @@ defmodule Jarvis.Core.Ledger do
     Contract.keys?(
       data,
       @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources resource_history managed_read_serial task_plans acquisition_plans)
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources resource_history managed_read_serial task_plans acquisition_plans history_schedules)
     ) and
       data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
       Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and
       ResourceHistory.valid?(data) and Planning.valid?(data) and Acquisition.valid?(data) and
+      HistorySchedule.valid?(data) and
       (data["managed_read_serial"] === 0 or Contract.sequence?(data["managed_read_serial"])) and
       is_integer(data["revision"]) and data["revision"] >= 0 and
       Enum.all?(@collections, fn k ->
@@ -329,6 +333,7 @@ defmodule Jarvis.Core.Ledger do
     |> Intent.prune()
     |> Planning.prune(now)
     |> Acquisition.prune()
+    |> HistorySchedule.prune()
     |> compact_reads()
   end
 

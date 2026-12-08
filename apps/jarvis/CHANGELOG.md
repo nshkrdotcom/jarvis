@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add explicit revision-controlled periodic local history synthesis, with
+  durable evaluation cursors and atomic admission into the existing ledger.
+- Suspend on pause or route mismatch, coalesce missed periods, skip unchanged
+  evidence and remove schedules with project history. Extend live regression.
+
 - Add explicit local synthesis of bounded retained historical windows, with
   multi-record citations, durable lifecycle, correction and evidence expiry.
 - Surface the latest accepted historical synthesis in local continuation and

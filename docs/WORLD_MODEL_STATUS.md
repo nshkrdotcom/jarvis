@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-08 | 2026-12-08 | portable Jarvis | portable fixture qualified**
+**WM-09 | 2026-12-08 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -11,12 +11,14 @@ of scope for this portable series.
 
 ## 1. Baseline and working process
 
-- Input `jarvis-20261208-120910.zip`, archive commit
-  `75f2bcd173a184584919200852d735730e8bc5d4`, reconstructed Git tree
-  `b81b6527ad000c3e8f605090b8cef57c38d97d79`. Its included WM-07 host
-  record reports 56 tests passed, one excluded, and successful real
-  Git/SQLite, local Ollixir, Weld, Hex and accelerated workload gates.
-  WM-08 is a portable fixture qualified; no new dependencies or lock changes.
+- Input `jarvis-20261208-124029.zip`, archive commit
+  `24720fa4f7fa7215b258fdac4e1780bd92282b3e`, reconstructed Git tree
+  `39b2c10dd35e7fbc9cf8d11f60da9863f4bc91f7`. The included WM-08 host
+  record and supplied console log confirm 59 tests passed, one excluded,
+  real Git (3 passed), actual local episode/scan/resource regression and
+  historical synthesis after strict citation repair, workload, Weld and Hex.
+  Workload: 320 operations, 9013 ms, p95 67 ms, 130 retained jobs.
+  WM-09 is a new source candidate; no dependency or lock changes.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
   Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
@@ -36,18 +38,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q | WM-07 qualified; WM-08 release quality pending. |
-| 01 Continuous maintenance | Q/P | WM-07 accelerated workload passed; native and long-duration soak pending. |
-| 02 Local interpretation | Q | WM-07 live regression passed; WM-08 multi-record local synthesis requires execution. |
+| 00 Baseline | Q | WM-09 portable release quality passed. |
+| 01 Continuous maintenance | Q/P | Periodic synthesis and accelerated workload qualified; native and long-duration soak pending. |
+| 02 Local interpretation | Q | Actual local episode/scan/resource regression and periodic historical synthesis passed. |
 | 03 Questions/acquisition | Q/P | Inert evidence-based suggestions, saved exact-revision drafts, reviewed reads; broader planning and question deduplication pending. |
 | 04 Goals/tasks | Q/P | Explicit task DAG, readiness derived from user status and retained evidence-linked user progress; automatic inference of dependencies/progress intentionally absent. |
 | 05 File-aware understanding | Q/P | WM-05 active resource context and revision metadata qualified; native adapter and broader acquisition pending. |
 | 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route and evidence association pending. |
-| 07 Longitudinal agent | Q/P | WM-07 clipped coverage and managed retention qualified; explicit retained-window synthesis and continuation added in WM-08; periodic synthesis pending. |
+| 07 Longitudinal agent | Q/P | Periodic evidence-bound synthesis qualified; richer cross-window continuation pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/P | WM-07: 320 reviewed operations, 8991 ms, p50 58 ms, p95 67 ms, 130 retained jobs; native soak pending. |
-| Package | Q | WM-07 Hex and Weld passed; WM-08 fresh staging pending. |
+| Performance/privacy | Q/P | WM-08: 320 reviewed operations, 9013 ms, p95 67 ms, 130 retained jobs; native soak pending. |
+| Package | Q | Fresh WM-09 Weld and Hex construction passed. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -331,13 +333,42 @@ profile databases or local credentials. No source deletions or lock changes.
   No BEAM in delivery environment, so compilation, tests and live smoke are
   not yet qualified. No Menu Nook or selected visual capture changes.
 
+### WM-09 functional delta
+
+- Add bounded schema-1 `history_schedules` (64 project rows) with explicit
+  revision-checked opt-in, interval 1 minute to 24 hours, and lookback from
+  interval length to 7 days. Configuration binds a selected qualified local
+  structured route ID and model; startup does not infer route selection from
+  the durable row. No model output enables scheduling.
+- Evaluate only when running, project enrolled, matching route selected, and
+  the existing background slot and ordinary attention queue are empty.
+  Integrate with the existing timer, per-project/purpose cooldown, and worker.
+  Collapse missed periods into one current rolling window; do not backfill.
+- Advance next due time and evaluation watermark atomically with a running
+  interpretation record before dispatch. Skip insufficient/unchanged evidence
+  and retained prior attempts at the same selected evidence set. No automatic
+  retries of a failed/interrupted/corrected interpretation on unchanged evidence.
+  A selected record must be newly observed at or after the previous evaluation
+  cutoff for later automatic inference. Late reports with older timestamps
+  remain available for explicit synthesis, not automatic replay.
+- Disabling/editing a schedule, changing routes, pause or evidence invalidation
+  cancels scheduled workers through the current attention lifecycle. Restart
+  interrupts running work; clear history and forget project remove schedules.
+  Retained summary pointer is pruned with its underlying record; no new source
+  reads, capabilities, DB, provider, or native host changes.
+- Three focused declarations cover SQLite opt-in, restart, route/revision and
+  pause/disable, and pure atomic cursor/recovery/deduplication. The updated
+  actual local synthetic smoke checks scheduled admission, explicit exact-window
+  deduplication, restart route suspension, unchanged-window skip and deletion.
+  Source and archive checks only in delivery environment; host qualification pending.
+
 ## 5. Next iteration
 
-Qualify WM-08 with `scripts/qualify_portable.sh`, including the new real local
-history summary smoke. Then implement separately consented selected visual
-context once the actual multimodal adapter contract is qualified; consider
-opt-in periodic synthesis and richer historical continuation. Production host
-resource adapter, Menu Nook and Windows integration remain deferred.
+Qualify WM-09 using `scripts/qualify_portable.sh` and its new periodic marker.
+Then qualify a separately consented multimodal route on selected synthetic
+images before introducing visual evidence. Deepen long-duration continuation
+and user-facing assistance without turning model prose into deterministic
+facts. Native resource adapter, Menu Nook and Windows integration remain deferred.
 
 ## 6. Invariants / self-maintenance rules
 
@@ -392,7 +423,8 @@ source ZIP or test declarations for actual qualification.
   noncanonical and insufficient references remain rejected. Normalized durable
   IDs and existing non-history model schemas remain unchanged.
 - Correct the live smoke health match and add a targeted QC resume option.
-  Repaired source and actual historical synthesis remain pending.
+  Repaired source and actual historical synthesis passed on the host (see
+  final WM-08 qualification below).
 
 ### WM-08 final host qualification
 
@@ -404,3 +436,12 @@ source ZIP or test declarations for actual qualification.
 - Weld and Hex passed; dependency locks unchanged.
 - Evidence: /tmp/jarvis/wm08.mr5NihaF
 - Native integration and long-duration soak remain pending.
+
+### WM-09 host qualification
+
+- Result: 62 passed, 1 excluded
+- Real Git/SQLite, actual local cognition and periodic synthesis passed.
+- Weld and Hex passed; dependency locks unchanged.
+- Workload: 320 reviewed operations, 9187 ms, p95 69 ms, 130 retained jobs.
+- Evidence: `/tmp/jarvis/wm09.voIBnnlo`.
+- Accelerated fixture only; native and long-duration soak pending.

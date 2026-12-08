@@ -480,8 +480,59 @@ not independently retained historical revision metadata. The latest accepted,
 uncorrected synthesis is projected separately from recent single-observation
 interpretations and is selected for local recall alongside at most two ordinary
 interpretations. Host correction supersedes the model commentary. No cloud
-briefing expansion, periodic scheduling or visual capture in this slice.
+briefing expansion or visual capture in this slice. Periodic synthesis is
+separately opt-in, as described below.
 
 The portable qualifier `scripts/qualify_portable.sh` runs the previous live
 consumer and a new actual local historical-synthesis smoke using only two
-synthetic resource revision reports. Source candidate; host gates pending.
+synthetic resource revision reports. WM-08 passed actual host qualification.
+
+## Periodic historical synthesis (WM-09)
+
+```elixir
+:ok = Jarvis.configure_background(jarvis, "ollama-local")
+{:ok, settings} = Jarvis.configure_history_schedule(jarvis, "work", 0, %{
+  "interval_ms" => 60_000,
+  "lookback_ms" => 600_000
+})
+{:ok, schedule} = Jarvis.history_schedule(jarvis, "work")
+{:ok, _} = Jarvis.configure_history_schedule(jarvis, "work", settings["revision"], nil)
+```
+
+Settings are explicit trusted host choices, revision-controlled, and disabled
+by default. The interval is 60,000–86,400,000 ms and lookback must be at least
+the interval and at most 604,800,000 ms. The first due time is configuration
+time plus interval; edits reset the due time but preserve the evaluation
+watermark. At most 64 project configurations share the existing ledger. A nil
+settings argument disables an existing schedule (including while paused).
+
+At a due time the scheduler needs a running runtime, an enrolled project,
+matching selected route ID and model, an empty ordinary attention queue and
+an idle worker slot. The timer and ordinary transitions evaluate due schedules;
+no new worker, daemon or separate store. The current half-open window is
+`[max(0, now - lookback), now)`. Only the newest fitting two to six retained
+records can be sent. If insufficient, skip; if none of the selected records
+is newly observed since the prior evaluation cutoff, skip. An existing
+summary attempt for the exact selected evidence set also prevents automatic
+repeat inference, regardless of its status. Explicit synthesis can still
+request another exact window under the earlier rules. Late observations with
+older timestamps are not replayed automatically. A missed interval is not a
+queue of obligations: evaluate once when the slot is available, then set the
+next due time from that evaluation. The existing monotonic cooldown also applies.
+
+Advance the cursor and admit the interpretation in one commit, then launch
+the same local structured worker. A failed inference consumes that period;
+there is no automatic retry. Disable, settings revision, selected route change,
+pause or evidence invalidation cancels an in-flight scheduled result. Runtime
+recovery marks running interpretation records interrupted; a durable schedule
+cannot itself select a route, and only resumes on explicit matching selection
+(or matching trusted startup configuration). Clearing history or forgetting the
+project removes the schedule. The latest retained summary pointer is pruned
+if its evidence or record disappears.
+
+`history_schedule/2` exposes settings and last outcome with a derived state
+(`armed`, `paused`, `route_unselected`, `disabled` or `time_exhausted`), and
+last retained summary status. `world_status/1` includes enrolled schedule
+rows. These are operational metadata, not semantic facts or evidence. The
+ordinary world-model projection and context do not treat schedule progress as
+user work. No new reads, tool grants, cloud route, or visual capture.
