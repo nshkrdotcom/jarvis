@@ -12,6 +12,10 @@
 
 **A host-embedded, platform-independent cognitive runtime for Elixir.**
 
+<p align="center">
+  <img src="assets/jarvis-board.png" alt="Jarvis Board Architecture" width="750" />
+</p>
+
 Jarvis owns deterministic orchestration, structured project state, private
 memory, capability policy and durable operations. Language models are optional
 cognitive coprocessors. They return commentary and typed drafts, never authority.
