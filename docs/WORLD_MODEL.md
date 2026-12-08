@@ -269,7 +269,7 @@ keeps enrollment, `forget_project/2` removes registry. A task deletion drops
 resource evidence with its frozen task context. No claim of forensic erase.
 WM-04 qualified real local Ollixir cognition and reviewed synthetic file
 acquisition on the user host. Production host resource adapters remain
-unqualified; WM-05 source needs fresh execution.
+unqualified; WM-05 portable host qualification subsequently passed.
 
 ## Active resource context, purpose-bound reads and history (WM-05)
 
@@ -344,3 +344,54 @@ inferences are not reconstructed. Local briefings and continuation include
 bounded consolidated evidence. No extra inference is triggered by focus or
 metadata-only observations. Production integration and sustained operation
 remain unqualified.
+
+## Task plans and deliberate acquisition (WM-06)
+
+A trusted host can replace a task plan without editing the task itself. Use
+revision zero to create and the returned revision for later replacement:
+
+```elixir
+{:ok, plan} = Jarvis.revise_task_plan(jarvis, "work", "review", 0, %{
+  "prerequisites" => ["prepare"],
+  "progress" => nil
+})
+{:ok, plans} = Jarvis.task_plans(jarvis, "work")
+```
+
+Prerequisites are sorted unique task IDs (maximum seven), same project only.
+Cycles and stale edits are rejected. `waiting_for`, `readiness`, and
+`readiness_evidence_ids` are derived from current explicitly asserted task
+statuses. A completed prerequisite is an assertion, not independently verified
+work. Readiness is advice, not a scheduler or capability grant. Deleting a
+referenced prerequisite requires removing the dependency first.
+
+Set `progress` to `%{"text" => note, "evidence_ids" => sorted_ids}` for an
+explicit user progress note; one to four retained task-associated closed
+activity episodes, resource focus reports or current reviewed excerpts.
+The note is not a proof of completion. Wrong-task, cross-project, unknown and
+stale evidence are rejected. A lost reference invalidates the whole note and
+increments the plan revision. Legacy `revise_task/5` still records user status
+and optional free-form progress; it is independent of this evidence-linked
+note. The projection supplies actual referenced evidence, including when the
+normal history window would omit it. Local brief contexts retain the selected
+plan's support subject to the existing bounded context admission check.
+
+Open user questions with an explicit task can yield inert candidate reads
+from retained resource focus reports for that task. This historical association
+is only a reason to investigate. It does not establish the answer, current
+focus, relevance or permission. The host can save one exact candidate:
+
+```elixir
+{:ok, draft} = Jarvis.plan_question_read(jarvis, "work", question_id, 1, "doc", 2)
+{:ok, preview} = Jarvis.prepare_planned_read(jarvis, "work", draft["id"])
+# Display both the question and resource and the exact preview to the user.
+{:ok, %{status: :accepted}} = Jarvis.confirm(jarvis, preview.operation_id, preview.digest)
+```
+
+Saving a draft neither allocates a job nor reads any content. `discard_read_plan/3`
+removes the inert suggestion, not an independently prepared preview; use
+`deny/2` for that preview. Drafts survive restart but are pruned when the
+question or resource revision changes, the excerpt is acquired, or history
+is cleared. No silent rebinding to a newer revision; no automatic tool dispatch.
+The existing confirmation and settlement checks remain authoritative, and
+acquired evidence is still not an answer. WM-06 host execution is pending.

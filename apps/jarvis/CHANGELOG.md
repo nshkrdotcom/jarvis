@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add revision-controlled task prerequisites and evidence-linked user progress.
+- Derive advisory readiness and recommend reads from retained task associations.
+- Save exact question/resource revision drafts and reuse reviewed dispatch.
+- Prune invalid notes and drafts; exercise SQLite recovery and stale revisions.
+
 - Add source-bound active resource observations and independent freshness.
 - Retain material resource revision metadata and explicit task associations.
 - Bind reviewed resource acquisition to exact user/model question revisions.

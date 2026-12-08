@@ -1,7 +1,7 @@
 defmodule Jarvis.Core.WorldModel.Intent do
   @moduledoc "User-established goals, tasks, questions and corrections. No model grants authority."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.Evidence
+  alias Jarvis.Core.WorldModel.{Evidence, Planning}
 
   @goal_status ~w(active deferred completed abandoned)
   @task_status ~w(accepted active blocked deferred completed abandoned)
@@ -264,6 +264,9 @@ defmodule Jarvis.Core.WorldModel.Intent do
         {:error, :task_selected}
 
       Enum.any?(ledger["intent"]["questions"], fn {_, row} -> row["task_id"] == id end) ->
+        {:error, :intent_has_dependents}
+
+      not Planning.removable?(ledger, id) ->
         {:error, :intent_has_dependents}
 
       true ->

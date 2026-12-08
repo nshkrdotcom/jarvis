@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-05 | 2026-12-07 | portable Jarvis | portable fixture qualified**
+**WM-06 | 2026-12-08 | portable Jarvis | source candidate**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -11,11 +11,12 @@ of scope for this portable series.
 
 ## 1. Baseline and working process
 
-- Input `jarvis-20261207-202725-90f1c51.zip`, pushed user HEAD
-  `90f1c51cbe3981653e1d3246298ee7a17c96ee88`, Git tree
-  `e202e3be580b9b1191f703c8d1bb66363a897573`. Reconstructed tree matches.
-  WM-04 portable source, real Git/SQLite, local Ollixir and packaging qualified.
-  WM-05 portable host qualification passed.
+- Input `jarvis-20261208-114845.zip`, archive commit
+  `5f4c75e6aee0e85d0efda02633dbb4bdb8bb98ab`, reconstructed Git tree
+  `62f322c30bb97e01068f921c109d025e1e1ace57`.
+  The included WM-05 host record reports full portable qualification;
+  the user also supplied the 50-pass source result. WM-06 is not yet
+  executed. No new runtime dependencies or lock changes.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
   Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
@@ -35,18 +36,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q | WM-04 qualified; WM-05 compilation, tests and staging pending. |
-| 01 Continuous maintenance | Q/P | New source-bound resource observations and semantic history; sustained workload pending. |
-| 02 Local interpretation | Q | WM-04 live local cognition passed; WM-05 preserves the route and extends local recall. |
-| 03 Questions/acquisition | Q/P | Exact question-revision reviewed resource reads and candidate evidence; general planning and semantic deduplication pending. |
-| 04 Goals/tasks | Q/P | Frozen selected task context in resource history; inferred dependencies/progress pending. |
-| 05 File-aware understanding | Q/P | Active enrolled revision reports and material metadata history; native adapter and broader acquisition pending. |
-| 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route, evidence association pending. |
-| 07 Longitudinal agent | Q/P | Bounded time-range history and deterministic consolidation; managed read retention; broader historical synthesis and other job retention pending. |
+| 00 Baseline | Q/S | WM-05 qualified; WM-06 release quality pending. |
+| 01 Continuous maintenance | Q/S/P | Semantic task plans and acquisition suggestions participate in maintained project scope; sustained workloads pending. |
+| 02 Local interpretation | Q/S | WM-05 live regression passed; WM-06 extends local brief context without changing the automatic worker. |
+| 03 Questions/acquisition | Q/S/P | Inert evidence-based suggestions, saved exact-revision drafts, reviewed reads; broader planning and question deduplication pending. |
+| 04 Goals/tasks | Q/S/P | Explicit task DAG, readiness derived from user status and retained evidence-linked user progress; automatic inference of dependencies/progress intentionally absent. |
+| 05 File-aware understanding | Q/P | WM-05 active resource context and revision metadata qualified; native adapter and broader acquisition pending. |
+| 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route and evidence association pending. |
+| 07 Longitudinal agent | Q/S/P | Retained history, readiness and user-confirmed progress in continuation; broader historical synthesis and other job retention pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/P | Independent resource freshness, bounded metadata, replay-safe managed read retention; actual workload and OS controls pending. |
-| Package | Q | WM-04 Hex and Weld 0.20.4 passed; WM-05 fresh staging pending. |
+| Performance/privacy | Q/S/P | Bounded plan records and dependent evidence invalidation; workload and OS controls pending. |
+| Package | Q/S | WM-05 Hex and Weld 0.20.4 passed; WM-06 staging pending. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -161,9 +162,8 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 - Four new behavioral scenarios cover source sequencing/freshness, task
   transitions and revision history across SQLite restart, user/model question
   binding and stale results, and bounded metadata/job retention with pinned
-  evidence and never-reused IDs. Source inspection and archive integrity only;
-  no BEAM runtime is installed in the delivery environment. No new locks or
-  dependencies; production host adapter, real WM-05 model smoke, sustained
+  evidence and never-reused IDs. The subsequent WM-05 host qualification passed
+  (see below). No new locks or dependencies; production host adapter, sustained
   workloads and visual context remain pending.
 
 ## 4. Actual qualification history
@@ -237,18 +237,47 @@ profile databases or local credentials. No source deletions or lock changes.
 - Final qualification evidence: `/tmp/jarvis/wm04-complete.ebBuM8l4`.
 - Production Windows integration and sustained workload pending.
 
+### WM-06 source delta
+
+- Add additive schema-1 `task_plans` (at most one per enrolled task, max 256).
+  Explicit user revisions replace sorted unique prerequisites (max seven)
+  and optional user-asserted progress (max 512 bytes, one to four exact
+  retained evidence IDs). Reject cross-project links, cycles, stale revisions,
+  and deletion of a prerequisite still referenced by another plan.
+- Advisory readiness is computed from explicit task status and direct
+  prerequisite completion. It never changes task status, dispatches work or
+  treats source activity as proof of completion. Readiness references current
+  user task evidence; progress references only task-associated closed episodes,
+  retained resource focus and current reviewed excerpts. Lost evidence removes
+  the entire note and advances its plan revision. Clear history and task/resource
+  deletion therefore cannot leave dangling progress claims.
+- Recommend up to eight missing resource excerpts for open user questions with
+  an explicit task and retained resource focus history. Include historical
+  association and current metadata evidence. This is a heuristic, not a claim
+  of relevance or permission. No model-generated target or autonomous read.
+- Add durable `acquisition_plans` (max 128), keyed by exact question identity,
+  question revision and resource revision. Host can save, discard and prepare
+  a plan. Preparation uses the existing question-read preview and confirmation
+  path. Saving or discarding a suggestion never executes/cancels an operation.
+  Changing question/revision, reading the resource or clearing its project
+  history prunes stale drafts; restart retains only still-valid drafts.
+- Include plans and support in world-model graph and change feed; selected
+  plan context in bounded local briefs and continuation. Legacy cloud disclosure
+  remains unchanged. Existing automatic attention and managed read retention
+  remain unchanged. Three integrated behavioral tests cover SQLite recovery,
+  dependency cycles/readiness, evidence invalidation, recommendation, reviewed
+  draft execution and stale revision rejection. These are test declarations,
+  not observed passes. This environment lacks BEAM.
+
 ## 5. Next iteration
 
-First qualify WM-05 on the user host: locked setup, format, warnings-as-errors,
-new integration tests, full release quality, real Git/SQLite, existing live
-Ollixir consumer, fresh Weld stage and independent Hex build. No publishing.
+First qualify WM-06 on the user host: locked setup, format, full release
+quality, real Git/SQLite, existing actual local Ollixir consumer, fresh Weld
+stage and independent Hex build. No publishing.
 
-Next operating slice: evidence-driven continuation and acquisition suggestions
-from durable questions, broader safe operation retention, task dependencies and
-user-confirmed progress, sustained workloads; then selected, separately
-consented visual context with a bounded host adapter and local multimodal
-route. Do not replace the qualified world loop or expand native scope before
-portable contracts are stable.
+Next: sustained workload measurement and wider managed operation retention,
+then bounded longitudinal consolidation with reviewed progress and separately
+consented selected visual context. Native Menu Nook work remains deferred.
 
 ## 6. Invariants / self-maintenance rules
 

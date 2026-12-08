@@ -209,6 +209,22 @@ nor a hypothesis is authoritative. It refuses cloud routes, even for preview.
 The host must configure the route before starting Jarvis. See the repository's
 `docs/WORLD_MODEL.md` for complete schema, policy and qualification details.
 
+## Task planning and purposeful acquisition
+
+`Jarvis.revise_task_plan/5` stores explicit task prerequisites and an optional
+user progress note linked to retained task-associated evidence. Create with
+revision 0; later edits require the current plan revision. Prerequisites are
+sorted unique same-project task IDs (at most seven), and cycles are rejected.
+`Jarvis.task_plans/2` reports advisory readiness from user-established statuses.
+
+The world model suggests missing resource excerpts from explicit task/resource
+associations. A host can save a candidate for an exact open question and
+resource revision with `Jarvis.plan_question_read/6`, then prepare it through
+`Jarvis.prepare_planned_read/3`. Saving a draft has no execution effect;
+confirmation of the exact read preview is still required. Revision changes,
+acquired excerpts and history removal prune invalid drafts. See the world-model
+architecture document for lifecycle and evidence semantics.
+
 ## Save a checkpoint and schedule a reminder
 
 ```elixir

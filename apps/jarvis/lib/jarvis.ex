@@ -73,6 +73,37 @@ defmodule Jarvis do
            operation_id}
         )
 
+  @doc "Save a reviewed-read suggestion for an exact open question and resource revision."
+  def plan_question_read(
+        server,
+        project,
+        question_id,
+        question_revision,
+        resource_id,
+        resource_revision
+      ),
+      do:
+        call(
+          server,
+          {:plan_question_read, project, question_id, question_revision, resource_id,
+           resource_revision}
+        )
+
+  @doc "Discard an inert read suggestion. Already prepared previews have their own lifecycle."
+  def discard_read_plan(server, project, plan_id),
+    do: call(server, {:discard_read_plan, project, plan_id})
+
+  @doc "Prepare a saved read suggestion; exact preview confirmation is still required."
+  def prepare_planned_read(server, project, plan_id, operation_id \\ :auto),
+    do: call(server, {:prepare_planned_read, project, plan_id, operation_id})
+
+  @doc "Replace explicit task prerequisites and optional evidence-linked user progress."
+  def revise_task_plan(server, project, task_id, revision, fields),
+    do: call(server, {:revise_task_plan, project, task_id, revision, fields})
+
+  @doc "Return task plans and advisory readiness, not inferred completion."
+  def task_plans(server, project), do: call(server, {:task_plans, project})
+
   @doc "Query a bounded retained historical window [from_ms, until_ms), with deterministic task associations."
   def history(server, project, from_ms, until_ms, opts \\ []),
     do: call(server, {:history, project, from_ms, until_ms, opts})

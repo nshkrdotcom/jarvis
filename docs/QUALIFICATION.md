@@ -7,6 +7,10 @@ passed on the user host.
 WM-05 passed focused tests, release quality, real Git/SQLite,
 local cognition regression, Weld and Hex construction.
 
+WM-06 extends portable task planning, evidence-linked progress and durable
+acquisition suggestions. Source qualification is pending. Run the complete
+release suite; `task_planning_test.exs` adds three focused scenarios.
+
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
 ## Regression checks

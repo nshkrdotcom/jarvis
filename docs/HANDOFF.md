@@ -4,8 +4,8 @@
 
 For the latest portable buildout, use [WORLD_MODEL_STATUS.md](WORLD_MODEL_STATUS.md)
 and [WORLD_MODEL.md](WORLD_MODEL.md). The current automatic interpretation
-scheduler, reviewed resource-excerpt loop and source-bound resource history
-extend the earlier on-demand-only model; prior host integration
+scheduler, reviewed resource-excerpt loop, source-bound resource history and
+explicit task plans and acquisition drafts extend the earlier on-demand-only model; prior host integration
 claims below are historical, not qualification of this iteration. Menu Nook is
 out of scope for the current isolated Ubuntu buildout.
 

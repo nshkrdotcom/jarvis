@@ -10,6 +10,7 @@ defmodule Jarvis.Runtime do
     History,
     Intent,
     Knowledge,
+    Planning,
     ResourceHistory,
     Resources
   }
@@ -294,6 +295,14 @@ defmodule Jarvis.Runtime do
       "retained_interpretations" => map_size(state.ledger["world_knowledge"]),
       "operation_capacity" => Ledger.operation_capacity(state.ledger),
       "resource_history_capacity" => ResourceHistory.capacity(state.ledger),
+      "task_plan_capacity" => %{
+        "retained" => map_size(state.ledger["task_plans"]),
+        "limit" => 256
+      },
+      "acquisition_plan_capacity" => %{
+        "retained" => map_size(state.ledger["acquisition_plans"]),
+        "limit" => 128
+      },
       "mode" => Atom.to_string(state.world.mode),
       "storage_ok" => state.storage_ok?
     }
@@ -392,6 +401,75 @@ defmodule Jarvis.Runtime do
       end
 
     respond(reply, state)
+  end
+
+  defp dispatch_call({:revise_task_plan, project, task, revision, fields}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable},
+         {:ok, ledger, row} <-
+           Planning.revise(state.ledger, project, task, revision, fields, state.wall.()) do
+      reply_commit(state, ledger, {:ok, row})
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:task_plans, project}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable} do
+      {:reply, {:ok, Planning.view(state.ledger, project, 256)}, state}
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call(
+         {:plan_question_read, project, question, revision, resource, resource_revision},
+         _from,
+         state
+       ) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable},
+         {:ok, ledger, row} <-
+           Acquisition.plan(
+             state.ledger,
+             project,
+             question,
+             revision,
+             resource,
+             resource_revision,
+             state.wall.()
+           ) do
+      reply_commit(state, ledger, {:ok, row})
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:discard_read_plan, project, id}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable},
+         {:ok, ledger} <- Acquisition.discard_plan(state.ledger, project, id) do
+      reply_commit(state, ledger, :ok)
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:prepare_planned_read, project, id, operation}, from, state) do
+    with :ok <- authorize_project(state, project),
+         {:ok, row} <- Acquisition.fetch_plan(state.ledger, project, id) do
+      ref = row["question_ref"]
+
+      dispatch_call(
+        {:prepare_question_read, project, ref["id"], ref["revision"],
+         row["arguments"]["resource_id"], operation},
+        from,
+        state
+      )
+    else
+      error -> {:reply, error, state}
+    end
   end
 
   defp dispatch_call({:resources, project}, _from, state) do
@@ -933,6 +1011,7 @@ defmodule Jarvis.Runtime do
         |> Knowledge.forget(project)
         |> Resources.clear_history(project)
         |> ResourceHistory.clear(project)
+        |> Acquisition.clear(project)
 
       world = %{
         state.world
@@ -2416,6 +2495,8 @@ defmodule Jarvis.Runtime do
     |> Map.put("continuation", %{
       "selected" => intent["selected"],
       "tasks" => Enum.take(intent["tasks"], 8),
+      "task_plans" => Planning.view(state.ledger, id, 8),
+      "acquisition_plans" => Acquisition.rows(state.ledger, id, 8),
       "resources" => Enum.take(Resources.view(state.ledger, id), 8),
       "consolidation" => History.summarize(continuation_evidence(state.ledger, id)),
       "open_questions" =>
@@ -2594,7 +2675,25 @@ defmodule Jarvis.Runtime do
          do: Ledger.compact_reads(ledger),
          else: ledger
 
-    next = ledger |> Intent.prune() |> Ledger.bump()
+    ledger = Intent.prune(ledger)
+
+    ledger =
+      if Enum.any?(
+           ~w(intent episodes resource_history resources task_plans),
+           &(state.ledger[&1] != ledger[&1])
+         ),
+         do: Planning.prune(ledger, state.wall.()),
+         else: ledger
+
+    ledger =
+      if Enum.any?(
+           ~w(intent world_knowledge resources acquisition_plans),
+           &(state.ledger[&1] != ledger[&1])
+         ),
+         do: Acquisition.prune(ledger),
+         else: ledger
+
+    next = Ledger.bump(ledger)
 
     case state.store.save(state.store_ref, state.ledger["revision"], next) do
       {:ok, store_ref} -> {:ok, %{state | ledger: next, store_ref: store_ref}}

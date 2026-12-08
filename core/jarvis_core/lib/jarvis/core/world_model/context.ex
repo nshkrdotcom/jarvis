@@ -15,7 +15,7 @@ defmodule Jarvis.Core.WorldModel.Context do
           row = latest(view["evidence"], kind),
           do: row
 
-    selected = selected ++ current_scan
+    selected = selected ++ current_scan ++ List.wrap(selected_plan(view))
 
     # Include a small number of accepted historical interpretations, labelled
     # as model commentary. Include their original evidence rather than using
@@ -44,13 +44,33 @@ defmodule Jarvis.Core.WorldModel.Context do
       |> Enum.take(2)
 
     acquired = Enum.filter(view["evidence"], &(&1["id"] in acquired_ids))
-    selected = Enum.uniq_by(selected ++ supporting ++ acquired, & &1["id"])
+
+    progress_ids =
+      selected
+      |> Enum.filter(&(&1["kind"] == "task_plan"))
+      |> Enum.flat_map(&(get_in(&1, ["data", "progress", "evidence_ids"]) || []))
+
+    plans =
+      view
+      |> Map.get("task_plans", [])
+      |> Enum.filter(fn row ->
+        Enum.any?(selected, &(&1["kind"] == "task_plan" and &1["record_id"] == row["task_id"]))
+      end)
+
+    readiness_ids = Enum.flat_map(plans, & &1["readiness_evidence_ids"])
+    progress = Enum.filter(view["evidence"], &(&1["id"] in (progress_ids ++ readiness_ids)))
+    selected = Enum.uniq_by(selected ++ supporting ++ acquired ++ progress, & &1["id"])
 
     %{
       "scan_freshness" => scan["freshness"],
       "project_id" => view["project_id"],
       "evidence" => selected,
       "consolidation" => Jarvis.Core.WorldModel.History.summarize(selected),
+      "task_plans" =>
+        Enum.map(
+          plans,
+          &Map.take(&1, ~w(task_id readiness waiting_for readiness_evidence_ids readiness_basis))
+        ),
       "interpretations" =>
         Enum.map(interpretations, &Map.take(&1, ~w(id basis route result settled_at_ms))),
       "questions" =>
@@ -67,6 +87,13 @@ defmodule Jarvis.Core.WorldModel.Context do
           end
         end)
     }
+  end
+
+  defp selected_plan(view) do
+    task = get_in(view, ["intent", "selected", "task", "id"])
+
+    Enum.find(view["evidence"], &(&1["kind"] == "task_plan" and &1["record_id"] == task)) ||
+      latest(view["evidence"], "task_plan")
   end
 
   defp latest(evidence, kind) do

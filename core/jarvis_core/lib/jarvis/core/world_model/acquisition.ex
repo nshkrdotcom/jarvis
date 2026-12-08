@@ -48,6 +48,155 @@ defmodule Jarvis.Core.WorldModel.Acquisition do
     end
   end
 
+  @plan_limit 128
+
+  def normalize(ledger), do: Map.put_new(ledger, "acquisition_plans", %{})
+
+  def valid?(ledger) do
+    plans = ledger["acquisition_plans"]
+
+    is_map(plans) and not is_struct(plans) and map_size(plans) <= @plan_limit and
+      Enum.all?(plans, fn {id, row} ->
+        Contract.keys?(row, ~w(id project_id question_ref arguments created_at_ms)) and
+          id == row["id"] and Contract.utc_ms?(row["created_at_ms"]) and current?(ledger, row)
+      end)
+  end
+
+  defp plan_id(ref, args), do: Contract.digest({:question_read_plan, ref, args})
+
+  defp current?(ledger, row) do
+    ref = row["question_ref"]
+    args = row["arguments"]
+    project = row["project_id"]
+
+    Contract.keys?(ref, ~w(id revision kind identity)) and
+      Contract.keys?(args, ~w(project_id resource_id revision)) and
+      args["project_id"] == project and row["id"] == plan_id(ref, args) and
+      check(ledger, project, ref) == :ok and Resources.check_read(ledger, args) == :ok
+  end
+
+  @doc "Save a trusted host's proposed target, not an approval or a job."
+  def plan(ledger, project, question, revision, resource, resource_revision, now) do
+    with {:ok, ref} <- bind(ledger, project, question, revision),
+         {:ok, args} <- Resources.arguments(ledger, project, resource),
+         true <- args["revision"] === resource_revision || {:error, :stale_resource_revision} do
+      id = plan_id(ref, args)
+
+      cond do
+        existing = ledger["acquisition_plans"][id] ->
+          {:ok, ledger, existing}
+
+        map_size(ledger["acquisition_plans"]) >= @plan_limit ->
+          {:error, :acquisition_plan_limit}
+
+        true ->
+          row = %{
+            "id" => id,
+            "project_id" => project,
+            "question_ref" => ref,
+            "arguments" => args,
+            "created_at_ms" => now
+          }
+
+          {:ok, put_in(ledger, ["acquisition_plans", id], row), row}
+      end
+    end
+  end
+
+  def fetch_plan(ledger, project, id) do
+    case ledger["acquisition_plans"][id] do
+      %{"project_id" => ^project} = row ->
+        if current?(ledger, row), do: {:ok, row}, else: {:error, :acquisition_plan_changed}
+
+      _ ->
+        {:error, :unknown_acquisition_plan}
+    end
+  end
+
+  def discard_plan(ledger, project, id) do
+    with {:ok, _} <- fetch_plan(ledger, project, id),
+         do: {:ok, update_in(ledger, ["acquisition_plans"], &Map.delete(&1, id))}
+  end
+
+  def prune(ledger) do
+    update_in(ledger, ["acquisition_plans"], fn rows ->
+      Map.filter(rows, fn {_, row} -> current?(ledger, row) end)
+    end)
+  end
+
+  def clear(ledger, project) do
+    update_in(ledger, ["acquisition_plans"], fn rows ->
+      Map.reject(rows, fn {_, row} -> row["project_id"] == project end)
+    end)
+  end
+
+  def rows(ledger, project, limit) do
+    ledger["acquisition_plans"]
+    |> Map.values()
+    |> Enum.filter(&(&1["project_id"] == project))
+    |> Enum.sort_by(&{&1["created_at_ms"], &1["id"]}, :desc)
+    |> Enum.take(limit)
+  end
+
+  def suggestions(rows) do
+    Enum.map(rows, fn row ->
+      %{
+        "capability" => "resource.read",
+        "version" => 1,
+        "reason" => "planned_question_acquisition",
+        "plan_id" => row["id"],
+        "question_id" => row["question_ref"]["id"],
+        "question_revision" => row["question_ref"]["revision"],
+        "resource_id" => row["arguments"]["resource_id"],
+        "revision" => row["arguments"]["revision"],
+        "requires_review" => true
+      }
+    end)
+  end
+
+  @doc "Suggest at most eight missing excerpts from retained explicit task/resource associations."
+  def recommend(ledger, project, questions) do
+    planned =
+      ledger["acquisition_plans"]
+      |> Map.values()
+      |> MapSet.new(&{&1["question_ref"]["id"], &1["arguments"]["resource_id"]})
+
+    focus =
+      ledger["resource_history"]
+      |> Enum.filter(&(&1["project_id"] == project and &1["kind"] == "resource_focus"))
+      |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
+      |> Enum.group_by(&get_in(&1, ["data", "task_context", "task", "id"]))
+
+    candidates =
+      for question <- questions,
+          question["kind"] == "user_question" and question["status"] == "open",
+          task when is_binary(task) <- [question["task_id"]],
+          row <- Enum.uniq_by(Map.get(focus, task, []), & &1["record_id"]),
+          not MapSet.member?(planned, {question["question_id"], row["record_id"]}),
+          {:ok, args} <- [Resources.arguments(ledger, project, row["record_id"])],
+          do: {question, row, args}
+
+    candidates = Enum.take(candidates, 8)
+
+    Enum.map_reduce(candidates, [], fn {question, row, args}, evidence ->
+      [metadata | _] = Resources.evidence(ledger["resources"][args["resource_id"]])
+
+      suggestion = %{
+        "capability" => "resource.read",
+        "version" => 1,
+        "reason" => "historical_task_resource_association",
+        "question_id" => question["question_id"],
+        "question_revision" => question["revision"],
+        "resource_id" => args["resource_id"],
+        "revision" => args["revision"],
+        "evidence_ids" => [row["id"], metadata["id"]],
+        "requires_review" => true
+      }
+
+      {suggestion, [row, metadata | evidence]}
+    end)
+  end
+
   @doc false
   def forget_user_question(ledger, project, id) do
     question = user_id(project, id)

@@ -1,7 +1,16 @@
 defmodule Jarvis.Core.Ledger do
   @moduledoc "Pure durable records. JSON-safe data only; no paths, credentials, prompts or source generations."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Intent, Knowledge, ResourceHistory, Resources}
+
+  alias Jarvis.Core.WorldModel.{
+    Acquisition,
+    Intent,
+    Knowledge,
+    Planning,
+    ResourceHistory,
+    Resources
+  }
+
   @max_records 2048
   @max_jobs 4096
   @managed_terminal_limit 128
@@ -23,6 +32,8 @@ defmodule Jarvis.Core.Ledger do
     |> Intent.normalize()
     |> Resources.normalize()
     |> ResourceHistory.normalize()
+    |> Planning.normalize()
+    |> Acquisition.normalize()
   end
 
   # Existing schema-1 profiles migrate additively at the next atomic commit.
@@ -35,6 +46,8 @@ defmodule Jarvis.Core.Ledger do
       |> Intent.normalize()
       |> Resources.normalize()
       |> ResourceHistory.normalize()
+      |> Planning.normalize()
+      |> Acquisition.normalize()
 
   def normalize(data), do: data
 
@@ -44,11 +57,11 @@ defmodule Jarvis.Core.Ledger do
     Contract.keys?(
       data,
       @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources resource_history managed_read_serial)
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources resource_history managed_read_serial task_plans acquisition_plans)
     ) and
       data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
       Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and
-      ResourceHistory.valid?(data) and
+      ResourceHistory.valid?(data) and Planning.valid?(data) and Acquisition.valid?(data) and
       (data["managed_read_serial"] === 0 or Contract.sequence?(data["managed_read_serial"])) and
       is_integer(data["revision"]) and data["revision"] >= 0 and
       Enum.all?(@collections, fn k ->
@@ -276,7 +289,13 @@ defmodule Jarvis.Core.Ledger do
           else: acc
       end)
 
-    data |> Knowledge.recover(now) |> Knowledge.prune() |> Intent.prune() |> compact_reads()
+    data
+    |> Knowledge.recover(now)
+    |> Knowledge.prune()
+    |> Intent.prune()
+    |> Planning.prune(now)
+    |> Acquisition.prune()
+    |> compact_reads()
   end
 
   def valid_scan?(facts) do
