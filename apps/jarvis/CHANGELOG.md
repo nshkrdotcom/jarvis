@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add source-bound active resource observations and independent freshness.
+- Retain material resource revision metadata and explicit task associations.
+- Bind reviewed resource acquisition to exact user/model question revisions.
+- Add bounded historical range queries and deterministic consolidation.
+- Allocate durable never-reused read IDs and compact unpinned terminal reads.
+- Exercise resource context, acquisition, restart and retention in new tests.
+
 - Add host-enrolled resource revisions, reviewed bounded excerpt acquisition,
   correlated evidence, local interpretation and dependent invalidation.
 - Retain model questions and user answers with evidence and revisions.

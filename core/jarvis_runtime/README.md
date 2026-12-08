@@ -21,3 +21,8 @@ one supervised interpretation at a time, with per-project/purpose cooldown,
 coalescing and a bounded queue. Durable knowledge is committed before exposure;
 source/route revocation cancels pending and in-flight automatic work. See
 `docs/WORLD_MODEL.md` and `docs/WORLD_MODEL_STATUS.md` in the source checkout.
+
+Source-bound resource observations and independent TTL use the same source
+generation and sequence checks. Question-linked reads revalidate at approval,
+dispatch and settlement. Runtime-managed read IDs are committed before preview
+exposure and never reused; only eligible terminal jobs are retired.

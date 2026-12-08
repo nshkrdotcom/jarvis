@@ -9,11 +9,14 @@ defmodule Jarvis.Core.WorldModel do
   alias Jarvis.Core.World
 
   alias Jarvis.Core.WorldModel.{
+    Acquisition,
     Assistance,
     Evidence,
+    History,
     Graph,
     Intent,
     Knowledge,
+    ResourceHistory,
     Resources,
     Temporal
   }
@@ -76,6 +79,11 @@ defmodule Jarvis.Core.WorldModel do
     resource_evidence = Enum.flat_map(resource_rows, &Resources.evidence/1)
     resource_questions = Resources.questions(ledger, resource_rows)
 
+    {resource_history, resource_history_truncated} =
+      ResourceHistory.rows(ledger, project_id, limit)
+
+    active_resources = ResourceHistory.active(ledger, world, project_id, anchor_mono, anchor_wall)
+
     interpretations =
       ledger
       |> Knowledge.records(project_id, limit)
@@ -105,16 +113,27 @@ defmodule Jarvis.Core.WorldModel do
 
     supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
 
+    questions =
+      questions(freshness, scan_question, intent, active_resources) ++
+        resource_questions ++
+        Knowledge.questions(ledger, project_id, limit)
+
+    {questions, acquired} = Acquisition.decorate(ledger, project_id, questions)
+    resource_records = resource_evidence ++ resource_history ++ active_resources ++ acquired
+
     evidence =
       Enum.uniq_by(
         [enrollment] ++
           List.wrap(scan_evidence) ++
-          live ++ history ++ scans ++ supporting ++ user_evidence ++ resource_evidence,
+          live ++ history ++ scans ++ supporting ++ user_evidence ++ resource_records,
         & &1["id"]
       )
 
     {entities, relations, record_assertions} =
-      graph(project, live ++ history ++ user_evidence ++ resource_evidence)
+      graph(
+        project,
+        Enum.uniq_by(live ++ history ++ user_evidence ++ resource_records, & &1["id"])
+      )
 
     focus = focus_state(live)
     selected = Enum.filter(user_evidence, &(&1["kind"] == "task_selection"))
@@ -167,10 +186,13 @@ defmodule Jarvis.Core.WorldModel do
       "interpretations" => interpretations,
       "intent" => intent,
       "resources" => Enum.take(Resources.view(ledger, project_id), limit),
-      "questions" =>
-        questions(freshness, scan_question, intent) ++
-          resource_questions ++
-          Knowledge.questions(ledger, project_id, limit),
+      "active_resources" => Graph.refs(active_resources),
+      "resource_history" => Graph.refs(resource_history),
+      "consolidation" =>
+        History.summarize(
+          Enum.uniq_by(history ++ resource_history ++ resource_evidence, & &1["id"])
+        ),
+      "questions" => questions,
       "scan_question" => scan_question,
       "suggestions" =>
         if(scan_question["status"] == "acquiring",
@@ -184,7 +206,8 @@ defmodule Jarvis.Core.WorldModel do
         "reminders" => reminders_truncated,
         "receipts" => receipts_truncated,
         "scan_history" => scans_truncated,
-        "resources" => length(Resources.rows(ledger, project_id)) > limit
+        "resources" => length(Resources.rows(ledger, project_id)) > limit,
+        "resource_history" => resource_history_truncated
       }
     }
   end
@@ -205,7 +228,7 @@ defmodule Jarvis.Core.WorldModel do
     {world.mode, world.projects, streams, freshness,
      Map.take(
        ledger,
-       ~w(projects episodes review_sessions checkpoints reminders outbox jobs receipts world_knowledge scan_history intent resources)
+       ~w(projects episodes review_sessions checkpoints reminders outbox jobs receipts world_knowledge scan_history intent resources resource_history)
      )}
   end
 
@@ -228,7 +251,8 @@ defmodule Jarvis.Core.WorldModel do
         Map.values(ledger["reminders"]),
         Map.values(ledger["world_knowledge"]),
         ledger["scan_history"],
-        Map.values(ledger["resources"])
+        Map.values(ledger["resources"]),
+        ledger["resource_history"]
       ]
       |> Enum.map(fn collection -> Enum.group_by(collection, & &1["project_id"]) end)
 
@@ -236,7 +260,8 @@ defmodule Jarvis.Core.WorldModel do
       ledger["jobs"]
       |> Enum.filter(fn {id, job} -> ledger["receipts"][id] || job["world_question"] end)
       |> Enum.group_by(fn {_, job} -> job["project_id"] end, fn {id, job} ->
-        {id, Map.take(job, ~w(type status world_question created_at_ms)), ledger["receipts"][id]}
+        {id, Map.take(job, ~w(type status world_question created_at_ms question_ref)),
+         ledger["receipts"][id]}
       end)
 
     intent_keys = Intent.scope_keys(ledger, world.projects)
@@ -366,9 +391,16 @@ defmodule Jarvis.Core.WorldModel do
         source = if source_id, do: Graph.entity("source", scope, source_id), else: nil
 
         entity =
-          if e["kind"] == "live_activity",
-            do: source,
-            else: Graph.entity(e["kind"], scope, e["record_id"])
+          case e["kind"] do
+            "live_activity" ->
+              source
+
+            kind when kind in ~w(resource_focus resource_revision live_resource) ->
+              Graph.entity(kind, scope, e["id"])
+
+            kind ->
+              Graph.entity(kind, scope, e["record_id"])
+          end
 
         links = [Graph.relation(project, predicate(e["kind"]), entity, [e])]
 
@@ -389,7 +421,7 @@ defmodule Jarvis.Core.WorldModel do
      assertions |> Enum.uniq_by(& &1["id"]) |> Enum.sort_by(& &1["id"])}
   end
 
-  defp questions(freshness, scan_question, intent) do
+  defp questions(freshness, scan_question, intent, active_resources) do
     derived = Assistance.questions(freshness, scan_question)
 
     derived =
@@ -397,12 +429,17 @@ defmodule Jarvis.Core.WorldModel do
         do: Enum.reject(derived, &(&1["id"] == "task_identity")),
         else: derived
 
+    derived =
+      if active_resources == [],
+        do: derived,
+        else: Enum.reject(derived, &(&1["id"] == "file_identity"))
+
     user =
       Enum.map(intent["questions"], fn row ->
         row
         |> Map.put("basis", "user_asserted")
         |> Map.put("kind", "user_question")
-        |> Map.put("question_id", Contract.digest({:user_question, row["project_id"], row["id"]}))
+        |> Map.put("question_id", Acquisition.user_id(row["project_id"], row["id"]))
       end)
 
     derived ++ user
@@ -423,9 +460,11 @@ defmodule Jarvis.Core.WorldModel do
     end
   end
 
-  defp intent_links(entity, %{"kind" => "resource_excerpt"} = e) do
+  defp intent_links(entity, %{"kind" => kind} = e)
+       when kind in ~w(resource_excerpt resource_focus resource_revision live_resource) do
     resource = Graph.entity("resource_metadata", e["project_id"], e["record_id"])
-    links = [Graph.relation(entity, "excerpt_of", resource, [e])]
+    relation = if kind == "resource_excerpt", do: "excerpt_of", else: "observation_of"
+    links = [Graph.relation(entity, relation, resource, [e])]
 
     case get_in(e, ["data", "task_context", "task", "id"]) do
       nil ->
@@ -472,6 +511,9 @@ defmodule Jarvis.Core.WorldModel do
   defp predicate("model_question_answer"), do: "has_question_answer"
   defp predicate("resource_metadata"), do: "has_resource"
   defp predicate("resource_excerpt"), do: "has_resource_excerpt"
+  defp predicate("resource_revision"), do: "has_resource_revision"
+  defp predicate("resource_focus"), do: "has_resource_observation"
+  defp predicate("live_resource"), do: "reports_active_resource"
   defp predicate("user_goal"), do: "has_goal"
   defp predicate("user_task"), do: "has_task"
   defp predicate("user_question"), do: "has_question"
@@ -509,6 +551,13 @@ defmodule Jarvis.Core.WorldModel do
 
   defp record_assertion(entity, %{"kind" => "resource_excerpt"} = e),
     do: Graph.assertion(entity, "resource.excerpt_recorded", true, "recorded", "historical", [e])
+
+  defp record_assertion(entity, %{"kind" => "live_resource"} = e),
+    do: Graph.assertion(entity, "resource.active_report", e["data"], "observed", "current", [e])
+
+  defp record_assertion(entity, %{"kind" => kind} = e)
+       when kind in ~w(resource_focus resource_revision),
+       do: Graph.assertion(entity, "resource." <> kind, e["data"], "observed", "historical", [e])
 
   defp record_assertion(_, _), do: nil
 end

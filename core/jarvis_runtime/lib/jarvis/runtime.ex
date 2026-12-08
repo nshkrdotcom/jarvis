@@ -4,7 +4,16 @@ defmodule Jarvis.Runtime do
   alias Jarvis.{Capability, Command, Contract}
   alias Jarvis.Core.{Ledger, Policy, Review, Workflow, World, WorldModel}
   alias Jarvis.Cognition
-  alias Jarvis.Core.WorldModel.{Intent, Knowledge, Resources}
+
+  alias Jarvis.Core.WorldModel.{
+    Acquisition,
+    History,
+    Intent,
+    Knowledge,
+    ResourceHistory,
+    Resources
+  }
+
   alias Jarvis.Cognition.{Request, Route}
 
   @approval_ms 60_000
@@ -158,7 +167,7 @@ defmodule Jarvis.Runtime do
   defp dispatch_call({:ingest, obs}, _from, state) do
     now = state.clock.()
     state = expire_sources(state, now)
-    world_transition(state, World.ingest(state.world, obs, now))
+    world_transition(state, ingest_observation(state.ledger, state.world, obs, now))
   end
 
   defp dispatch_call({:ingest_batch, batch}, _from, state)
@@ -168,7 +177,7 @@ defmodule Jarvis.Runtime do
 
     result =
       Enum.reduce_while(batch, {:ok, state.world}, fn obs, {:ok, world} ->
-        case World.ingest(world, obs, now) do
+        case ingest_observation(state.ledger, world, obs, now) do
           {:ok, next} -> {:cont, {:ok, next}}
           error -> {:halt, error}
         end
@@ -283,6 +292,8 @@ defmodule Jarvis.Runtime do
       "active" => active,
       "dropped" => state.attention_dropped,
       "retained_interpretations" => map_size(state.ledger["world_knowledge"]),
+      "operation_capacity" => Ledger.operation_capacity(state.ledger),
+      "resource_history_capacity" => ResourceHistory.capacity(state.ledger),
       "mode" => Atom.to_string(state.world.mode),
       "storage_ok" => state.storage_ok?
     }
@@ -342,6 +353,47 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
+  defp dispatch_call({:history, project, from, until_ms, opts}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable},
+           {:ok, limit} <- WorldModel.limit(opts) do
+        History.project(state.ledger, project, from, until_ms, limit)
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call(
+         {:prepare_question_read, project, question, revision, resource, operation},
+         _from,
+         state
+       ) do
+    reply =
+      with :ok <- authorize_project(state, project),
+           {:ok, ref} <- Acquisition.bind(state.ledger, project, question, revision),
+           {:ok, args} <- Resources.arguments(state.ledger, project, resource),
+           {:ok, step} <- normalize_step(state, "resource.read", 1, args, project) do
+        plan = %{
+          kind: :single,
+          project: project,
+          steps: [step],
+          recipe_ref: nil,
+          edit: nil,
+          question_ref: ref
+        }
+
+        prepare_read(state, operation, plan, %{
+          kind: :operation,
+          project_id: project,
+          steps: [step],
+          question_ref: ref
+        })
+      end
+
+    respond(reply, state)
+  end
+
   defp dispatch_call({:resources, project}, _from, state) do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects),
@@ -373,13 +425,21 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  defp dispatch_call({:prepare_resource_read, project, resource, operation}, from, state) do
-    with :ok <- authorize_project(state, project),
-         {:ok, args} <- Resources.arguments(state.ledger, project, resource) do
-      dispatch_call({:prepare, operation, "resource.read", 1, args}, from, state)
-    else
-      error -> {:reply, error, state}
-    end
+  defp dispatch_call({:prepare_resource_read, project, resource, operation}, _from, state) do
+    reply =
+      with :ok <- authorize_project(state, project),
+           {:ok, args} <- Resources.arguments(state.ledger, project, resource),
+           {:ok, step} <- normalize_step(state, "resource.read", 1, args, project) do
+        plan = %{kind: :single, project: project, steps: [step], recipe_ref: nil, edit: nil}
+
+        prepare_read(state, operation, plan, %{
+          kind: :operation,
+          project_id: project,
+          steps: [step]
+        })
+      end
+
+    respond(reply, state)
   end
 
   defp dispatch_call({:revise_model_question, project, id, revision, fields}, _from, state) do
@@ -411,6 +471,12 @@ defmodule Jarvis.Runtime do
            (not match?({:forget, _, _}, command) or state.world.mode == :paused) ||
              {:error, :pause_required},
          {:ok, ledger, value} <- Intent.apply(state.ledger, project, command, state.wall.()) do
+      ledger =
+        case command do
+          {:forget, "questions", id} -> Acquisition.forget_user_question(ledger, project, id)
+          _ -> ledger
+        end
+
       # Task selection and changes to its frozen text/revision are atomic with
       # the old interval closure. No interval is retroactively re-attributed.
       if Intent.context(state.ledger, project) == Intent.context(ledger, project) do
@@ -866,6 +932,7 @@ defmodule Jarvis.Runtime do
         |> forget_review_records(project)
         |> Knowledge.forget(project)
         |> Resources.clear_history(project)
+        |> ResourceHistory.clear(project)
 
       world = %{
         state.world
@@ -910,7 +977,9 @@ defmodule Jarvis.Runtime do
           Map.new(jobs, fn {id, job} ->
             if job["project_id"] == project,
               do:
-                {id, Map.take(job, ~w(id digest intent status)) |> Map.put("status", "deleted")},
+                {id,
+                 Map.take(job, ~w(id digest intent status managed_read))
+                 |> Map.put("status", "deleted")},
               else: {id, job}
           end)
         end)
@@ -1152,12 +1221,24 @@ defmodule Jarvis.Runtime do
     end)
   end
 
+  defp prepare_read(state, :auto, plan, body) do
+    with {:ok, ledger, id} <- Ledger.issue_read(state.ledger),
+         {:ok, preview, next} <- prepare(state, id, Map.put(plan, :managed_read, true), body) do
+      case commit(next, ledger) do
+        {:ok, next} -> {:ok, preview, next}
+        {:error, next} -> {:error, :store_write_failed, next}
+      end
+    end
+  end
+
+  defp prepare_read(state, id, plan, body), do: prepare(state, id, plan, body)
+
   defp prepare(state, id, plan, body) do
     intent = Contract.digest(body)
     previews = Map.reject(state.previews, fn {_, p} -> p.expires <= state.clock.() end)
 
     cond do
-      not external_id?(id) ->
+      not (external_id?(id) or (Map.get(plan, :managed_read, false) and Ledger.managed_id?(id))) ->
         {:error, :invalid_operation_id}
 
       existing = Ledger.job(state.ledger, id) ->
@@ -1262,6 +1343,7 @@ defmodule Jarvis.Runtime do
          :ok <- revision_current(state, plan.recipe_ref),
          :ok <- revision_current(state, plan.edit),
          :ok <- world_question_current(state, plan),
+         :ok <- Acquisition.check(state.ledger, plan.project, Map.get(plan, :question_ref)),
          :ok <- resource_read_available(state, plan),
          :ok <- validate_steps(state, plan.steps, plan.project) do
       :ok
@@ -1314,12 +1396,20 @@ defmodule Jarvis.Runtime do
       else: {:error, :workflow_revision_changed}
   end
 
-  defp job_metadata(%{steps: [%{"capability" => "resource.read", "args" => args}]}) do
-    %{
+  defp job_metadata(%{steps: [%{"capability" => "resource.read", "args" => args}]} = plan) do
+    metadata = %{
       "world_question" =>
         Resources.question_id(args["project_id"], args["resource_id"], args["revision"]),
       "resource_ref" => Map.take(args, ~w(resource_id revision))
     }
+
+    metadata =
+      if Map.get(plan, :managed_read), do: Map.put(metadata, "managed_read", true), else: metadata
+
+    case Map.get(plan, :question_ref) do
+      nil -> metadata
+      ref -> Map.put(metadata, "question_ref", ref)
+    end
   end
 
   defp job_metadata(%{world_question: id}), do: %{"world_question" => id}
@@ -1392,6 +1482,9 @@ defmodule Jarvis.Runtime do
 
           revision_current(state, run.recipe_ref) != :ok or
               revision_current(state, run.edit) != :ok ->
+            finish_run(state, id, "failed")
+
+          Acquisition.check(state.ledger, run.project, Map.get(run, :question_ref)) != :ok ->
             finish_run(state, id, "failed")
 
           run.index >= length(run.steps) ->
@@ -1674,6 +1767,7 @@ defmodule Jarvis.Runtime do
 
       run ->
         with :ok <- authorize_project(state, entry.project),
+             :ok <- Acquisition.check(state.ledger, entry.project, Map.get(run, :question_ref)),
              {:ok, value} <- result,
              {:ok, ledger} <-
                Resources.record(
@@ -2323,6 +2417,7 @@ defmodule Jarvis.Runtime do
       "selected" => intent["selected"],
       "tasks" => Enum.take(intent["tasks"], 8),
       "resources" => Enum.take(Resources.view(state.ledger, id), 8),
+      "consolidation" => History.summarize(continuation_evidence(state.ledger, id)),
       "open_questions" =>
         (intent["questions"] ++
            Knowledge.questions(state.ledger, id, 8) ++
@@ -2331,6 +2426,37 @@ defmodule Jarvis.Runtime do
         |> Enum.take(8)
     })
   end
+
+  defp continuation_evidence(ledger, project) do
+    {resources, _} = ResourceHistory.rows(ledger, project, 8)
+
+    episodes =
+      ledger["episodes"]
+      |> Enum.filter(&(&1["project_id"] == project))
+      |> Enum.take(8)
+      |> Enum.map(&Knowledge.episode_evidence/1)
+
+    resources ++ episodes
+  end
+
+  defp ingest_observation(
+         ledger,
+         world,
+         %Jarvis.Observation{kind: :resource, data: data} = obs,
+         now
+       ) do
+    with :ok <- Jarvis.Observation.validate(obs),
+         true <-
+           is_nil(data.resource_id) or
+             ResourceHistory.current?(ledger, data.project_id, data.resource_id, data.revision) do
+      World.ingest(world, obs, now)
+    else
+      false -> {:error, :unknown_or_stale_resource}
+      error -> error
+    end
+  end
+
+  defp ingest_observation(_, world, obs, now), do: World.ingest(world, obs, now)
 
   defp expire_sources(state, now) do
     world = World.expire(state.world, now, state.ttl)
@@ -2378,6 +2504,9 @@ defmodule Jarvis.Runtime do
 
     open = if world.episode_limit == 0, do: %{}, else: open_boundaries(state, world)
     ledger = Map.put(ledger, "open_focus", open)
+
+    ledger =
+      ResourceHistory.capture(ledger, state.world, world, state.anchor_mono, state.anchor_wall)
 
     {sessions, eligible, broken} =
       if world.episode_limit == 0 do
@@ -2449,7 +2578,7 @@ defmodule Jarvis.Runtime do
   defp commit(%{ledger: current} = state, ledger) when current == ledger, do: {:ok, state}
 
   defp commit(state, ledger) do
-    ledger = Resources.prune(ledger)
+    ledger = ledger |> Resources.prune() |> ResourceHistory.prune()
 
     ledger =
       if Enum.any?(
@@ -2457,6 +2586,12 @@ defmodule Jarvis.Runtime do
            &(state.ledger[&1] != ledger[&1])
          ),
          do: Knowledge.prune(ledger),
+         else: ledger
+
+    ledger =
+      if state.ledger["jobs"] != ledger["jobs"] or
+           state.ledger["resources"] != ledger["resources"],
+         do: Ledger.compact_reads(ledger),
          else: ledger
 
     next = ledger |> Intent.prune() |> Ledger.bump()
@@ -2667,8 +2802,13 @@ defmodule Jarvis.Runtime do
       Enum.any?(state.attention, &(&1.id == entry.id)) ->
         state
 
-      Enum.any?(state.attention, &(attention_key(&1) == attention_key(entry))) ->
-        queue = Enum.reject(state.attention, &(attention_key(&1) == attention_key(entry)))
+      Enum.any?(state.attention, &(attention_coalesce_key(&1) == attention_coalesce_key(entry))) ->
+        queue =
+          Enum.reject(
+            state.attention,
+            &(attention_coalesce_key(&1) == attention_coalesce_key(entry))
+          )
+
         %{state | attention: queue ++ [entry], attention_dropped: state.attention_dropped + 1}
 
       length(state.attention) >= @attention_limit ->
@@ -2680,6 +2820,13 @@ defmodule Jarvis.Runtime do
   end
 
   defp attention_key(entry), do: {entry.project, entry.context["purpose"]}
+
+  defp attention_coalesce_key(
+         %{context: %{"purpose" => "interpret_resource", "evidence" => [anchor | _]}} = entry
+       ),
+       do: {entry.project, "interpret_resource", anchor["record_id"]}
+
+  defp attention_coalesce_key(entry), do: attention_key(entry)
 
   defp attention_delay(state, entry, now) do
     case state.attention_last[attention_key(entry)] do
@@ -2841,6 +2988,11 @@ defmodule Jarvis.Runtime do
             s.generation && is_integer(s.last_seen_at_ms),
             do: max(0, s.last_seen_at_ms + state.ttl - now)
           ) ++
+          for(
+            {_, s} <- state.world.streams,
+            is_integer(s.resource_seen_at_ms),
+            do: max(0, s.resource_seen_at_ms + state.ttl - now)
+          ) ++
           for {_, p} <- state.previews, do: max(0, p.expires - now)
 
       token = make_ref()
@@ -2854,6 +3006,11 @@ defmodule Jarvis.Runtime do
   defp respond({:ok, reply, next}, _), do: {:reply, {:ok, reply}, schedule(next)}
   defp respond({:error, reason, next}, _), do: {:reply, {:error, reason}, next}
   defp respond(error, state), do: {:reply, error, state}
-  defp external_id?(id), do: Contract.id?(id) and not String.starts_with?(id, ["step-", "sim-"])
+
+  defp external_id?(id),
+    do:
+      Contract.id?(id) and not String.starts_with?(id, ["step-", "sim-"]) and
+        not Ledger.managed_namespace?(id)
+
   defp nonce, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 end

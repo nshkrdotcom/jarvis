@@ -56,7 +56,8 @@ defmodule Jarvis.Core.World do
     with :ok <- Policy.observation(observation, world.projects),
          {:ok, s} <- fetch(world, observation.source_id),
          :ok <- generation(s, observation.generation),
-         true <- observation.sequence > s.last_sequence || {:error, :stale_sequence} do
+         true <- observation.sequence > s.last_sequence || {:error, :stale_sequence},
+         :ok <- resource_source(s, observation) do
       id = observation.source_id
       missing = observation.sequence - s.last_sequence - 1
 
@@ -85,11 +86,16 @@ defmodule Jarvis.Core.World do
 
   def expire(world, now, ttl) do
     Enum.reduce(world.streams, world, fn {id, s}, acc ->
-      if s.generation && is_integer(s.last_seen_at_ms) && now - s.last_seen_at_ms >= ttl do
-        {:ok, next} = disconnect(acc, id, s.generation, now)
-        next
-      else
-        acc
+      cond do
+        s.generation && is_integer(s.last_seen_at_ms) && now - s.last_seen_at_ms >= ttl ->
+          {:ok, next} = disconnect(acc, id, s.generation, now)
+          next
+
+        is_integer(s.resource_seen_at_ms) and now - s.resource_seen_at_ms >= ttl ->
+          put(acc, id, %{s | resource: nil, resource_at_ms: nil, resource_seen_at_ms: nil})
+
+        true ->
+          acc
       end
     end)
   end
@@ -109,7 +115,15 @@ defmodule Jarvis.Core.World do
       if stream.project_id == project and stream.generation != nil do
         acc
         |> close(id, stream, stream.last_seen_at_ms || now, :task_changed)
-        |> put(id, %{stream | started_at_ms: nil, engaged: nil, semantic_at_ms: now})
+        |> put(id, %{
+          stream
+          | started_at_ms: nil,
+            engaged: nil,
+            semantic_at_ms: now,
+            resource: nil,
+            resource_at_ms: nil,
+            resource_seen_at_ms: nil
+        })
       else
         acc
       end
@@ -181,12 +195,25 @@ defmodule Jarvis.Core.World do
       session: :unknown,
       project_id: nil,
       started_at_ms: nil,
-      engaged: nil
+      engaged: nil,
+      resource: nil,
+      resource_at_ms: nil,
+      resource_seen_at_ms: nil
     }
 
   @doc false
   def semantic_source(stream),
-    do: Map.take(stream, [:generation, :missing, :session, :project_id, :started_at_ms, :engaged])
+    do:
+      Map.take(stream, [
+        :generation,
+        :missing,
+        :session,
+        :project_id,
+        :started_at_ms,
+        :engaged,
+        :resource,
+        :resource_at_ms
+      ])
 
   defp fetch(world, id) do
     case Map.fetch(world.streams, id) do
@@ -205,7 +232,16 @@ defmodule Jarvis.Core.World do
       {world, %{s | session: :active}}
     else
       {close(world, id, s, now, :session_inactive),
-       %{s | session: state, engaged: nil, started_at_ms: nil, project_id: nil}}
+       %{
+         s
+         | session: state,
+           engaged: nil,
+           started_at_ms: nil,
+           project_id: nil,
+           resource: nil,
+           resource_at_ms: nil,
+           resource_seen_at_ms: nil
+       }}
     end
   end
 
@@ -223,6 +259,9 @@ defmodule Jarvis.Core.World do
        %{
          s
          | project_id: project,
+           resource: nil,
+           resource_at_ms: nil,
+           resource_seen_at_ms: nil,
            started_at_ms: if(project && s.engaged == true, do: now, else: nil)
        }}
     end
@@ -243,11 +282,46 @@ defmodule Jarvis.Core.World do
            started_at_ms: if(s.project_id, do: s.started_at_ms || now, else: nil)
        }}
     else
-      {close(world, id, s, now, :idle), %{s | engaged: false, started_at_ms: nil}}
+      {close(world, id, s, now, :idle),
+       %{
+         s
+         | engaged: false,
+           started_at_ms: nil,
+           resource: nil,
+           resource_at_ms: nil,
+           resource_seen_at_ms: nil
+       }}
+    end
+  end
+
+  defp apply_observation(
+         world,
+         _,
+         %{session: :active, engaged: true, project_id: project} = s,
+         %Observation{kind: :resource, data: %{project_id: project} = data},
+         now
+       ) do
+    resource = if data.resource_id, do: {data.resource_id, data.revision}, else: nil
+
+    seen = if(resource, do: now, else: nil)
+
+    if s.resource == resource do
+      {world, %{s | resource_seen_at_ms: seen}}
+    else
+      {world, %{s | resource: resource, resource_at_ms: seen, resource_seen_at_ms: seen}}
     end
   end
 
   defp apply_observation(world, _, s, _, _), do: {world, s}
+
+  defp resource_source(s, %Observation{kind: :resource, sequence: sequence, data: data}) do
+    if sequence > s.last_sequence + 1 or
+         (s.session == :active and s.engaged == true and s.project_id == data.project_id),
+       do: :ok,
+       else: {:error, :resource_source_not_active}
+  end
+
+  defp resource_source(_, _), do: :ok
 
   defp close(world, id, %{project_id: p, started_at_ms: start}, now, reason)
        when is_binary(p) and is_integer(start) do

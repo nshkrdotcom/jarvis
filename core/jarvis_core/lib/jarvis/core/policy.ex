@@ -6,6 +6,7 @@ defmodule Jarvis.Core.Policy do
     with :ok <- Observation.validate(observation) do
       case observation do
         %Observation{kind: :workspace, data: %{project_id: id}} -> enrolled_or_clear(id, projects)
+        %Observation{kind: :resource, data: %{project_id: id}} -> enrolled(id, projects)
         _ -> :ok
       end
     end

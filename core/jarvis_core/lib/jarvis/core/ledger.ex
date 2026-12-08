@@ -1,9 +1,11 @@
 defmodule Jarvis.Core.Ledger do
   @moduledoc "Pure durable records. JSON-safe data only; no paths, credentials, prompts or source generations."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Intent, Knowledge, Resources}
+  alias Jarvis.Core.WorldModel.{Intent, Knowledge, ResourceHistory, Resources}
   @max_records 2048
   @max_jobs 4096
+  @managed_terminal_limit 128
+  @managed_prefix "wm-read-"
   @collections ~w(projects checkpoints reminders workflows jobs receipts outbox)
 
   def new do
@@ -15,10 +17,12 @@ defmodule Jarvis.Core.Ledger do
       "review_sessions" => %{},
       "profile" => nil,
       "world_knowledge" => %{},
-      "scan_history" => []
+      "scan_history" => [],
+      "managed_read_serial" => 0
     })
     |> Intent.normalize()
     |> Resources.normalize()
+    |> ResourceHistory.normalize()
   end
 
   # Existing schema-1 profiles migrate additively at the next atomic commit.
@@ -26,9 +30,11 @@ defmodule Jarvis.Core.Ledger do
     do:
       data
       |> Map.put_new("review_sessions", %{})
+      |> Map.put_new("managed_read_serial", 0)
       |> Knowledge.normalize()
       |> Intent.normalize()
       |> Resources.normalize()
+      |> ResourceHistory.normalize()
 
   def normalize(data), do: data
 
@@ -38,10 +44,12 @@ defmodule Jarvis.Core.Ledger do
     Contract.keys?(
       data,
       @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources)
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources resource_history managed_read_serial)
     ) and
       data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
       Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and
+      ResourceHistory.valid?(data) and
+      (data["managed_read_serial"] === 0 or Contract.sequence?(data["managed_read_serial"])) and
       is_integer(data["revision"]) and data["revision"] >= 0 and
       Enum.all?(@collections, fn k ->
         is_map(data[k]) and not is_struct(data[k]) and map_size(data[k]) <= @max_jobs
@@ -52,6 +60,10 @@ defmodule Jarvis.Core.Ledger do
         Contract.id?(source) and valid_episode?(row)
       end) and
       (is_nil(data["profile"]) or Contract.id?(data["profile"])) and
+      Enum.all?(data["jobs"], fn {id, row} ->
+        not is_map(row) or row["managed_read"] != true or
+          (managed_id?(id) and managed_serial(id) <= data["managed_read_serial"])
+      end) and
       Enum.all?(@collections, fn collection ->
         Enum.all?(data[collection], fn {id, row} ->
           Contract.id?(id) and is_map(row) and not is_struct(row) and
@@ -92,7 +104,11 @@ defmodule Jarvis.Core.Ledger do
   defp valid_row?("jobs", id, row),
     do:
       row["id"] == id and Contract.id?(row["digest"]) and is_binary(row["status"]) and
-        (row["status"] == "deleted" or Contract.id?(row["project_id"]))
+        (row["status"] == "deleted" or Contract.id?(row["project_id"])) and
+        (not Map.has_key?(row, "managed_read") or
+           (row["managed_read"] == true and managed_id?(id) and
+              (row["type"] == "resource.read" or row["status"] == "deleted"))) and
+        (not Map.has_key?(row, "question_ref") or valid_question_ref?(row["question_ref"]))
 
   defp valid_row?("receipts", id, row),
     do: row["operation_id"] == id and is_binary(row["status"]) and Contract.utc_ms?(row["at_ms"])
@@ -101,6 +117,12 @@ defmodule Jarvis.Core.Ledger do
     do:
       row["id"] == id and row["kind"] == "reminder.ready" and row["label"] == "Jarvis reminder" and
         row["delivery"] in ["pending", "delivered_to_host", "displayed"]
+
+  defp valid_question_ref?(ref) do
+    Contract.keys?(ref, ~w(id revision kind identity)) and Contract.id?(ref["id"]) and
+      Contract.id?(ref["identity"]) and ref["kind"] in ~w(user_question model_question) and
+      (ref["revision"] === 0 or Contract.sequence?(ref["revision"]))
+  end
 
   defp valid_episode?(row) when is_map(row),
     do:
@@ -124,6 +146,74 @@ defmodule Jarvis.Core.Ledger do
   end
 
   def job(data, id), do: get_in(data, ["jobs", id])
+
+  @doc "Report capacity without expiring operation identities or weakening replay protection."
+  def operation_capacity(data) do
+    count = map_size(data["jobs"])
+
+    %{
+      "retained" => count,
+      "limit" => @max_jobs,
+      "remaining" => @max_jobs - count,
+      "receipts" => map_size(data["receipts"]),
+      "managed_read_serial" => data["managed_read_serial"],
+      "managed_unpinned_terminal_limit" => @managed_terminal_limit
+    }
+  end
+
+  @doc false
+  def managed_namespace?(id), do: is_binary(id) and String.starts_with?(id, @managed_prefix)
+
+  def managed_id?(id), do: not is_nil(managed_serial(id))
+
+  defp managed_serial(@managed_prefix <> suffix) do
+    case Integer.parse(suffix) do
+      {n, ""} -> if Contract.sequence?(n) and Integer.to_string(n) == suffix, do: n
+      _ -> nil
+    end
+  end
+
+  defp managed_serial(_), do: nil
+
+  @doc "Issue a durable never-reused operation identity for a reviewed read."
+  def issue_read(data), do: issue_read(data, data["managed_read_serial"] + 1)
+
+  defp issue_read(data, serial) do
+    if Contract.sequence?(serial) do
+      id = @managed_prefix <> Integer.to_string(serial)
+
+      if Map.has_key?(data["jobs"], id) do
+        issue_read(data, serial + 1)
+      else
+        {:ok, Map.put(data, "managed_read_serial", serial), id}
+      end
+    else
+      {:error, :operation_serial_exhausted}
+    end
+  end
+
+  @doc "Retire only runtime-issued terminal reads not referenced by current excerpts."
+  def compact_reads(data) do
+    pinned =
+      data["resources"]
+      |> Map.values()
+      |> MapSet.new(&get_in(&1, ["excerpt", "data", "operation_id"]))
+
+    retired =
+      data["jobs"]
+      |> Enum.filter(fn {id, job} ->
+        job["managed_read"] == true and
+          job["status"] in ~w(verified failed uncertain cancelled deleted) and
+          not MapSet.member?(pinned, id)
+      end)
+      |> Enum.sort_by(fn {id, _} -> managed_serial(id) end, :desc)
+      |> Enum.drop(@managed_terminal_limit)
+      |> Enum.map(&elem(&1, 0))
+
+    data
+    |> update_in(["jobs"], &Map.drop(&1, retired))
+    |> update_in(["receipts"], &Map.drop(&1, retired))
+  end
 
   def reserve(data, id, digest, type, project, now) do
     count = map_size(data["jobs"])
@@ -186,7 +276,7 @@ defmodule Jarvis.Core.Ledger do
           else: acc
       end)
 
-    data |> Knowledge.recover(now) |> Knowledge.prune() |> Intent.prune()
+    data |> Knowledge.recover(now) |> Knowledge.prune() |> Intent.prune() |> compact_reads()
   end
 
   def valid_scan?(facts) do

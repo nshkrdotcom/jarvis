@@ -5,7 +5,7 @@ defmodule Jarvis.Core.WorldModel.Resources do
   A new reported revision invalidates the old excerpt and its interpretations.
   """
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Evidence, Intent}
+  alias Jarvis.Core.WorldModel.{Evidence, Intent, ResourceHistory}
 
   @limit 128
   @kinds ~w(document file workspace)
@@ -121,6 +121,7 @@ defmodule Jarvis.Core.WorldModel.Resources do
             next =
               Map.merge(row, %{"revision" => revision, "observed_at_ms" => now, "excerpt" => nil})
 
+            ledger = ResourceHistory.revision(ledger, row, next, now)
             {:ok, put_in(ledger, ["resources", id], next), public(next)}
         end
 
@@ -183,7 +184,8 @@ defmodule Jarvis.Core.WorldModel.Resources do
               if job["project_id"] == project and
                    get_in(job, ["resource_ref", "resource_id"]) == id do
                 {job_id,
-                 Map.take(job, ~w(id digest intent status)) |> Map.put("status", "deleted")}
+                 Map.take(job, ~w(id digest intent status managed_read))
+                 |> Map.put("status", "deleted")}
               else
                 {job_id, job}
               end

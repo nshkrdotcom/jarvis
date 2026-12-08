@@ -33,6 +33,16 @@ interpreted on the same local route. Model questions remain tentative; use
 `revise_model_question/5` for explicit user resolution or deferral. See the
 repository world-model guide for the precise contract and qualification status.
 
+Report an enrolled current resource on an active serialized host binding
+with `Jarvis.Host.Stream.resource/3`; repeated reports refresh freshness,
+not history. Resource observations and superseded revision metadata are
+bounded and retain explicit task associations. Use `prepare_question_read/5`
+for a host-selected reviewed read bound to an exact unresolved question;
+acquired evidence is candidate support, not an answer. Omit the operation ID
+with `prepare_resource_read/3` to allocate a durable never-reused ID and
+bounded terminal read retention. Use `history/4,5` for bounded time-range
+queries and deterministic consolidation of retained evidence.
+
 The first vertical slice is project briefing and resumption: pin a registered
 project, observe coarse activity, retrieve branch and working-tree counts, save a
 checkpoint, schedule a reminder, and request a local-model briefing. A reviewed
@@ -162,7 +172,8 @@ Jarvis.Core.WorldModel.Query.timeline(view)
 Records distinguish recorded, observed, derived and unknown state; the model
 never infers task/file identity from coarse input. Evidence IDs are content
 references within a returned projection, not authorization. The projection
-omits note bodies, labels, raw input, source generations and paths. The host
+omits raw input, source generations and paths. It includes enrolled resource
+labels, reviewed excerpts and explicit user context. The host
 must protect this private view and discard cached views on deletion or scope
 change.
 

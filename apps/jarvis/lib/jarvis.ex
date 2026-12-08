@@ -54,8 +54,28 @@ defmodule Jarvis do
   def resources(server, project), do: call(server, {:resources, project})
 
   @doc "Prepare a read of one enrolled revision; confirmation is required."
-  def prepare_resource_read(server, project, id, operation_id),
+  def prepare_resource_read(server, project, id, operation_id \\ :auto),
     do: call(server, {:prepare_resource_read, project, id, operation_id})
+
+  @doc "Prepare a reviewed read selected by the host for an exact open question revision."
+  def prepare_question_read(
+        server,
+        project,
+        question_id,
+        question_revision,
+        resource_id,
+        operation_id \\ :auto
+      ),
+      do:
+        call(
+          server,
+          {:prepare_question_read, project, question_id, question_revision, resource_id,
+           operation_id}
+        )
+
+  @doc "Query a bounded retained historical window [from_ms, until_ms), with deterministic task associations."
+  def history(server, project, from_ms, until_ms, opts \\ []),
+    do: call(server, {:history, project, from_ms, until_ms, opts})
 
   @doc "Remove enrolled resource and dependent knowledge while paused."
   def forget_resource(server, project, id),

@@ -11,7 +11,7 @@ defmodule Jarvis.Core.WorldModel.Context do
 
     selected =
       for kind <-
-            ~w(enrollment activity_episode review_session checkpoint reminder task_selection user_goal user_task user_question user_correction model_question_answer resource_metadata resource_excerpt),
+            ~w(enrollment activity_episode review_session checkpoint reminder task_selection user_goal user_task user_question user_correction model_question_answer resource_metadata resource_excerpt resource_focus resource_revision),
           row = latest(view["evidence"], kind),
           do: row
 
@@ -27,21 +27,45 @@ defmodule Jarvis.Core.WorldModel.Context do
       |> Enum.take(3)
 
     supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
-    selected = Enum.uniq_by(selected ++ supporting, & &1["id"])
+
+    questions =
+      view["questions"]
+      |> Enum.sort_by(fn question ->
+        {if(question["kind"] in ~w(user_question model_question), do: 0, else: 1),
+         if(question["status"] == "open", do: 0, else: 1)}
+      end)
+      |> Enum.take(8)
+
+    acquired_ids =
+      questions
+      |> Enum.flat_map(&Map.get(&1, "acquired_evidence", []))
+      |> Enum.map(& &1["evidence_id"])
+      |> Enum.uniq()
+      |> Enum.take(2)
+
+    acquired = Enum.filter(view["evidence"], &(&1["id"] in acquired_ids))
+    selected = Enum.uniq_by(selected ++ supporting ++ acquired, & &1["id"])
 
     %{
       "scan_freshness" => scan["freshness"],
       "project_id" => view["project_id"],
       "evidence" => selected,
+      "consolidation" => Jarvis.Core.WorldModel.History.summarize(selected),
       "interpretations" =>
         Enum.map(interpretations, &Map.take(&1, ~w(id basis route result settled_at_ms))),
       "questions" =>
-        view["questions"]
-        |> Enum.sort_by(fn question ->
-          {if(question["kind"] in ~w(user_question model_question), do: 0, else: 1),
-           if(question["status"] == "open", do: 0, else: 1)}
+        Enum.map(questions, fn question ->
+          if Map.has_key?(question, "acquired_evidence") do
+            Map.update!(question, "acquired_evidence", fn links ->
+              Enum.filter(
+                links,
+                &(&1["evidence_id"] in Enum.map(selected, fn row -> row["id"] end))
+              )
+            end)
+          else
+            question
+          end
         end)
-        |> Enum.take(8)
     }
   end
 

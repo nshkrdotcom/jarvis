@@ -52,6 +52,22 @@ defmodule Jarvis.Host.Stream do
 
   def sample(_, _), do: {:error, :invalid_sample}
 
+  @doc "Report one host-validated enrolled resource revision on the active binding; nil clears it."
+  def resource(%__MODULE__{} = stream, id, revision) do
+    observation = %Observation{
+      source_id: stream.source_id,
+      generation: stream.generation,
+      sequence: stream.sequence + 1,
+      kind: :resource,
+      data: %{project_id: stream.project_id, resource_id: id, revision: revision}
+    }
+
+    case Jarvis.ingest(stream.server, observation) do
+      :ok -> {:ok, %{stream | sequence: stream.sequence + 1}}
+      error -> error
+    end
+  end
+
   def close(%__MODULE__{} = stream),
     do: Jarvis.disconnect_source(stream.server, stream.source_id, stream.generation)
 

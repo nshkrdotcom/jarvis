@@ -267,5 +267,80 @@ one excerpt per resource; older excerpt is invalidated on newer revision.
 `forget_resource/3` requires pause; `clear_history/2` removes excerpts but
 keeps enrollment, `forget_project/2` removes registry. A task deletion drops
 resource evidence with its frozen task context. No claim of forensic erase.
-The fixture integration scenario uses real file and SQLite I/O plus mock
-model; native host resource adapters and real local inference are unqualified.
+WM-04 qualified real local Ollixir cognition and reviewed synthetic file
+acquisition on the user host. Production host resource adapters remain
+unqualified; WM-05 source needs fresh execution.
+
+## Active resource context, purpose-bound reads and history (WM-05)
+
+The authenticated host can report an enrolled opaque identity and current
+revision on the same serialized source binding as coarse activity:
+
+```elixir
+{:ok, stream} = Jarvis.Host.Stream.open(jarvis, "desktop", "work")
+{:ok, stream} = Jarvis.Host.Stream.sample(stream, :active)
+{:ok, stream} = Jarvis.Host.Stream.resource(stream, "doc", 2)
+# Explicit clear, or let the resource report expire:
+{:ok, _stream} = Jarvis.Host.Stream.resource(stream, nil, nil)
+```
+
+Resource reports require active engagement, exact project, valid generation,
+sequence and enrolled current revision. A gap invalidates existing focus;
+resource reports alone cannot reconstruct lost session/workspace context.
+Independent resource freshness expires at the configured source TTL even if
+coarse activity is renewed. Repeated reports of the same identity/revision
+only renew freshness. Task changes cut focus and require a fresh report.
+The host still verifies its mapping to actual foreground resource; Jarvis
+neither discovers it nor infers work from the report. `active_resources`
+references live reports; `resource_history` references retained material
+reports and superseded metadata. Each historical focus freezes selected
+user task context. The profile retains at most 128 records of each kind.
+Superseded excerpt text and dependent interpretations are still removed.
+
+A host may choose a resource to investigate an explicit open user or model
+question. The preview binds the selected resource's revision, question ID,
+question revision and identity. For a model question the initial revision
+is zero; for a user question it is one. The host displays both question and
+resource, including the read and retention policy, before confirmation:
+
+```elixir
+{:ok, preview} = Jarvis.prepare_question_read(jarvis, "work", question_id, 0, "doc")
+# User explicitly approves this particular read:
+{:ok, %{status: :accepted}} = Jarvis.confirm(jarvis, preview.operation_id, preview.digest)
+```
+
+No automatic tool selection or dispatch. Confirmation, worker dispatch and
+settlement check that the question is still open and unchanged. Admitted
+excerpt evidence appears under `acquired_evidence`; this is candidate
+support, not an answer or proof of relevance. `last_acquisition` reports
+retained job status and the bound revision. A user explicitly resolves or
+reopens the question. An already acquired revision is not silently rebound;
+new acquisitions require a not-yet-read enrolled revision. Corrected model
+questions disappear, deleted user questions lose their job associations, and
+superseded excerpts lose their evidence links. Current excerpt support remains
+available to other trusted projections until normal invalidation.
+
+Omit the operation ID on resource reads to allocate a durable monotonic ID.
+The `wm-read-` namespace is now reserved for runtime-issued reads. Such
+previews are still session-bound and expire; issued serials survive restart
+and are never reused. Retain up to 128 unpinned terminal managed reads plus
+pending/running reads and current excerpt-supporting receipts. Retired IDs
+cannot be prepared again or replayed. Explicit caller-supplied operation IDs
+remain supported outside the reserved namespace; their existing durable
+idempotency and 4096-job ceiling are unchanged.
+
+```elixir
+{:ok, history} = Jarvis.history(jarvis, "work", from_ms, until_ms, limit: 32)
+```
+
+This query is half-open `[from_ms, until_ms)` using observation timestamps.
+It selects retained episodes, scan history, resource focus/revision metadata
+and current resource evidence. `matched_retained` and `truncated` describe
+the available bounded window, not a complete event log. Consolidation reports
+counts, explicit task/resource associations and summed observed source
+intervals. Overlapping sources are not deduplicated; sums are neither
+elapsed time nor work/progress. Live data, discarded content and unsupported
+inferences are not reconstructed. Local briefings and continuation include
+bounded consolidated evidence. No extra inference is triggered by focus or
+metadata-only observations. Production integration and sustained operation
+remain unqualified.

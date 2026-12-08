@@ -22,3 +22,8 @@ completion path (`Cognition.interpret/2`). Its evidence-bound summaries and
 hypotheses can be durably retained by the runtime, never as verified facts.
 Explicit world briefings include a bounded selection of those records and
 original supporting evidence. No provider SDK dependency or lock change.
+
+Local historical briefs also include bounded resource history, selected
+question-linked candidate evidence and deterministic consolidation. Resource
+excerpt interpretation uses the same structured path. A candidate is never an
+answer or execution authority. Metadata-only observations do not trigger it.

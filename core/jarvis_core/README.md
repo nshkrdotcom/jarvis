@@ -28,3 +28,7 @@ runtime. No model-written task completion or execution authority.
 `WorldModel.Resources` owns bounded logical resource metadata, reviewed excerpt
 evidence and revision invalidation. `Knowledge` retains model questions and
 user answer revisions. Neither resolves paths, calls a model, or executes IO.
+
+`ResourceHistory`, `Acquisition` and `History` add bounded material metadata,
+question-bound read evidence and deterministic retained-window consolidation.
+Managed read serials and retention live in the existing ledger.
