@@ -418,6 +418,20 @@ project. Start with nil; `replace` carries the complete bounded world view
 and next token, `unchanged` retains that exact cache, and `clear` carries
 neither. Clear the cache on pause, scope switch, communication failure or
 any error. Discard late responses from an old connection. The token changes
-across restart and consent-session changes and is never approval. Review a
-saved read using `prepare_task_step/5` and `confirm/3` exactly as before.
+across restart and consent-session changes and is never approval. Review a displayed saved read using `prepare_frame_step/5-6` and `confirm/3`.
+The former atomically rejects a stale scoped token and requires a current
+reviewable step; the latter still needs deliberate exact-preview approval.
 This trusted in-VM boundary is not a native UI or transport security layer.
+
+
+For a serialized host cache, `Jarvis.Host.Presentation.open/2-3` pins a local
+runtime PID and a project. `poll/1` returns `{:ok, :replace | :unchanged, cache}`
+or `{:clear, reason, cache}`. `current/1` returns `{:ok, view, expires_at_ms}`
+while the cache is fresh, otherwise `{:clear, reason}`. Poll before the
+monotonic lease deadline; independently clear the actual display on expiry,
+transport failure, local pause or revocation. Retain only the latest cache.
+`clear/1` drops scope and `select/2` explicitly chooses an empty new scope.
+`prepare/2-3` uses the exact current frame for a saved-read preview; display
+and confirm that preview separately. This adapter starts no process and
+never dispatches reads or persists display data. See the host handoff for
+native lifecycle responsibilities.

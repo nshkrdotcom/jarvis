@@ -1038,3 +1038,22 @@ path. No new wire protocol, native UI, or visual inference. The additional
 real-clock fixture measures actual timer-driven expiry and two periodic
 schedule evaluations on real SQLite and local Ollixir; source pending host
 qualification. Multi-day soak and native acceptance remain separate.
+
+
+## WM-16 presentation consumer handoff
+
+Use `Jarvis.Host.Presentation` in the trusted serialized BEAM-side host
+adapter. Bind the actual PID and explicitly consented project, retain the
+latest cache only, poll before its lease expires and enforce the monotonic
+expiry in the host renderer independently of a pending runtime call. Clear
+on any poll/current error, host-local pause or connection loss. `clear/1`
+revokes scope; `select/2` requires explicit authorization and starts empty.
+Do not forward stale UI selections to a replacement runtime. Map a displayed
+review click to `Presentation.prepare/3`; the exact current frame is checked
+atomically, then the returned ordinary preview needs a separate deliberate
+confirmation. Refresh the view after preparation errors; never replay the
+click automatically. The token is not approval, nor a native authentication
+credential. The existing locked synthetic consumer exercises this path;
+see WORLD_MODEL_STATUS.md for observed qualification. Native IPC, local
+revocation, actual UI expiry, real resource mapping and release qualification
+remain host-repository work.

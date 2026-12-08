@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add PID-bound leased host presentation cache with scope revocation,
+  expiry and fail-closed polling. Prepare saved-read review atomically
+  from the exact current displayed frame without granting authority.
+- Exercise timeout, runtime replacement, storage failure and stale review
+  in focused fixtures and the locked actual local consumer.
+
 - Add atomic scoped host presentation polling with complete evidence support,
   stable cache tokens and clear on pause, removal or storage failure.
 - Exercise host-frame consumption in the local smoke and add actual timer

@@ -172,3 +172,22 @@ fresh package staging. Do not use this resume for broader runtime changes.
     python3 scripts/record_wm15_qualification.py EXISTING_RUN
 
 This short real-clock smoke is not a multi-day soak or native acceptance.
+
+
+## WM-16 leased presentation and frame-scoped review
+
+WM-16 portable host qualification passed. Two new `host_presentation_test.exs`
+scenarios cover leases, scope selection, local clear, suspended runtime and
+pinned PID death; one `task_resumption_test.exs` scenario covers stale and
+wrong-scope frame review, unrelated-project stability, and ordinary consent.
+The existing failing-store fixture checks cache clearing. The checked-in
+local consumer uses the presentation cache and current-frame review, with
+real SQLite and Ollixir. It must emit `HOST_PRESENTATION_VERIFIED` alongside
+all existing markers. Keep the same accelerated workload, two-period
+real-clock gate and independent package checks. After all gates pass:
+
+    python3 scripts/record_wm16_qualification.py EXISTING_RUN
+
+For a fixture-only local smoke repair, the existing `--resume-local` mode
+rechecks source and retries the live and downstream gates. No actual native
+renderer, multi-day soak or runtime vision dispatch is qualified by this run.

@@ -87,6 +87,7 @@ if [[ "${2:-}" == "--resume-local" ]]; then
   grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
   grep -Fq TASK_STEP_REVIEW_VERIFIED "$RUN/local-loop.log"
   grep -Fq HOST_FRAME_VERIFIED "$RUN/local-loop.log"
+  grep -Fq HOST_PRESENTATION_VERIFIED "$RUN/local-loop.log"
 elif [[ "${2:-}" == "--resume-history" ]]; then
   # Requalify changed source; retain earlier measured fixture gates.
   for name in setup format source workload real-git local-loop; do
@@ -179,6 +180,7 @@ grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_QUESTION_ASSISTANCE_VERIFIED "$RUN/local-loop.log"
 grep -Fq TASK_STEP_REVIEW_VERIFIED "$RUN/local-loop.log"
 grep -Fq HOST_FRAME_VERIFIED "$RUN/local-loop.log"
+grep -Fq HOST_PRESENTATION_VERIFIED "$RUN/local-loop.log"
 
 fi
 

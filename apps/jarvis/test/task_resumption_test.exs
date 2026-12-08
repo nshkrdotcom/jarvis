@@ -672,6 +672,50 @@ defmodule Jarvis.TaskResumptionTest do
     end
   end
 
+  test "displayed frame review requires the current scoped token and still requires confirmation" do
+    alias Jarvis.Host.Presentation
+    {_, opts} = fixture()
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      draft_fixture(server)
+      assert {:ok, cache} = Presentation.open(server, "work", 10_000)
+      assert {:ok, :replace, cache} = Presentation.poll(cache)
+      token = cache.token
+      id = saved_step(server)
+      assert {:ok, %{"token" => other}} = Jarvis.host_frame(server, "other")
+
+      assert {:error, :stale_host_frame} =
+               Jarvis.prepare_frame_step(server, "work", other, "a", id, "wrong-scope")
+
+      assert {:ok, _} = Jarvis.create_task(server, "other", "elsewhere", "Unrelated")
+      assert {:ok, :unchanged, cache} = Presentation.poll(cache)
+      assert cache.token == token
+      assert {:ok, _} = Jarvis.create_question(server, "work", "extra", "Another?", "a")
+
+      assert {:error, :stale_host_frame, cache} = Presentation.prepare(cache, id, "stale")
+      assert cache.token == nil and cache.view == nil
+      assert {:error, :unknown_job} = Jarvis.job(server, "stale")
+      assert {:ok, :replace, cache} = Presentation.poll(cache)
+      id = saved_step(server)
+
+      assert {:ok, preview, cache} = Presentation.prepare(cache, id, "current")
+      assert {:error, :unknown_job} = Jarvis.job(server, preview.operation_id)
+      refute_receive {:read, _}, 20
+      assert :ok = Jarvis.pause(server)
+      assert {:clear, "paused", _} = Presentation.poll(cache)
+      assert {:error, _} = Jarvis.confirm(server, preview.operation_id, preview.digest)
+      refute_receive {:read, _}, 20
+
+      assert :ok = Jarvis.resume(server)
+
+      assert {:error, :stale_host_frame} =
+               Jarvis.prepare_frame_step(server, "work", cache.token, "a", id, "old-session")
+    after
+      GenServer.stop(server)
+    end
+  end
+
   test "same-clock selection round trip revokes a guarded preview and a late read" do
     {_, opts} = fixture()
     opts = Keyword.put(opts, :executor, {HeldReader, self()})

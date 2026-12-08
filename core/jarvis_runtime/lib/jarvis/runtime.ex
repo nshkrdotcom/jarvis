@@ -290,8 +290,7 @@ defmodule Jarvis.Runtime do
         else
           view = Map.fetch!(state.models, project)
 
-          current =
-            Contract.digest({:host_frame_v1, state.session, project, view["semantic_revision"]})
+          current = frame_token(state, project, view)
 
           if token == current do
             Map.merge(frame, %{"disposition" => "unchanged", "token" => current, "view" => nil})
@@ -640,6 +639,24 @@ defmodule Jarvis.Runtime do
       end
 
     {:reply, reply, state}
+  end
+
+  # Bind the review request to the same committed cut used for presentation.
+  # The ordinary preview and task-step guard remain the dispatch authority.
+  defp dispatch_call({:prepare_frame_step, project, token, task, id, operation}, from, state) do
+    state = state |> expire_sources(state.clock.()) |> refresh_models()
+
+    with :ok <- authorize_project(state, project),
+         true <- (Contract.id?(token) and byte_size(token) == 64) || {:error, :invalid_host_frame},
+         %{} = view <- state.models[project],
+         true <- frame_token(state, project, view) == token || {:error, :stale_host_frame},
+         %{"task_id" => ^task, "steps" => steps} <- view["task_steps"],
+         true <- Enum.any?(steps, &(&1["id"] == id and &1["can_prepare_review"])) do
+      dispatch_call({:prepare_task_step, project, task, id, operation}, from, state)
+    else
+      {:error, _} = error -> {:reply, error, state}
+      _ -> {:reply, {:error, :task_step_not_reviewable}, state}
+    end
   end
 
   defp dispatch_call({:prepare_task_step, project, task, id, operation}, _from, state) do
@@ -1485,6 +1502,9 @@ defmodule Jarvis.Runtime do
   defp resource_command(_, _, _, _), do: {:error, :invalid_resource_command}
 
   # Admission and confirmation ------------------------------------------------
+  defp frame_token(state, project, view),
+    do: Contract.digest({:host_frame_v1, state.session, project, view["semantic_revision"]})
+
   defp running(%{storage_ok?: false}), do: {:error, :store_unavailable}
   defp running(%{world: %{mode: :paused}}), do: {:error, :paused}
   defp running(_), do: :ok

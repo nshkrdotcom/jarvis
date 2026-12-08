@@ -19,7 +19,9 @@ This repository uses a poncho layout: one public Mix library and reusable source
 - [Architecture and host integration handoff](docs/HANDOFF.md) — implementation status, boundaries and the path to Menu Nook integration.
 
 Portable hosts can poll `Jarvis.host_frame/2-3` for an atomic scoped world
-view and cache lifecycle. See the host handoff for clear-on-revocation rules;
+view and cache lifecycle. `Jarvis.Host.Presentation` provides a leased,
+PID-bound cache and exact-frame saved-read review. See the host handoff
+for clear-on-revocation rules;
 this does not implement the separate native application.
 
 ## Developer checks

@@ -716,3 +716,48 @@ The real-clock smoke qualifies timer-driven source expiry, periodic local
 summary admission and no-new-evidence suppression over two one-minute
 periods, without manual ticks or injected time. These source assertions
 are pending host execution; they do not establish long-duration stability.
+
+
+## Leased host consumption and exact displayed-step review (WM-16)
+
+`Jarvis.Host.Presentation` is an optional serialized in-VM cache adapter,
+not another runtime, supervisor or wire protocol. The trusted host pins one
+actual local runtime PID, selects one authorized scope and polls it. Example:
+
+```elixir
+alias Jarvis.Host.Presentation
+{:ok, cache} = Presentation.open(server_pid, "work")
+{:ok, :replace, cache} = Presentation.poll(cache)
+{:ok, view, expires_at_ms} = Presentation.current(cache)
+# Render only this view, with an independent monotonic expiry timer.
+# Poll well before expiry; retain only the latest returned cache.
+```
+
+The lease defaults to two seconds (100–10000 ms allowed); its deadline is in
+BEAM monotonic milliseconds, conservatively based on poll start, not the
+wall-clock evidence timestamp. A matching still-fresh unchanged reply may
+renew the lease without replacing the view. A missing/expired view requires
+replacement. Any `{:clear, reason, cache}` poll result carries an empty cache.
+A `current/1` clear result means the host must stop rendering immediately;
+`poll/1` discards an expired payload before requesting a replacement. Local
+revocation calls `clear/1` (drops scope as well); `select/2` is an explicit
+new scope and starts empty. The host must enforce the deadline and clear on
+local pause, transport failure or loss of consent even when blocked waiting
+for a poll. Bind the native connection lifetime separately, serialize access,
+never persist display caches and reject delayed UI events from old bindings.
+A dead PID requires explicit re-open, not automatic rebinding by a name.
+The lease bounds authorized display duration only in a cooperating host.
+
+`Jarvis.prepare_frame_step(server, project, token, task, step, operation)`
+requires the exact current presentation token and a reviewable step from the
+selected task in that same frame. `Presentation.prepare(cache, step, operation)`
+uses the fresh cached frame. Both default operation to `:auto`. The runtime
+refreshes expiry and the current committed projection, checks project/token
+and displayed step atomically, then uses the existing guarded review path.
+Stale frames require a replacement and fresh user selection; no automatic
+retry. Present the returned ordinary exact preview and confirm deliberately
+using `Jarvis.confirm/3` only after user consent. Preparation alone does not
+run anything. The usual preview expiration, task guard, policy and receipt
+checks remain in force; a lost/late prepare reply can at most leave an inert
+preview, which must not be automatically confirmed. No new model tools,
+filesystem authority, store or native integration are added.

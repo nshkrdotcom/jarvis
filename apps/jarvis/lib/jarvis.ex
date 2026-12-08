@@ -130,6 +130,10 @@ defmodule Jarvis do
   def prepare_task_step(server, project, task_id, step_id, operation_id \\ :auto),
     do: call(server, {:prepare_task_step, project, task_id, step_id, operation_id})
 
+  @doc "Prepare a displayed saved-read step only from the current exact host frame; confirmation is still required."
+  def prepare_frame_step(server, project, token, task_id, step_id, operation_id \\ :auto),
+    do: call(server, {:prepare_frame_step, project, token, task_id, step_id, operation_id})
+
   @doc "Return task plans and advisory readiness, not inferred completion."
   def task_plans(server, project), do: call(server, {:task_plans, project})
 

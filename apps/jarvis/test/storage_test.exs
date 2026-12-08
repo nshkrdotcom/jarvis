@@ -219,6 +219,9 @@ defmodule Jarvis.StorageTest do
     assert {:ok, %{"disposition" => "replace", "token" => token}} =
              Jarvis.host_frame(server, "nook")
 
+    assert {:ok, display} = Jarvis.Host.Presentation.open(server, "nook", 10_000)
+    assert {:ok, :replace, display} = Jarvis.Host.Presentation.poll(display)
+
     Agent.update(agent, &%{&1 | fail: true})
     assert {:error, :store_write_failed} = Jarvis.confirm(server, "note", digest)
     assert Jarvis.snapshot(server).mode == :paused
@@ -232,6 +235,9 @@ defmodule Jarvis.StorageTest do
               "token" => nil
             }} =
              Jarvis.host_frame(server, "nook", token)
+
+    assert {:clear, "store_unavailable", display} = Jarvis.Host.Presentation.poll(display)
+    assert display.view == nil and display.token == nil
 
     assert {:error, :store_unavailable} = Jarvis.resume(server)
     assert {:ok, []} = Jarvis.list(server, "checkpoints", "nook")

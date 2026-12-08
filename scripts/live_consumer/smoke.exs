@@ -3,7 +3,7 @@
 Code.require_file(Path.join(System.fetch_env!("ROOT"), "apps/jarvis/examples/git_scan.exs"))
 
 defmodule JarvisLiveSmoke do
-  alias Jarvis.{Cognition.Route, Host.Stream}
+  alias Jarvis.{Cognition.Route, Host.Presentation, Host.Stream}
   alias Jarvis.Core.WorldModel.{Context, Query}
   alias Jarvis.Store.SQLite
 
@@ -131,8 +131,9 @@ defmodule JarvisLiveSmoke do
 
         true = draft_id == draft["id"]
 
-        {:ok, %{"disposition" => "replace", "view" => shown}} =
-          Jarvis.host_frame(server, @project)
+        {:ok, display} = Presentation.open(server, @project, 10_000)
+        {:ok, :replace, display} = Presentation.poll(display)
+        {:ok, shown, _} = Presentation.current(display)
 
         steps = shown["task_steps"]
         Enum.each(steps["evidence_ids"], fn id -> {:ok, [_]} = Query.resolve(shown, [id]) end)
@@ -140,7 +141,7 @@ defmodule JarvisLiveSmoke do
         %{"id" => step_id, "can_prepare_review" => true, "target" => %{"plan_id" => ^draft_id}} =
           Enum.find(steps["steps"], &(&1["kind"] == "review_saved_read"))
 
-        {:ok, read} = Jarvis.prepare_task_step(server, @project, "task", step_id, "read-doc")
+        {:ok, read, _display} = Presentation.prepare(display, step_id, "read-doc")
         {:error, :unknown_job} = Jarvis.job(server, "read-doc")
         {:ok, %{status: :accepted}} = Jarvis.confirm(server, "read-doc", read.digest)
         resource = await(server, "interpret_resource")
@@ -223,11 +224,19 @@ defmodule JarvisLiveSmoke do
 
       true = next_token != frame_token
       true = restored["task_steps"] == Map.delete(steps, "evidence")
+      {:ok, display} = Presentation.open(server, @project, 10_000)
+      {:ok, :replace, display} = Presentation.poll(display)
+      {:ok, presented, _} = Presentation.current(display)
+      true = presented["semantic_revision"] == restored["semantic_revision"]
       :ok = Jarvis.pause(server)
 
       {:ok, %{"disposition" => "clear", "reason" => "paused", "view" => nil}} =
         Jarvis.host_frame(server, @project, next_token)
 
+      {:clear, "paused", display} = Presentation.poll(display)
+      true = is_nil(display.view) and is_nil(display.token)
+      {:clear, :no_scope, _} = display |> Presentation.clear() |> Presentation.poll()
+      IO.puts("HOST_PRESENTATION_VERIFIED")
       IO.puts("HOST_FRAME_VERIFIED")
       IO.puts("TASK_STEP_REVIEW_VERIFIED")
       IO.puts("TASK_QUESTION_ASSISTANCE_VERIFIED")
