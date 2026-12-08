@@ -43,7 +43,7 @@ flowchart LR
   automatic session review is declined while this route is selected; manual
   review/briefing still works. A host must integrate this setting deliberately.
 - A new closed episode of at least one second, with an intact authorized source
-  binding and ordinary idle/workspace boundary, or a material verified scan,
+  binding and ordinary idle/workspace/task boundary, or a material verified scan,
   can trigger automatic interpretation. Interrupted, gap, lock, pause and
   disconnect boundaries do not trigger episode cognition. Queue cap 32, one
   background worker, one newest queued item per project/purpose, 60-second
@@ -138,3 +138,72 @@ active history. Logical deletion is not forensic erasure or backup deletion.
 The initial model still cannot know the actual task or file from coarse activity.
 No automated file acquisition, visual/audio observation, general autonomous
 planning, arbitrary commands, or model-written facts are implemented.
+
+
+## Explicit goals, tasks, questions and correction (WM-03)
+
+These trusted host calls add deliberate user assertions; model output cannot
+invoke them. The host owns user identity, authority and UI. Each record is
+project-scoped, with bounded text, opaque IDs, and an optimistic revision.
+
+```elixir
+{:ok, goal} = Jarvis.create_goal(jarvis, "work", "release", "Finish release")
+{:ok, task} = Jarvis.create_task(jarvis, "work", "compile", "Compile sources", goal["id"])
+{:ok, _} = Jarvis.select_task(jarvis, "work", task["id"])
+
+# Subsequent authorized Stream samples use the explicitly selected context.
+# This is not a claim that the task is actually being performed.
+{:ok, question} = Jarvis.create_question(jarvis, "work", "tests", "Did tests pass?", task["id"])
+{:ok, _} = Jarvis.revise_question(jarvis, "work", question["id"], question["revision"], %{
+  "status" => "resolved", "resolution" => "User confirmed the test results"
+})
+{:ok, _} = Jarvis.revise_task(jarvis, "work", task["id"], task["revision"], %{
+  "description" => "Compile sources", "status" => "completed", "progress" => "User confirmed completion"
+})
+{:ok, intent} = Jarvis.intent(jarvis, "work")
+{:ok, recall} = Jarvis.recall(jarvis, "work")
+```
+
+- Goal statuses: `active`, `deferred`, `completed`, `abandoned`. Goal edit
+  requires exactly `description`, `status`.
+- Task statuses: `accepted`, `active`, `blocked`, `deferred`, `completed`,
+  `abandoned`. Task edit requires `description`, `status`, `progress` (nil or
+  bounded text); goal membership fixed at creation. Only accepted, active or
+  blocked tasks selectable. Selection and status are independent; selection
+  does not infer progress. `select_task/3` with nil clears it. Completing or
+  deferring selected task clears selection. Goals/tasks may be explicitly
+  revised again, including reopening; no automatic lifecycle claim.
+- Questions: `open`, `resolved`, `deferred`. Revision requires exactly
+  `status`, `resolution`; resolved requires user text, otherwise nil. Optional
+  task link fixed at creation. The deterministic scan question still uses
+  the existing reviewed scan loop. Explicit user questions do not invoke
+  tools; model-generated questions and general acquisition planning pending.
+- Changing selected task or changing its task/goal record cuts existing
+  active intervals at last observed time, records old frozen `task_context`,
+  and waits for a fresh source sample. A task boundary is eligible for the
+  existing background interpretation policy, subject to its same minimum
+  duration, binding, cooldown, queue and local route rules. No retagging of
+  prior activity or manufactured elapsed time. On restart, durable selection
+  remains user context while environmental state is unknown until fresh
+  binding. Project review sessions are project-level, not task-specific.
+- `world_model` has bounded `intent` and evidence/relations reflecting user
+  assertions. `intent/2` exposes all bounded project intent rows. `recall`
+  adds `continuation`; explicit local `brief_world` receives bounded relevant
+  goal/task/question/correction evidence and historical selected context.
+  Existing `brief_project` disclosure does not include new task text.
+- `correct_interpretation/4` takes a retained accepted interpretation ID and
+  user text. `revise_correction/5` takes expected correction revision and text.
+  A corrected record appears as `superseded` in the view and is not included
+  as active commentary in future world briefings. Original interpretation
+  remains historical, not a fact; correction is user-asserted evidence.
+- `forget_intent(server, project, collection, id)` accepts `"goals"`,
+  `"tasks"`, `"questions"`, requires pause and rejects dependents or selected
+  tasks. Deleting task scrubs its frozen context and prunes affected model
+  knowledge; `clear_history` leaves independent user intent, `forget_project`
+  removes it. Correction records are pruned with the original interpretation.
+  These are logical deletion semantics, not guaranteed forensic erasure.
+- Storage is additive within schema 1. No new storage engine; old ledgers
+  default to empty intent collections. Limits are global: 128 goals, 256
+  tasks, 128 questions, 128 corrections. Goal/task/question edits retain the
+  latest record; frozen episodes preserve historical selected revisions. No
+  general full revision history for unselected user records yet.

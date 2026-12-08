@@ -43,6 +43,58 @@ defmodule Jarvis do
   def world_scan_proposal(server, project, operation_id),
     do: call(server, {:world_scan_proposal, project, operation_id})
 
+  @doc "Return bounded user-established goals, tasks, questions and corrections."
+  def intent(server, project), do: call(server, {:intent, project})
+
+  @doc "Create an explicit user goal. These trusted calls never dispatch tools."
+  def create_goal(server, project, id, description),
+    do: intent_command(server, project, {:create, "goals", id, %{"description" => description}})
+
+  def revise_goal(server, project, id, revision, fields),
+    do: intent_command(server, project, {:revise, "goals", id, revision, fields})
+
+  def create_task(server, project, id, description, goal_id \\ nil),
+    do:
+      intent_command(server, project, {
+        :create,
+        "tasks",
+        id,
+        %{"description" => description, "goal_id" => goal_id}
+      })
+
+  def revise_task(server, project, id, revision, fields),
+    do: intent_command(server, project, {:revise, "tasks", id, revision, fields})
+
+  @doc "Select or clear user-declared task context; close prior activity before changing it."
+  def select_task(server, project, task_id),
+    do: intent_command(server, project, {:select, task_id})
+
+  def create_question(server, project, id, text, task_id \\ nil),
+    do:
+      intent_command(server, project, {
+        :create,
+        "questions",
+        id,
+        %{"text" => text, "task_id" => task_id}
+      })
+
+  def revise_question(server, project, id, revision, fields),
+    do: intent_command(server, project, {:revise, "questions", id, revision, fields})
+
+  @doc "Supersede an accepted model interpretation with explicit user correction."
+  def correct_interpretation(server, project, id, text),
+    do: intent_command(server, project, {:correct, id, text})
+
+  def revise_correction(server, project, id, revision, text),
+    do: intent_command(server, project, {:revise, "corrections", id, revision, %{"text" => text}})
+
+  @doc "Forget a goal, task or question; reject live selection or dependent records."
+  def forget_intent(server, project, collection, id),
+    do: intent_command(server, project, {:forget, collection, id})
+
+  defp intent_command(server, project, command),
+    do: call(server, {:intent_command, project, command})
+
   @doc "Return bounded, durable closed activity intervals, newest first."
   def activity_history(server, project), do: call(server, {:activity_history, project})
   @doc "Bounded semantic sessions, newest first. No raw input is retained."

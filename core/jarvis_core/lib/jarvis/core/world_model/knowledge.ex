@@ -1,7 +1,7 @@
 defmodule Jarvis.Core.WorldModel.Knowledge do
   @moduledoc "Bounded durable interpretation lifecycle and material scan history. No model output grants authority."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Evidence, Interpretation}
+  alias Jarvis.Core.WorldModel.{Evidence, Intent, Interpretation}
 
   @limit 256
   @scan_limit 128
@@ -46,19 +46,25 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     Contract.keys?(row, ~w(id kind project_id record_id observed_at_ms data)) and
       row["kind"] == kind and Contract.id?(row["project_id"]) and
       Contract.id?(row["record_id"]) and Contract.utc_ms?(row["observed_at_ms"]) and
-      valid_data?(kind, row["data"]) and
+      valid_data?(kind, row["data"], row["project_id"]) and
       row["id"] == Contract.digest(Map.delete(row, "id"))
   end
 
-  defp valid_data?("project_scan", data),
+  defp valid_data?("project_scan", data, _project),
     do: Contract.keys?(data, ["facts"]) and Jarvis.Core.Ledger.valid_scan?(data["facts"])
 
-  defp valid_data?("activity_episode", data) do
-    Contract.keys?(data, ~w(source_id started_at_ms ended_at_ms duration_ms reason)) and
+  defp valid_data?("activity_episode", data, project) do
+    is_map(data) and
+      Contract.keys?(
+        Map.delete(data, "task_context"),
+        ~w(source_id started_at_ms ended_at_ms duration_ms reason)
+      ) and
+      (not Map.has_key?(data, "task_context") or
+         Intent.valid_context?(data["task_context"], project)) and
       Contract.id?(data["source_id"]) and Contract.utc_ms?(data["started_at_ms"]) and
       Contract.utc_ms?(data["ended_at_ms"]) and data["ended_at_ms"] >= data["started_at_ms"] and
       is_integer(data["duration_ms"]) and data["duration_ms"] >= 0 and
-      data["reason"] in ~w(idle session_inactive workspace_changed)
+      data["reason"] in ~w(idle session_inactive workspace_changed task_changed)
   end
 
   defp valid_context?(context) do
@@ -84,7 +90,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       row["project_id"],
       row["id"],
       row["ended_at_ms"],
-      Map.take(row, ~w(source_id started_at_ms ended_at_ms duration_ms reason))
+      Map.take(row, ~w(source_id started_at_ms ended_at_ms duration_ms reason task_context))
     )
   end
 

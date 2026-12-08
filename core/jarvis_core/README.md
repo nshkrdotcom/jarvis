@@ -20,3 +20,7 @@ contexts, retained interpretation records and their recovery/retention rules.
 `WorldModel.Interpretation` validates schema and citations; model prose remains
 separate from deterministic assertions. Scan questions are derived from
 committed evidence and reviewed operation metadata. All domain logic is pure.
+
+`WorldModel.Intent` reduces bounded user-established goals, tasks, questions
+and corrections; selected context is frozen into observed episodes by the
+runtime. No model-written task completion or execution authority.

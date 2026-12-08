@@ -4,7 +4,7 @@ defmodule Jarvis.Runtime do
   alias Jarvis.{Capability, Command, Contract}
   alias Jarvis.Core.{Ledger, Policy, Review, Workflow, World, WorldModel}
   alias Jarvis.Cognition
-  alias Jarvis.Core.WorldModel.Knowledge
+  alias Jarvis.Core.WorldModel.{Intent, Knowledge}
   alias Jarvis.Cognition.{Request, Route}
 
   @approval_ms 60_000
@@ -340,6 +340,41 @@ defmodule Jarvis.Runtime do
            do: WorldModel.Assistance.propose_scan(world_model(state, project), id)
 
     {:reply, reply, state}
+  end
+
+  defp dispatch_call({:intent, project}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable} do
+      {:reply, {:ok, Intent.view(state.ledger, project)}, state}
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:intent_command, project, command}, _from, state) do
+    state = expire_sources(state, state.clock.())
+
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable},
+         true <-
+           (not match?({:forget, _, _}, command) or state.world.mode == :paused) ||
+             {:error, :pause_required},
+         {:ok, ledger, value} <- Intent.apply(state.ledger, project, command, state.wall.()) do
+      # Task selection and changes to its frozen text/revision are atomic with
+      # the old interval closure. No interval is retroactively re-attributed.
+      if Intent.context(state.ledger, project) == Intent.context(ledger, project) do
+        reply_commit(state, ledger, {:ok, value})
+      else
+        world = World.cut_context(state.world, project, state.clock.())
+
+        case update_world(state, world, ledger) do
+          {:ok, next} -> {:reply, {:ok, value}, schedule(next)}
+          {:error, next} -> {:reply, {:error, :store_write_failed}, next}
+        end
+      end
+    else
+      error -> {:reply, error, state}
+    end
   end
 
   defp dispatch_call({:activity_history, project}, _from, state) do
@@ -814,6 +849,7 @@ defmodule Jarvis.Runtime do
         |> update_in(["episodes"], &Enum.reject(&1, fn e -> e["project_id"] == project end))
         |> forget_review_records(project)
         |> Knowledge.forget(project)
+        |> Intent.forget(project)
         |> update_in(["jobs"], fn jobs ->
           Map.new(jobs, fn {id, job} ->
             if job["project_id"] == project,
@@ -2099,7 +2135,16 @@ defmodule Jarvis.Runtime do
         do: put_in(projection, ["facts", "scan_stale"], true),
         else: projection
 
-    Map.put(projection, "focus", %{"state" => focus_state, "sources" => focus})
+    intent = Intent.view(state.ledger, id)
+
+    projection
+    |> Map.put("focus", %{"state" => focus_state, "sources" => focus})
+    |> Map.put("continuation", %{
+      "selected" => intent["selected"],
+      "tasks" => Enum.take(intent["tasks"], 8),
+      "open_questions" =>
+        intent["questions"] |> Enum.filter(&(&1["status"] == "open")) |> Enum.take(8)
+    })
   end
 
   defp expire_sources(state, now) do
@@ -2124,7 +2169,9 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  defp update_world(state, world) do
+  defp update_world(state, world), do: update_world(state, world, state.ledger)
+
+  defp update_world(state, world, base_ledger) do
     new = Enum.take_while(world.episodes, &(&1 not in state.world.episodes))
 
     episodes =
@@ -2138,10 +2185,11 @@ defmodule Jarvis.Runtime do
           "duration_ms" => Jarvis.Episode.duration_ms(e),
           "reason" => Atom.to_string(e.reason)
         }
+        |> Intent.attach(state.ledger, e.project_id)
       end)
 
     ledger =
-      update_in(state.ledger, ["episodes"], &Enum.take(episodes ++ &1, world.episode_limit))
+      update_in(base_ledger, ["episodes"], &Enum.take(episodes ++ &1, world.episode_limit))
 
     open = if world.episode_limit == 0, do: %{}, else: open_boundaries(state, world)
     ledger = Map.put(ledger, "open_focus", open)
@@ -2202,6 +2250,7 @@ defmodule Jarvis.Runtime do
               "duration_ms" => max(0, stream.last_seen_at_ms - stream.started_at_ms),
               "reason" => "incomplete"
             }
+            |> Intent.attach(state.ledger, stream.project_id)
           end
 
         Map.put(acc, id, marker)
@@ -2220,7 +2269,7 @@ defmodule Jarvis.Runtime do
         do: Knowledge.prune(ledger),
         else: ledger
 
-    next = Ledger.bump(ledger)
+    next = ledger |> Intent.prune() |> Ledger.bump()
 
     case state.store.save(state.store_ref, state.ledger["revision"], next) do
       {:ok, store_ref} -> {:ok, %{state | ledger: next, store_ref: store_ref}}
@@ -2381,7 +2430,7 @@ defmodule Jarvis.Runtime do
       episodes =
         for row <- Enum.reverse(state.ledger["episodes"]),
             not MapSet.member?(old_episodes, row["id"]),
-            row["reason"] in ~w(idle session_inactive workspace_changed),
+            row["reason"] in ~w(idle session_inactive workspace_changed task_changed),
             row["duration_ms"] >= @min_episode_ms,
             source = row["source_id"],
             stream = state.world.streams[source],

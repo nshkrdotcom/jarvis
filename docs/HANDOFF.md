@@ -8,7 +8,7 @@ scheduler supersedes the earlier on-demand-only model; prior host integration
 claims below are historical, not qualification of this iteration. Menu Nook is
 out of scope for the current isolated Ubuntu buildout.
 
-The current revision adds the [world-model first slice](WORLD_MODEL.md) on
+The historical revision described below adds the [world-model first slice](WORLD_MODEL.md) on
 baseline `b3b3d6fbecd624db57ab19f25a5e4dc1e0257a16`, which already includes
 host stream and session review changes. This handoff retains earlier host
 integration guidance; historical host status is not fresh qualification.

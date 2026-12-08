@@ -103,6 +103,19 @@ defmodule Jarvis.Core.World do
 
   def resume(world), do: %{world | mode: :running}
 
+  @doc "End selected-context intervals at the last observation; require a fresh activity sample."
+  def cut_context(world, project, now) do
+    Enum.reduce(world.streams, world, fn {id, stream}, acc ->
+      if stream.project_id == project and stream.generation != nil do
+        acc
+        |> close(id, stream, stream.last_seen_at_ms || now, :task_changed)
+        |> put(id, %{stream | started_at_ms: nil, engaged: nil, semantic_at_ms: now})
+      else
+        acc
+      end
+    end)
+  end
+
   def command(world, command) do
     with :ok <- Policy.command(command, world.projects) do
       case command.kind do

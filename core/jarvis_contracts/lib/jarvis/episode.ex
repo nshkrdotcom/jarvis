@@ -13,6 +13,7 @@ defmodule Jarvis.Episode do
           | :disconnect
           | :paused
           | :reconnect
+          | :task_changed
           | :idle
   @type t :: %__MODULE__{
           source_id: String.t(),

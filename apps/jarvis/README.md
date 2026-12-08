@@ -16,6 +16,14 @@ Jarvis owns deterministic orchestration, structured project state, private
 memory, capability policy and durable operations. Language models are optional
 cognitive coprocessors. They return commentary and typed drafts, never authority.
 
+The world model also maintains material project changes and optional automatic
+local interpretation. Explicit user goals, tasks and unresolved questions can
+be retained; selected task context is frozen into subsequent activity
+intervals without claiming actual work. User corrections supersede prior
+model commentary. Use `Jarvis.intent/2`, `create_goal/4`, `create_task/4,5`,
+`select_task/3`, `revise_task/5`, `create_question/4,5`, `revise_question/5`
+and `correct_interpretation/4`. The host owns authorization and presentation.
+
 The first vertical slice is project briefing and resumption: pin a registered
 project, observe coarse activity, retrieve branch and working-tree counts, save a
 checkpoint, schedule a reminder, and request a local-model briefing. A reviewed

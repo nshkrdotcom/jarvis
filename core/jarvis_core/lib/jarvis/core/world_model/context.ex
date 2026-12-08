@@ -10,7 +10,8 @@ defmodule Jarvis.Core.WorldModel.Context do
     current_scan = Enum.filter(view["evidence"], &(&1["id"] in scan["evidence_ids"]))
 
     selected =
-      for kind <- ~w(enrollment activity_episode review_session checkpoint reminder),
+      for kind <-
+            ~w(enrollment activity_episode review_session checkpoint reminder task_selection user_goal user_task user_question user_correction),
           row = latest(view["evidence"], kind),
           do: row
 
@@ -22,7 +23,7 @@ defmodule Jarvis.Core.WorldModel.Context do
     interpretations =
       view
       |> Map.get("interpretations", [])
-      |> Enum.filter(&(&1["status"] == "accepted"))
+      |> Enum.filter(&(&1["status"] == "accepted" and is_nil(&1["correction"])))
       |> Enum.take(3)
 
     supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
@@ -34,7 +35,7 @@ defmodule Jarvis.Core.WorldModel.Context do
       "evidence" => selected,
       "interpretations" =>
         Enum.map(interpretations, &Map.take(&1, ~w(id basis route result settled_at_ms))),
-      "questions" => view["questions"]
+      "questions" => Enum.take(view["questions"], 8)
     }
   end
 

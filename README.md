@@ -13,7 +13,7 @@ A platform-independent cognitive runtime for Elixir applications. Jarvis keeps d
 This repository uses a poncho layout: one public Mix library and reusable source components.
 
 - [Jarvis library](apps/jarvis/README.md) — API, quick start and architecture.
-- [World-model architecture and operating loop](docs/WORLD_MODEL.md) — continuous maintenance, local interpretation, reviewed acquisition and recall.
+- [World-model architecture and operating loop](docs/WORLD_MODEL.md) — continuous maintenance, local interpretation, explicit task context, reviewed acquisition and recall.
 - [Living world-model status / next handoff](docs/WORLD_MODEL_STATUS.md) — scope coverage, actual evidence, pending work and iteration protocol.
 - [Qualification and build status](docs/QUALIFICATION.md) — source verification and outstanding runtime checks.
 - [Architecture and host integration handoff](docs/HANDOFF.md) — implementation status, boundaries and the path to Menu Nook integration.
@@ -36,8 +36,9 @@ checks formatting, compiles with warnings as errors, and runs the suite.
 `mix quality --release` also compiles in production mode.
 
 Weld verifies the self-contained package produced by the staging script. Give
-Weld its own fresh stage outside the Git checkout. Weld resolves the staged
-lock itself, so run manual staged builds in a separate directory.
+Weld its own fresh stage outside the Git checkout. The stage starts with the
+application lock; staged development dependencies resolve in that stage.
+Give manual build/Hex and Weld separate fresh stages.
 
 ```sh
 stage_dir="$(mktemp -d)/jarvis"

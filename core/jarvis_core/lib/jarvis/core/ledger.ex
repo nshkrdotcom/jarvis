@@ -1,7 +1,7 @@
 defmodule Jarvis.Core.Ledger do
   @moduledoc "Pure durable records. JSON-safe data only; no paths, credentials, prompts or source generations."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.Knowledge
+  alias Jarvis.Core.WorldModel.{Intent, Knowledge}
   @max_records 2048
   @max_jobs 4096
   @collections ~w(projects checkpoints reminders workflows jobs receipts outbox)
@@ -17,11 +17,12 @@ defmodule Jarvis.Core.Ledger do
       "world_knowledge" => %{},
       "scan_history" => []
     })
+    |> Intent.normalize()
   end
 
   # Existing schema-1 profiles migrate additively at the next atomic commit.
   def normalize(data) when is_map(data),
-    do: data |> Map.put_new("review_sessions", %{}) |> Knowledge.normalize()
+    do: data |> Map.put_new("review_sessions", %{}) |> Knowledge.normalize() |> Intent.normalize()
 
   def normalize(data), do: data
 
@@ -31,10 +32,10 @@ defmodule Jarvis.Core.Ledger do
     Contract.keys?(
       data,
       @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history)
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent)
     ) and
       data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
-      Knowledge.valid?(data) and
+      Knowledge.valid?(data) and Intent.valid?(data) and
       is_integer(data["revision"]) and data["revision"] >= 0 and
       Enum.all?(@collections, fn k ->
         is_map(data[k]) and not is_struct(data[k]) and map_size(data[k]) <= @max_jobs
@@ -100,7 +101,9 @@ defmodule Jarvis.Core.Ledger do
       Contract.id?(row["id"]) and Contract.id?(row["project_id"]) and
         Contract.id?(row["source_id"]) and Contract.utc_ms?(row["started_at_ms"]) and
         Contract.utc_ms?(row["ended_at_ms"]) and is_integer(row["duration_ms"]) and
-        row["duration_ms"] >= 0
+        row["duration_ms"] >= 0 and
+        (not Map.has_key?(row, "task_context") or
+           Intent.valid_context?(row["task_context"], row["project_id"]))
 
   defp valid_episode?(_), do: false
 
@@ -177,7 +180,7 @@ defmodule Jarvis.Core.Ledger do
           else: acc
       end)
 
-    data |> Knowledge.recover(now) |> Knowledge.prune()
+    data |> Knowledge.recover(now) |> Knowledge.prune() |> Intent.prune()
   end
 
   def valid_scan?(facts) do

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add durable user goals, tasks, questions and revision-bound corrections.
+- Freeze selected task context into activity; cut intervals on context changes.
+- Include intentional state in world views and local recall; keep legacy
+  disclosure scope and prune dependent knowledge on task deletion.
+- Preserve staged lockfile inventory for Weld verification.
+
 - Maintain scoped semantic world views and a bounded cursor-based change feed.
 - Add opt-in local structured episode/scan interpretation, bounded attention,
   evidence-linked durable knowledge, retention and restart cancellation.
