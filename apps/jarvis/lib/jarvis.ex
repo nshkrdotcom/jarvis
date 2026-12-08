@@ -32,6 +32,18 @@ defmodule Jarvis do
   @doc "Inspect selected background route, admitted attention and retention status."
   def world_status(server), do: call(server, :world_status)
 
+  @doc "Prepare metadata for one explicitly selected host image; never capture or dispatch pixels."
+  def prepare_visual_selection(server, source, generation, project, descriptor),
+    do: call(server, {:prepare_visual_selection, source, generation, project, descriptor})
+
+  @doc "Confirm the exact selection once. The inert receipt grants no inference or capture authority."
+  def confirm_visual_selection(server, source, id, digest),
+    do: call(server, {:confirm_visual_selection, source, id, digest})
+
+  @doc "Discard an unconfirmed visual selection without affecting other previews."
+  def discard_visual_selection(server, source, id),
+    do: call(server, {:discard_visual_selection, source, id})
+
   @doc "Trusted host opt-in to future automatic local interpretation; nil disables and cancels it."
   def configure_background(server, route_id), do: call(server, {:configure_background, route_id})
 

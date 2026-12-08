@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add bounded source-bound visual selection review, exact byte-descriptor
+  binding and volatile one-shot inert confirmation. Revoke on material source
+  or context changes, pause and expiry; no pixel transport or persistence.
+- Add a synthetic-only local Ollixir vision probe and explicit verification
+  of the pinned text-only Inference boundary. No runtime vision route.
+
 - Add explicit revision-controlled periodic local history synthesis, with
   durable evaluation cursors and atomic admission into the existing ledger.
 - Suspend on pause or route mismatch, coalesce missed periods, skip unchanged

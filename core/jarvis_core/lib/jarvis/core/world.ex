@@ -71,13 +71,16 @@ defmodule Jarvis.Core.World do
 
       before = semantic_source(s)
       {world, s} = apply_observation(world, id, s, observation, now)
-      semantic_at = if before == semantic_source(s), do: s.semantic_at_ms || now, else: now
+      unchanged? = before == semantic_source(s)
+      semantic_at = if unchanged?, do: s.semantic_at_ms || now, else: now
+      semantic_sequence = if unchanged?, do: s.semantic_sequence, else: observation.sequence
 
       s = %{
         s
         | last_sequence: observation.sequence,
           last_seen_at_ms: now,
-          semantic_at_ms: semantic_at
+          semantic_at_ms: semantic_at,
+          semantic_sequence: semantic_sequence
       }
 
       {:ok, put(world, id, s)}
@@ -191,6 +194,7 @@ defmodule Jarvis.Core.World do
       last_sequence: 0,
       last_seen_at_ms: nil,
       semantic_at_ms: nil,
+      semantic_sequence: 0,
       missing: 0,
       session: :unknown,
       project_id: nil,

@@ -13,7 +13,8 @@ defmodule Jarvis.Runtime do
     Knowledge,
     Planning,
     ResourceHistory,
-    Resources
+    Resources,
+    VisualSelection
   }
 
   alias Jarvis.Cognition.{Request, Route}
@@ -90,6 +91,7 @@ defmodule Jarvis.Runtime do
         enabled: enabled,
         auto_scan?: auto_scan,
         previews: %{},
+        visual_selections: %{},
         runs: %{},
         active: %{},
         results: %{},
@@ -313,6 +315,56 @@ defmodule Jarvis.Runtime do
     }
 
     {:reply, reply, state}
+  end
+
+  defp dispatch_call(
+         {:prepare_visual_selection, source, generation, project, descriptor},
+         _from,
+         state
+       ) do
+    now = state.clock.()
+    state = expire_sources(state, now)
+
+    with :ok <- running(state),
+         :ok <- VisualSelection.validate(descriptor),
+         {:ok, binding} <-
+           VisualSelection.binding(state.world, state.ledger, source, generation, project) do
+      entry =
+        VisualSelection.prepare(nonce(), source, generation, project, descriptor, binding, now)
+
+      selections = Map.put(state.visual_selections, source, entry)
+      {:reply, {:ok, entry.public}, schedule(%{state | visual_selections: selections})}
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:confirm_visual_selection, source, id, digest}, _from, state) do
+    now = state.clock.()
+    state = expire_sources(state, now)
+
+    with :ok <- running(state),
+         %{public: %{"id" => ^id, "digest" => ^digest}} = entry <-
+           state.visual_selections[source],
+         true <- VisualSelection.current?(entry, state.world, state.ledger, now) do
+      next = %{state | visual_selections: Map.delete(state.visual_selections, source)}
+      receipt = Map.put(entry.public, "status", "selection_confirmed")
+      {:reply, {:ok, receipt}, schedule(next)}
+    else
+      {:error, _} = error -> {:reply, error, state}
+      _ -> {:reply, {:error, :invalid_visual_selection}, state}
+    end
+  end
+
+  defp dispatch_call({:discard_visual_selection, source, id}, _from, state) do
+    case state.visual_selections[source] do
+      %{public: %{"id" => ^id}} ->
+        next = %{state | visual_selections: Map.delete(state.visual_selections, source)}
+        {:reply, :ok, schedule(next)}
+
+      _ ->
+        {:reply, {:error, :invalid_visual_selection}, state}
+    end
   end
 
   defp dispatch_call({:configure_background, route_id}, _from, state) do
@@ -2811,6 +2863,7 @@ defmodule Jarvis.Runtime do
          active: %{},
          runs: %{},
          previews: %{},
+         visual_selections: %{},
          results: %{},
          result_order: [],
          review_candidates: %{},
@@ -2836,9 +2889,11 @@ defmodule Jarvis.Runtime do
       |> collect_attention(before)
       |> start_attention()
       |> start_periodic_history()
+      |> prune_visual_selections()
       |> refresh_models()
 
-    if next.attention != before.attention or
+    if next.visual_selections != before.visual_selections or
+         next.attention != before.attention or
          (next.attention != [] and next.active != before.active) or
          next.ledger["history_schedules"] != before.ledger["history_schedules"] or
          (map_size(next.ledger["history_schedules"]) > 0 and
@@ -3290,6 +3345,17 @@ defmodule Jarvis.Runtime do
     end
   end
 
+  defp prune_visual_selections(state) do
+    now = state.clock.()
+
+    selections =
+      Map.filter(state.visual_selections, fn {_, entry} ->
+        state.storage_ok? and VisualSelection.current?(entry, state.world, state.ledger, now)
+      end)
+
+    %{state | visual_selections: selections}
+  end
+
   defp maintenance(state) do
     now = state.clock.()
     state = %{state | previews: Map.reject(state.previews, fn {_, p} -> p.expires <= now end)}
@@ -3336,6 +3402,7 @@ defmodule Jarvis.Runtime do
             is_integer(s.resource_seen_at_ms),
             do: max(0, s.resource_seen_at_ms + state.ttl - now)
           ) ++
+          Enum.map(state.visual_selections, fn {_, entry} -> max(0, entry.expires - now) end) ++
           for {_, p} <- state.previews, do: max(0, p.expires - now)
 
       token = make_ref()

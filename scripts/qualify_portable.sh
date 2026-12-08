@@ -26,6 +26,12 @@ gate() {
 }
 
 
+if [[ "${2:-}" == "--resume-visual" ]]; then
+  for name in setup format source workload real-git local-loop history-summary weld hex; do
+    grep -qx "$name: PASS" "$RUN/summary.txt"
+  done
+  sha256sum -c "$RUN/locks.sha256"
+else
 if [[ "${2:-}" == "--resume-history" ]]; then
   # Requalify changed source; retain earlier measured fixture gates.
   for name in setup format source workload real-git local-loop; do
@@ -35,7 +41,7 @@ if [[ "${2:-}" == "--resume-history" ]]; then
   RETRY="$(mktemp -d "$RUN/history-retry.XXXXXXXX")"
   cp "$RUN/history-summary.log" "$RETRY/previous.log"
   export HISTORY_PROFILE="$RETRY/profile"
-  gate format-repair mix format
+  gate format-repair bash -euo pipefail -c 'mix format; cd apps/jarvis; mix format'
   gate source-repair mix quality --release
 else
   export HISTORY_PROFILE="$RUN/history-profile"
@@ -63,7 +69,7 @@ PY
 
 
 gate setup mix setup --locked
-gate format mix format
+gate format bash -euo pipefail -c 'mix format; cd apps/jarvis; mix format'
 git diff --check
 gate source mix quality --release
 
@@ -114,6 +120,9 @@ gate hex bash -euo pipefail -c '
   mix hex.build
   sha256sum jarvis-*.tar
 '
+fi
+
+gate visual-boundary python3 scripts/qualify_visual_probe.py "$RUN"
 sha256sum -c "$RUN/locks.sha256"
 git diff --check
 printf '\n========== PORTABLE QUALIFICATION COMPLETE ==========\n'

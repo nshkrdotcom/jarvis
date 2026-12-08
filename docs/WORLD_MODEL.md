@@ -536,3 +536,41 @@ last retained summary status. `world_status/1` includes enrolled schedule
 rows. These are operational metadata, not semantic facts or evidence. The
 ordinary world-model projection and context do not treat schedule progress as
 user work. No new reads, tool grants, cloud route, or visual capture.
+
+
+## Selected visual context boundary (WM-10)
+
+A host can prepare `Jarvis.prepare_visual_selection/5` only on a current
+active, engaged source bound to an enrolled project. The descriptor is an
+exact string-keyed map with `sha256` (lowercase 64-hex), `media_type`
+(`image/png`), `width`, `height` (1–2048), and `bytes` (1–2097152). It is a
+trusted host report, not proof of valid PNG decoding. The host minimizes and
+validates the image locally, displays the exact selection and uses
+`Jarvis.Core.WorldModel.VisualSelection.matches_image?/2` on its own bytes.
+Do not send bytes or a path to Jarvis. Do not capture automatically.
+
+The owner permits one pending selection per source for 30 seconds. A preview
+is content-bound to the descriptor, generation, material source state and
+sequence, current task and any current resource revision. Replacement,
+source gap/disconnect, idle, lock, task or resource revision change, pause,
+expiry and restart invalidate it. The material sequence detects change and
+return even within a batch at the same clock value. Unchanged observations
+refresh freshness without replacing the preview.
+
+`Jarvis.confirm_visual_selection/4` consumes the matching preview and
+returns an inert receipt (`dispatchable: false`); `discard_visual_selection/3`
+revokes a pending selection. These calls do not write the ledger, capture or
+send an image, grant a capability, or add a visual observation to recall.
+They are not a substitute for a future exact outbound-disclosure review.
+
+Inference 0.6.0 is text-only at the message boundary and the Ollixir adapter
+encodes only role/content. See the pinned public source:
+- https://github.com/nshkrdotcom/inference/blob/v0.6.0/apps/inference/lib/inference/message.ex
+- https://github.com/nshkrdotcom/inference/blob/v0.6.0/apps/inference/lib/inference/adapters/ollixir.ex
+
+The separate qualification script probes only generated PNG color panels with
+Ollixir in the existing consumer. It may establish a usable local model, not
+an approved Jarvis multimodal route. A future release must add explicit image
+transport, route qualification, reviewed bounded worker dispatch, cancellation,
+raw-image lifetime and evidence-linked validation before admitting any visual
+context. No selected visual evidence is durable in WM-10.

@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-09 | 2026-12-08 | portable Jarvis | portable fixture qualified**
+**WM-10 | 2026-12-08 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -11,14 +11,13 @@ of scope for this portable series.
 
 ## 1. Baseline and working process
 
-- Input `jarvis-20261208-124029.zip`, archive commit
-  `24720fa4f7fa7215b258fdac4e1780bd92282b3e`, reconstructed Git tree
-  `39b2c10dd35e7fbc9cf8d11f60da9863f4bc91f7`. The included WM-08 host
-  record and supplied console log confirm 59 tests passed, one excluded,
-  real Git (3 passed), actual local episode/scan/resource regression and
-  historical synthesis after strict citation repair, workload, Weld and Hex.
-  Workload: 320 operations, 9013 ms, p95 67 ms, 130 retained jobs.
-  WM-09 is a new source candidate; no dependency or lock changes.
+- Input `jarvis-20261208-125019.zip`, archive commit
+  `02ab149baa5a24f338789902330b7046fc50b8ec`, reconstructed Git tree
+  `9b74dd6cfb2ce43e5ca3eb0be3a2b5c5a6505479`. Included WM-09 host
+  qualification reports 62 tests passed, one excluded, real Git/SQLite,
+  actual local cognition and periodic synthesis, Weld and Hex passed.
+  Accelerated workload: 320 operations, 9187 ms, p95 69 ms, 130 retained
+  jobs. WM-10 host gates passed; no dependency changes.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
   Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
@@ -38,18 +37,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q | WM-09 portable release quality passed. |
+| 00 Baseline | Q | WM-10 portable release quality passed. |
 | 01 Continuous maintenance | Q/P | Periodic synthesis and accelerated workload qualified; native and long-duration soak pending. |
 | 02 Local interpretation | Q | Actual local episode/scan/resource regression and periodic historical synthesis passed. |
 | 03 Questions/acquisition | Q/P | Inert evidence-based suggestions, saved exact-revision drafts, reviewed reads; broader planning and question deduplication pending. |
 | 04 Goals/tasks | Q/P | Explicit task DAG, readiness derived from user status and retained evidence-linked user progress; automatic inference of dependencies/progress intentionally absent. |
 | 05 File-aware understanding | Q/P | WM-05 active resource context and revision metadata qualified; native adapter and broader acquisition pending. |
-| 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route and evidence association pending. |
+| 06 Visual context | Q/P | Inert selection boundary qualified; runtime image transport blocked. Direct synthetic probe: not_run_no_eligible_local_model. |
 | 07 Longitudinal agent | Q/P | Periodic evidence-bound synthesis qualified; richer cross-window continuation pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/P | WM-08: 320 reviewed operations, 9013 ms, p95 67 ms, 130 retained jobs; native soak pending. |
-| Package | Q | Fresh WM-09 Weld and Hex construction passed. |
+| Performance/privacy | Q/P | WM-10: 320 reviewed operations, 9051 ms, p95 68 ms; native soak pending. |
+| Package | Q | Fresh WM-10 Weld and Hex construction passed. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -362,13 +361,47 @@ profile databases or local credentials. No source deletions or lock changes.
   deduplication, restart route suspension, unchanged-window skip and deletion.
   Source and archive checks only in delivery environment; host qualification pending.
 
+### WM-10 selected visual boundary
+
+- Inference 0.6.0 has a binary-text-only message contract. Its tagged
+  Ollixir adapter forwards role and text, not image attachments; its public
+  capability list does not advertise vision. Verified against tagged public
+  source (`message.ex` and `adapters/ollixir.ex` under apps/inference/lib/inference).
+  No Base64-in-text workaround, unreviewed direct runtime provider call,
+  or change to the pinned inference dependency.
+- Add host-reported PNG descriptor (SHA-256, media type, width, height, bytes;
+  at most 2048 per dimension and 2 MiB). Only metadata enters the runtime.
+  The host validates decoded dimensions, minimizes image content and presents
+  the exact bytes to the operator. A pure byte-check helper binds the digest.
+- One volatile preview per active source, 30-second monotonic expiry. Bind
+  project, generation, material source state and sequence, frozen task
+  context and current resource revision. A changed source even within a
+  same-timestamp batch invalidates review; unchanged reports do not.
+- Exact preview ID/digest confirmation consumes the preview and returns an
+  inert receipt with `dispatchable: false`. No capture, inference, ledger
+  persistence, image-derived questions or evidence association. Discard,
+  replacement, pause, loss of freshness, context change and restart revoke
+  previews. Future actual visual dispatch must require new review and a
+  qualified image route, not reuse this receipt.
+- Four focused scenarios cover descriptor validation, no durable mutation,
+  one-shot review, source/batch/gap/expiry/task/resource changes and SQLite
+  restart. The host qualifier verifies the actual pinned Inference text
+  boundary and independently attempts two opposite synthetic PNG panels
+  via the already-installed Ollixir consumer. No private file or desktop
+  image, model pull, or cloud fallback. The optional direct vision outcome
+  is recorded independently, not treated as Jarvis image-route qualification.
+- New source needs host compilation/testing and packaging. No BEAM is
+  available in delivery environment. Source and archive integrity checked.
+
 ## 5. Next iteration
 
-Qualify WM-09 using `scripts/qualify_portable.sh` and its new periodic marker.
-Then qualify a separately consented multimodal route on selected synthetic
-images before introducing visual evidence. Deepen long-duration continuation
-and user-facing assistance without turning model prose into deterministic
-facts. Native resource adapter, Menu Nook and Windows integration remain deferred.
+Qualify WM-10 on the host. Use the synthetic probe result to decide whether
+an installed vision model is suitable. The upstream Inference message and
+Ollixir adapter must support explicit, bounded image parts and fail-closed
+capability/transport admission before Jarvis connects the selected visual
+review to a supervised local worker and retained evidence. Keep the native
+capture/redaction lifecycle separate; no Menu Nook changes. Continue improving
+cross-window continuity and question deduplication independently of vision.
 
 ## 6. Invariants / self-maintenance rules
 
@@ -445,3 +478,16 @@ source ZIP or test declarations for actual qualification.
 - Workload: 320 reviewed operations, 9187 ms, p95 69 ms, 130 retained jobs.
 - Evidence: `/tmp/jarvis/wm09.voIBnnlo`.
 - Accelerated fixture only; native and long-duration soak pending.
+
+### WM-10 host qualification
+
+- Result: 66 passed, 1 excluded
+- Real Git/SQLite, local cognition and periodic synthesis passed.
+- Weld and Hex passed; dependency locks unchanged.
+- Workload: 320 operations, 9051 ms, p95 68 ms, 130 retained jobs.
+- Actual pinned Inference rejects image content parts.
+- Direct synthetic Ollixir probe: not_run_no_eligible_local_model.
+- Model and digest: None, None.
+- Runtime visual dispatch remains blocked, irrespective of probe outcome.
+- Evidence: `/tmp/jarvis/wm10.YU3quZqd`.
+- Native and long-duration soak pending.

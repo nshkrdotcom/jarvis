@@ -959,3 +959,16 @@ slot are required. Pause, route mismatch and disabled settings stop periodic
 work, and explicit history removal deletes the schedule. Qualification uses
 synthetic clock advancement and real Ollixir/SQLite; it does not establish a
 real-time multi-day soak or native host acceptance. See WORLD_MODEL_STATUS.md.
+
+
+## WM-10 visual boundary handoff
+
+The new selection API is metadata-only and inert. Host code must validate and
+minimize the exact selected PNG locally, and present it for review. No grant
+is issued to a provider, and no image or visual record enters SQLite. Source
+semantic sequence, resource/task revision and monotonic expiry revoke stale
+previews, including same-timestamp state changes inside an observation batch.
+The optional synthetic probe records local Ollixir results independently of
+the pinned Inference text boundary. Actual image transport needs an upstream
+Inference contract/adapter change and explicit route qualification; do not
+bypass the boundary with encoded text or raw direct runtime requests.

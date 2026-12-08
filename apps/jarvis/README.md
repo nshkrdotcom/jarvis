@@ -68,6 +68,15 @@ route/model. Missed periods coalesce; unchanged evidence does not trigger
 repeat inference. Pause or route change suspends scheduling; clearing history
 or forgetting the project removes the schedule. No automatic resource reads.
 
+A trusted host can review an explicitly selected PNG descriptor using
+`Jarvis.prepare_visual_selection/5`, `Jarvis.confirm_visual_selection/4` and
+`Jarvis.discard_visual_selection/3`. The descriptor includes a SHA-256 digest,
+bounded dimensions and byte count, not pixels or a path. Review is volatile,
+source/task/resource-bound, single-use and expiring. The receipt is inert
+(`dispatchable: false`): no capture, image transport, inference or storage.
+Inference 0.6.0 does not carry image parts. Actual visual ingestion is not
+available; the synthetic Ollixir probe in the repository is qualification only.
+
 The first vertical slice is project briefing and resumption: pin a registered
 project, observe coarse activity, retrieve branch and working-tree counts, save a
 checkpoint, schedule a reminder, and request a local-model briefing. A reviewed

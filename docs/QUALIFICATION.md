@@ -45,9 +45,20 @@ failed and earlier gates passed, after applying a source repair use:
 This reruns release quality, retries history in a fresh profile, and finishes
 Weld and Hex without repeating the previously passing fixture gates.
 
-After every WM-09 gate passes, record measured results with:
+WM-10 adds four focused visual selection boundary tests. WM-10 portable host qualification passed. The same portable qualifier also verifies that
+Inference's actual installed message contract rejects image parts. It tries
+Ollixir on two generated images only, using an installed model advertising
+vision; set JARVIS_VISION_MODEL to choose one explicitly. No model is pulled.
+An unavailable or failed direct vision probe is reported in visual-report.json
+and does not imply the portable runtime can handle images. No runtime visual
+dispatch is enabled, regardless of the probe result. To rerun only the final
+visual-boundary check after the earlier gates passed:
 
-    python3 scripts/record_wm09_qualification.py EXISTING_RUN
+    bash scripts/qualify_portable.sh EXISTING_RUN --resume-visual
+
+After every WM-10 portable gate passes, record measured results with:
+
+    python3 scripts/record_wm10_qualification.py EXISTING_RUN
 
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
