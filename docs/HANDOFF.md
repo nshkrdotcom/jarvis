@@ -972,3 +972,16 @@ The optional synthetic probe records local Ollixir results independently of
 the pinned Inference text boundary. Actual image transport needs an upstream
 Inference contract/adapter change and explicit route qualification; do not
 bypass the boundary with encoded text or raw direct runtime requests.
+
+
+## WM-11 continuity handoff
+
+The maintained projection selects up to two distinct accepted history windows
+with incremental cited evidence. Local briefing retains original evidence,
+adds an older window only within the optional context budget, and preserves
+the existing hard request bound. Identical untouched model questions can be
+grouped for display, never for user answers, acquisition, or execution.
+Questions enter briefing with complete supporting references or not at all.
+Corrections and evidence deletion remove dependent continuity. The source is
+ready for host qualification; no multimodal transport or native integration
+has been enabled. See WORLD_MODEL_STATUS.md and QUALIFICATION.md.

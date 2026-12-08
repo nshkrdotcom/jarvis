@@ -574,3 +574,33 @@ an approved Jarvis multimodal route. A future release must add explicit image
 transport, route qualification, reviewed bounded worker dispatch, cancellation,
 raw-image lifetime and evidence-linked validation before admitting any visual
 context. No selected visual evidence is durable in WM-10.
+
+
+## Cross-window continuity (WM-11)
+
+`world_model/3` exposes `continuity_summaries`, an independent bounded view
+of accepted, uncorrected historical syntheses. It contains the newest summary
+and, if available, the newest older summary from a distinct window adding
+at least one cited evidence ID. It is not a chronological archive or a new
+source of facts. Original retained evidence supports the projection even if
+an included summary lies outside the requested interpretation page.
+
+Local world briefing retains at most three interpretations, preferentially
+two distinct history windows plus one recent ordinary interpretation. The
+secondary window is optional: if the expanded context exceeds 16 KB, keep
+the previous single-summary selection. All original evidence is deduplicated
+by ID; the final serialized request retains the existing 24 KB hard limit.
+Window overlap does not establish extra observed time or task progress.
+
+`question_groups` is display metadata for visible, untouched open model
+questions that have identical text and identical original evidence sets.
+The lexicographically first member ID is the representative. The stable
+project-scoped group ID is not a question ID and cannot bind an acquisition
+or a resolution. Questions with different evidence, user revisions,
+acquisition attempts or durable acquisition plans stay separate. Do not
+propagate answers across member IDs. Local briefing uses the representative
+and `equivalent_question_ids` solely as presentation context. Admit at most
+eight complete questions, including their original citations, resolution
+and acquired evidence; omit a question if support is missing or would exceed
+the 16 KB optional budget. This does not change the durable question inventory.
+No new acquisition authority, retention policy, route or storage schema.

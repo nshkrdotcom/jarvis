@@ -11,6 +11,7 @@ defmodule Jarvis.Core.WorldModel do
   alias Jarvis.Core.WorldModel.{
     Acquisition,
     Assistance,
+    Continuity,
     Evidence,
     History,
     Graph,
@@ -90,8 +91,9 @@ defmodule Jarvis.Core.WorldModel do
       |> Knowledge.records(project_id, limit)
       |> Enum.map(&Knowledge.public_record(ledger, &1))
 
-    latest_summary = Knowledge.latest_history_summary(ledger, project_id)
-    with_summary = Enum.uniq_by(interpretations ++ List.wrap(latest_summary), & &1["id"])
+    summaries = Knowledge.continuity_summaries(ledger, project_id)
+    latest_summary = List.first(summaries)
+    with_summary = Enum.uniq_by(interpretations ++ summaries, & &1["id"])
 
     corrections = Enum.flat_map(interpretations, &List.wrap(&1["correction"]))
 
@@ -114,7 +116,7 @@ defmodule Jarvis.Core.WorldModel do
 
     model_questions =
       (Knowledge.questions(ledger, project_id, limit) ++
-         Knowledge.summary_questions(latest_summary))
+         Enum.flat_map(summaries, &Knowledge.summary_questions/1))
       |> Enum.uniq_by(& &1["id"])
 
     questions =
@@ -122,6 +124,9 @@ defmodule Jarvis.Core.WorldModel do
         resource_questions ++ model_questions
 
     {questions, acquired} = Acquisition.decorate(ledger, project_id, questions)
+
+    groups =
+      Continuity.question_groups(project_id, questions, Acquisition.rows(ledger, project_id, 128))
 
     {recommended, recommendation_evidence} =
       Acquisition.recommend(ledger, project_id, questions)
@@ -194,6 +199,7 @@ defmodule Jarvis.Core.WorldModel do
       "receipts" => refs_of(history, ["operation_receipt"]),
       "interpretations" => interpretations,
       "latest_history_summary" => latest_summary,
+      "continuity_summaries" => summaries,
       "intent" => intent,
       "task_plans" => task_plans,
       "acquisition_plans" => acquisition_plans,
@@ -205,6 +211,7 @@ defmodule Jarvis.Core.WorldModel do
           Enum.uniq_by(history ++ resource_history ++ resource_evidence, & &1["id"])
         ),
       "questions" => questions,
+      "question_groups" => groups,
       "scan_question" => scan_question,
       "suggestions" =>
         if(scan_question["status"] == "acquiring",

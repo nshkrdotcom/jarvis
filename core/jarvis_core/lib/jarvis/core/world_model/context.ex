@@ -5,7 +5,35 @@ defmodule Jarvis.Core.WorldModel.Context do
   this context. Changes to selected evidence or scan freshness invalidate it.
   """
 
+  alias Jarvis.Core.WorldModel.{Continuity, History}
+
+  @optional_budget 16_000
+
   def compile(view) do
+    summaries = Map.get(view, "continuity_summaries", List.wrap(view["latest_history_summary"]))
+
+    recent =
+      view
+      |> Map.get("interpretations", [])
+      |> Enum.filter(fn row ->
+        row["status"] == "accepted" and is_nil(row["correction"]) and
+          row["context"]["purpose"] != "summarize_history"
+      end)
+
+    primary = Enum.take(summaries, 1)
+    base = assemble(view, primary ++ Enum.take(recent, 3 - length(primary)))
+
+    case summaries do
+      [_, _] ->
+        expanded = assemble(view, summaries ++ Enum.take(recent, 1))
+        if fits?(expanded), do: expanded, else: base
+
+      _ ->
+        base
+    end
+  end
+
+  defp assemble(view, interpretations) do
     scan = Enum.find(view["assertions"], &(&1["predicate"] == "project.scan"))
     current_scan = Enum.filter(view["evidence"], &(&1["id"] in scan["evidence_ids"]))
 
@@ -17,40 +45,15 @@ defmodule Jarvis.Core.WorldModel.Context do
 
     selected = selected ++ current_scan ++ List.wrap(selected_plan(view))
 
-    # Include a small number of accepted historical interpretations, labelled
-    # as model commentary. Include their original evidence rather than using
-    # commentary as evidence for a new fact.
-    summary = List.wrap(view["latest_history_summary"])
-
-    interpretations =
-      view
-      |> Map.get("interpretations", [])
-      |> Enum.filter(fn row ->
-        row["status"] == "accepted" and is_nil(row["correction"]) and
-          row["context"]["purpose"] != "summarize_history"
-      end)
-      |> Enum.take(3 - length(summary))
-
-    interpretations = summary ++ interpretations
-
     supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
 
     questions =
       view["questions"]
+      |> Continuity.compact_questions(Map.get(view, "question_groups", []))
       |> Enum.sort_by(fn question ->
         {if(question["kind"] in ~w(user_question model_question), do: 0, else: 1),
          if(question["status"] == "open", do: 0, else: 1)}
       end)
-      |> Enum.take(8)
-
-    acquired_ids =
-      questions
-      |> Enum.flat_map(&Map.get(&1, "acquired_evidence", []))
-      |> Enum.map(& &1["evidence_id"])
-      |> Enum.uniq()
-      |> Enum.take(2)
-
-    acquired = Enum.filter(view["evidence"], &(&1["id"] in acquired_ids))
 
     progress_ids =
       selected
@@ -66,34 +69,59 @@ defmodule Jarvis.Core.WorldModel.Context do
 
     readiness_ids = Enum.flat_map(plans, & &1["readiness_evidence_ids"])
     progress = Enum.filter(view["evidence"], &(&1["id"] in (progress_ids ++ readiness_ids)))
-    selected = Enum.uniq_by(selected ++ supporting ++ acquired ++ progress, & &1["id"])
+    selected = Enum.uniq_by(selected ++ supporting ++ progress, & &1["id"])
 
-    %{
+    base = %{
       "scan_freshness" => scan["freshness"],
       "project_id" => view["project_id"],
       "evidence" => selected,
-      "consolidation" => Jarvis.Core.WorldModel.History.summarize(selected),
+      "consolidation" => History.summarize(selected),
       "task_plans" =>
         Enum.map(
           plans,
           &Map.take(&1, ~w(task_id readiness waiting_for readiness_evidence_ids readiness_basis))
         ),
       "interpretations" => Enum.map(interpretations, &commentary/1),
-      "questions" =>
-        Enum.map(questions, fn question ->
-          if Map.has_key?(question, "acquired_evidence") do
-            Map.update!(question, "acquired_evidence", fn links ->
-              Enum.filter(
-                links,
-                &(&1["evidence_id"] in Enum.map(selected, fn row -> row["id"] end))
-              )
-            end)
-          else
-            question
-          end
-        end)
+      "questions" => []
     }
+
+    add_questions(base, questions, view["evidence"])
   end
+
+  # Questions must carry all referenced evidence, not orphan IDs. Add each
+  # question atomically with its support. Do not truncate its evidence links.
+  # The final Cognition request still enforces its existing 24 KB hard limit.
+  defp add_questions(base, questions, available) do
+    index = Map.new(available ++ base["evidence"], &{&1["id"], &1})
+
+    Enum.reduce_while(questions, base, fn question, acc ->
+      if length(acc["questions"]) >= 8 do
+        {:halt, acc}
+      else
+        refs =
+          Map.get(question, "evidence_ids", []) ++
+            Map.get(question, "resolution_evidence_ids", []) ++
+            Enum.map(Map.get(question, "acquired_evidence", []), & &1["evidence_id"])
+
+        if Enum.all?(refs, &Map.has_key?(index, &1)) do
+          evidence = Enum.uniq_by(acc["evidence"] ++ Enum.map(refs, &index[&1]), & &1["id"])
+
+          candidate = %{
+            acc
+            | "questions" => acc["questions"] ++ [question],
+              "evidence" => evidence,
+              "consolidation" => History.summarize(evidence)
+          }
+
+          {:cont, if(fits?(candidate), do: candidate, else: acc)}
+        else
+          {:cont, acc}
+        end
+      end
+    end)
+  end
+
+  defp fits?(context), do: byte_size(JSON.encode!(context)) <= @optional_budget
 
   defp commentary(record) do
     record

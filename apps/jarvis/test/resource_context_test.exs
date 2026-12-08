@@ -356,10 +356,10 @@ defmodule Jarvis.ResourceContextTest do
           model: "fixture",
           adapter_opts: [
             response_object: %{
-              "summary" => %{"text" => "Activity interval observed.", "evidence_refs" => ["e1"]},
+              "summary" => %{"text" => "Activity interval observed.", "evidence_refs" => "e1"},
               "hypotheses" => [],
               "questions" => [
-                %{"text" => "Which test result is relevant?", "evidence_refs" => ["e1"]}
+                %{"text" => "Which test result is relevant?", "evidence_refs" => "e1"}
               ]
             }
           ]

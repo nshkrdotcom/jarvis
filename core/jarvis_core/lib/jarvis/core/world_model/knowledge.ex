@@ -402,6 +402,32 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> Enum.find(&(&1["status"] == "accepted"))
   end
 
+  @doc "Select the newest accepted window and one older window adding cited evidence."
+  def continuity_summaries(ledger, project) do
+    accepted =
+      ledger
+      |> history_records(project, @limit)
+      |> Enum.filter(&(&1["status"] == "accepted"))
+
+    case accepted do
+      [] ->
+        []
+
+      [latest | older] ->
+        cited = MapSet.new(latest["result"]["summary"]["evidence_ids"])
+        window = Map.take(latest["context"]["window"], ~w(from_ms until_ms))
+
+        additional =
+          Enum.find(older, fn row ->
+            other_window = Map.take(row["context"]["window"], ~w(from_ms until_ms))
+            refs = MapSet.new(row["result"]["summary"]["evidence_ids"])
+            other_window != window and not MapSet.subset?(refs, cited)
+          end)
+
+        [latest | List.wrap(additional)]
+    end
+  end
+
   @doc false
   def summary_questions(nil), do: []
   def summary_questions(record), do: candidate_questions(record)

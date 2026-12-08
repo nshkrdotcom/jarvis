@@ -16,7 +16,7 @@ defmodule Jarvis.WorldLoopTest do
   @response %{
     "summary" => %{
       "text" => "An observation was recorded; actual task is unknown.",
-      "evidence_refs" => ["e1"]
+      "evidence_refs" => "e1"
     },
     "hypotheses" => []
   }
@@ -266,7 +266,7 @@ defmodule Jarvis.WorldLoopTest do
 
   test "unresolvable model citations fail closed and disabling cognition prevents new work" do
     {clock, opts} = clock_opts()
-    bad = put_in(@response, ["summary", "evidence_refs"], ["e2"])
+    bad = put_in(@response, ["summary", "evidence_refs"], "e2")
 
     server =
       start_supervised!(
@@ -436,7 +436,7 @@ defmodule Jarvis.WorldLoopTest do
 
     response =
       Map.put(@response, "questions", [
-        %{"text" => "Which qualification step remains?", "evidence_refs" => ["e1"]}
+        %{"text" => "Which qualification step remains?", "evidence_refs" => "e1"}
       ])
 
     opts =
@@ -481,9 +481,15 @@ defmodule Jarvis.WorldLoopTest do
                  "summary",
                  "properties",
                  "evidence_refs",
-                 "items",
                  "enum"
                ]) == ["e1"]
+
+        for bad <- ["e2", "e1,e1", "e1,e2", ["e1"], ""] do
+          candidate = put_in(response, ["summary", "evidence_refs"], bad)
+
+          assert {:error, :invalid_interpretation_reference} =
+                   WorldModel.Interpretation.reconcile(context, candidate)
+        end
 
         [evidence] = context["evidence"]
         assert evidence["data"]["text"] == File.read!(path)

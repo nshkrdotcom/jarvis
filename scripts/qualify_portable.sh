@@ -11,7 +11,7 @@ mkdir -p "$RUN"
 RUN="$(cd "$RUN" && pwd)"
 export RUN
 export JARVIS_LOCAL_MODEL="${JARVIS_LOCAL_MODEL:-esc-qwen3:14b-nothink}"
-PREV="${JARVIS_SMOKE_CONSUMER:-/tmp/jarvis/wm04.hxgtCXKG/consumer}"
+CONSUMER="$ROOT/scripts/live_consumer"
 export FIXTURE="$RUN/fixture"
 
 trap 'echo "STOP: ${gate_name:-setup}; evidence: $RUN" >&2' ERR
@@ -32,7 +32,28 @@ if [[ "${2:-}" == "--resume-visual" ]]; then
   done
   sha256sum -c "$RUN/locks.sha256"
 else
-if [[ "${2:-}" == "--resume-history" ]]; then
+if [[ "${2:-}" == "--resume-local" ]]; then
+  # Source-only citation repair: retain completed persistence/workload gates.
+  for name in setup format source workload real-git consumer-lock; do
+    grep -qx "$name: PASS" "$RUN/summary.txt"
+  done
+  sha256sum -c "$RUN/locks.sha256"
+  sha256sum -c "$RUN/consumer-lock.sha256"
+  cmp "$CONSUMER/mix.lock" "$RUN/consumer/mix.lock"
+  RETRY="$(mktemp -d "$RUN/local-retry.XXXXXXXX")"
+  cp "$RUN/local-loop.log" "$RETRY/previous.log"
+  export WORLD_PROFILE="$RETRY/world-profile"
+  export HISTORY_PROFILE="$RETRY/history-profile"
+  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs; mix format --check-formatted'
+  gate source-repair mix quality --release
+  cp "$CONSUMER/smoke.exs" "$RUN/consumer/smoke.exs"
+  gate local-loop bash -euo pipefail -c '
+    cd "$RUN/consumer"
+    mix deps.get --check-locked
+    timeout 8m mix run smoke.exs
+  '
+  grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
+elif [[ "${2:-}" == "--resume-history" ]]; then
   # Requalify changed source; retain earlier measured fixture gates.
   for name in setup format source workload real-git local-loop; do
     grep -qx "$name: PASS" "$RUN/summary.txt"
@@ -41,14 +62,11 @@ if [[ "${2:-}" == "--resume-history" ]]; then
   RETRY="$(mktemp -d "$RUN/history-retry.XXXXXXXX")"
   cp "$RUN/history-summary.log" "$RETRY/previous.log"
   export HISTORY_PROFILE="$RETRY/profile"
-  gate format-repair bash -euo pipefail -c 'mix format; cd apps/jarvis; mix format'
+  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs; mix format --check-formatted'
   gate source-repair mix quality --release
 else
   export HISTORY_PROFILE="$RUN/history-profile"
 test ! -e "$RUN/summary.txt"
-for f in mix.exs mix.lock smoke.exs; do
-  test -f "$PREV/$f" || { echo "Missing live consumer file: $PREV/$f"; exit 1; }
-done
 mkdir -p "$RUN"/{private,fixture,consumer}
 sha256sum mix.lock apps/jarvis/mix.lock tools/maintainer/mix.lock > "$RUN/locks.sha256"
 
@@ -69,7 +87,7 @@ PY
 
 
 gate setup mix setup --locked
-gate format bash -euo pipefail -c 'mix format; cd apps/jarvis; mix format'
+gate format bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs; mix format --check-formatted'
 git diff --check
 gate source mix quality --release
 
@@ -89,11 +107,36 @@ gate real-git bash -euo pipefail -c '
 
 git init -q -b main "$FIXTURE"
 printf '%s\n' 'Synthetic release note: qualification remains pending.' > "$FIXTURE/fixture.txt"
-cp "$PREV/"{mix.exs,mix.lock,smoke.exs} "$RUN/consumer/"
+prepare_consumer() {
+  cp "$CONSUMER/"{mix.exs,smoke.exs} "$RUN/consumer/"
+  if [[ -f "$CONSUMER/mix.lock" ]]; then
+    cp "$CONSUMER/mix.lock" "$RUN/consumer/mix.lock"
+  else
+    # One-time bootstrap: extend the app's exact locked dependency set with
+    # the documented optional host dependency, then retain the new lock.
+    cp "$ROOT/apps/jarvis/mix.lock" "$RUN/consumer/mix.lock"
+    (cd "$RUN/consumer"; mix deps.get)
+  fi
+
+  elixir -e '
+    [app, consumer] = System.argv()
+    {app, _} = Code.eval_file(app)
+    {consumer, _} = Code.eval_file(consumer)
+    unless Map.take(consumer, Map.keys(app)) == app, do: raise("App lock entries changed")
+    unless match?({:hex, :ollixir, "0.2.1", _, _, _, _, _}, consumer[:ollixir]),
+      do: raise("Unexpected Ollixir lock")
+  ' "$ROOT/apps/jarvis/mix.lock" "$RUN/consumer/mix.lock"
+
+  (cd "$RUN/consumer"; mix deps.get --check-locked)
+  if [[ ! -f "$CONSUMER/mix.lock" ]]; then
+    cp "$RUN/consumer/mix.lock" "$CONSUMER/mix.lock"
+  fi
+  sha256sum "$CONSUMER/mix.lock" > "$RUN/consumer-lock.sha256"
+}
+gate consumer-lock prepare_consumer
 
 gate local-loop bash -euo pipefail -c '
   cd "$RUN/consumer"
-  mix deps.get --check-locked
   timeout 8m mix run smoke.exs
 '
 grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
@@ -124,6 +167,7 @@ fi
 
 gate visual-boundary python3 scripts/qualify_visual_probe.py "$RUN"
 sha256sum -c "$RUN/locks.sha256"
+sha256sum -c "$RUN/consumer-lock.sha256"
 git diff --check
 printf '\n========== PORTABLE QUALIFICATION COMPLETE ==========\n'
 cat "$RUN/summary.txt"

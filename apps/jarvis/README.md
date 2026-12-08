@@ -54,9 +54,14 @@ Read its durable result with `Jarvis.history_summary/3`, or list recent
 syntheses with `Jarvis.history_summaries/2,3`. It compares at most six
 selected retained records; the summary must cite at least two distinct
 records. The latest accepted, uncorrected synthesis participates in local
-world briefing. It remains model commentary, not an assertion, complete
-history or authorization. Underlying evidence expiry or deletion invalidates
-its dependent summary and questions. See the world-model guide for limits.
+world briefing, with an optional older distinct window adding cited evidence.
+`world_model/3` exposes these in `continuity_summaries`. Each remains model
+commentary, not an assertion, complete history or authorization. Underlying
+evidence expiry or deletion invalidates dependent summaries and questions.
+`question_groups` groups identical untouched open model questions for display
+only, never for shared answers or approvals. Briefing includes a question
+only with its complete retained support within its optional context budget.
+See the world-model guide for limits.
 
 For optional periodic synthesis, configure a local background route, then use
 `Jarvis.configure_history_schedule/4` with expected revision `0` and fields

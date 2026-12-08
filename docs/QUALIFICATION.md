@@ -34,10 +34,12 @@ Run the consolidated portable qualifier from the repository root:
     bash scripts/qualify_portable.sh
 
 It runs release quality, the accelerated workload, real Git/SQLite, the
-previous live consumer, actual history synthesis, Weld and a separate Hex
-build. Logs are under /tmp/jarvis. Set JARVIS_SMOKE_CONSUMER to the existing
-synthetic consumer directory if it moved, and JARVIS_LOCAL_MODEL to an
-installed local model. This script does not commit, push or publish. If only history synthesis
+checked-in live consumer, actual history synthesis, Weld and a separate Hex
+build. Logs are under /tmp/jarvis. Set JARVIS_LOCAL_MODEL to an installed
+local model. The consumer in scripts/live_consumer uses the documented
+Ollixir 0.2.1 pin. Its lock is bootstrapped once from the app lock,
+verifying every app entry is unchanged, and retained in the repository.
+Subsequent runs require that consumer lock; no old scratch directory is needed. This script does not commit, push or publish. If only history synthesis
 failed and earlier gates passed, after applying a source repair use:
 
     bash scripts/qualify_portable.sh EXISTING_RUN --resume-history
@@ -60,6 +62,17 @@ After every WM-10 portable gate passes, record measured results with:
 
     python3 scripts/record_wm10_qualification.py EXISTING_RUN
 
+WM-11 extends cross-window continuation and conservative question grouping.
+WM-11 portable host qualification passed. Three added scenarios in
+`history_summary_test.exs` cover SQLite restart, independent question
+resolution and correction, strict grouping, and complete-support briefing
+admission. Run the existing portable qualifier. After it passes, record
+measured results with:
+
+    python3 scripts/record_wm11_qualification.py EXISTING_RUN
+
+The pinned Inference visual block remains unchanged; no model is downloaded.
+
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
 ## Regression checks
@@ -75,11 +88,12 @@ JARVIS_SMOKE_CHECKOUT and a fresh JARVIS_SMOKE_PRIVATE_PARENT.
 
     mix test --warnings-as-errors --include real_checkout test/git_scan_test.exs
 
-Reuse the qualified synthetic local consumer from:
-
-    /tmp/jarvis/wm04.hxgtCXKG/consumer
-
-Use fresh disposable fixture and profile directories.
+The synthetic local consumer is versioned under scripts/live_consumer.
+The qualifier copies it to a fresh disposable directory and checks its lock.
+The original scratch consumer is no longer required.
+For the WM-11 citation repair, resume the existing run with
+`bash scripts/qualify_portable.sh EXISTING_RUN --resume-local`.
+This requalifies changed source and starts a fresh synthetic profile.
 
 ## Packaging
 

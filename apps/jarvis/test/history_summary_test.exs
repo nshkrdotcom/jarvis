@@ -3,7 +3,7 @@ defmodule Jarvis.HistorySummaryTest do
 
   alias Jarvis.Cognition.Route
   alias Jarvis.Core.{Ledger, WorldModel}
-  alias Jarvis.Core.WorldModel.{History, Interpretation, Query}
+  alias Jarvis.Core.WorldModel.{Continuity, Evidence, History, Interpretation, Query}
   alias Jarvis.Store.SQLite
 
   @now 1_700_000_000_000
@@ -277,5 +277,171 @@ defmodule Jarvis.HistorySummaryTest do
     after
       GenServer.stop(server)
     end
+  end
+
+  test "distinct cited windows survive restart and identical questions stay independently actionable" do
+    {clock, opts} = fixture()
+    {:ok, server} = Jarvis.start_link(opts)
+
+    {first, second, third} =
+      try do
+        assert {:ok, _} = Jarvis.enroll_resource(server, "work", "doc", "document", "Note", 1)
+        advance(clock)
+        assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 2)
+        advance(clock)
+        assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 3)
+        assert :ok = Jarvis.configure_background(server, "mock")
+
+        assert {:ok, %{"id" => first_id}} =
+                 Jarvis.request_history_summary(server, "work", @now, @now + 10_000)
+
+        first = summary(server, first_id)
+        assert first["status"] == "accepted"
+        Agent.update(clock, &(&1 + 60_001))
+
+        assert {:ok, %{"id" => second_id}} =
+                 Jarvis.request_history_summary(server, "work", @now, @now + 20_000)
+
+        second = summary(server, second_id)
+        assert second["status"] == "accepted"
+        assert {:ok, view} = Jarvis.world_model(server, "work")
+        assert view["continuity_summaries"] == [second]
+        assert [group] = view["question_groups"]
+        assert length(group["question_ids"]) == 2
+
+        [representative] =
+          view
+          |> WorldModel.Context.compile()
+          |> Map.fetch!("questions")
+          |> Enum.filter(&(&1["kind"] == "model_question"))
+
+        assert representative["equivalent_question_ids"] == group["question_ids"]
+        assert representative["id"] == group["representative_id"]
+
+        answer = %{"status" => "resolved", "resolution" => "Fixture answer."}
+
+        assert {:error, :unknown_model_question} =
+                 Jarvis.revise_model_question(server, "work", group["id"], 0, answer)
+
+        [answered, remaining] = group["question_ids"]
+        assert {:ok, _} = Jarvis.revise_model_question(server, "work", answered, 0, answer)
+        assert {:ok, view} = Jarvis.world_model(server, "work")
+        assert view["question_groups"] == []
+        assert Enum.find(view["questions"], &(&1["id"] == remaining))["status"] == "open"
+
+        Agent.update(clock, &(&1 + 60_001))
+        assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 4)
+        advance(clock)
+        assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 5)
+
+        assert {:ok, %{"id" => third_id}} =
+                 Jarvis.request_history_summary(server, "work", @now + 100_000, @now + 140_000)
+
+        third = summary(server, third_id)
+        assert third["status"] == "accepted"
+        assert {:ok, narrow} = Jarvis.world_model(server, "work", limit: 1)
+        assert Enum.map(narrow["continuity_summaries"], & &1["id"]) == [third_id, second_id]
+
+        assert Enum.map(WorldModel.Context.compile(narrow)["interpretations"], & &1["id"]) ==
+                 [third_id, second_id]
+
+        {first_id, second_id, third_id}
+      after
+        GenServer.stop(server)
+      end
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, view} = Jarvis.world_model(server, "work")
+      assert Enum.map(view["continuity_summaries"], & &1["id"]) == [third, second]
+      assert view["question_groups"] == []
+      assert {:ok, other} = Jarvis.world_model(server, "other")
+      assert other["continuity_summaries"] == []
+      assert other["question_groups"] == []
+
+      assert {:ok, _} =
+               Jarvis.correct_interpretation(server, "work", second, "Fixture correction.")
+
+      assert {:ok, view} = Jarvis.world_model(server, "work", limit: 1)
+      assert Enum.map(view["continuity_summaries"], & &1["id"]) == [third, first]
+
+      assert :ok = Jarvis.pause(server)
+      assert {:ok, _} = Jarvis.forget_resource(server, "work", "doc")
+      assert {:ok, view} = Jarvis.world_model(server, "work")
+      assert view["continuity_summaries"] == []
+      assert view["question_groups"] == []
+      assert WorldModel.Context.compile(view)["interpretations"] == []
+    after
+      GenServer.stop(server)
+    end
+  end
+
+  test "presentation groups require identical evidence and untouched independent questions" do
+    original = %{
+      "question_id" => "q1",
+      "kind" => "model_question",
+      "status" => "open",
+      "revision" => 0,
+      "text" => "What changed?",
+      "evidence_ids" => ~w(a b)
+    }
+
+    second = %{original | "question_id" => "q2", "evidence_ids" => ~w(b a)}
+    different = %{original | "question_id" => "q3", "evidence_ids" => ["a"]}
+    edited = %{original | "question_id" => "q4", "revision" => 2}
+    deferred = %{original | "question_id" => "q5", "status" => "deferred"}
+    user = %{original | "question_id" => "q6", "kind" => "user_question"}
+    acquired = original |> Map.put("question_id", "q7") |> Map.put("last_acquisition", %{})
+    planned = %{original | "question_id" => "q8"}
+    plans = [%{"question_ref" => %{"id" => "q8"}}]
+    questions = [original, second, different, edited, deferred, user, acquired, planned]
+
+    assert [group] = Continuity.question_groups("work", questions, plans)
+    assert group["question_ids"] == ~w(q1 q2)
+    assert group["evidence_ids"] == ~w(a b)
+    assert [^group] = Continuity.question_groups("work", Enum.reverse(questions), plans)
+    assert [other] = Continuity.question_groups("other", questions, plans)
+    refute other["id"] == group["id"]
+
+    compact = Continuity.compact_questions(questions, [group])
+    assert Enum.map(compact, & &1["question_id"]) == ~w(q1 q3 q4 q5 q6 q7 q8)
+    assert hd(compact)["equivalent_question_ids"] == ~w(q1 q2)
+    assert tl(compact) == [different, edited, deferred, user, acquired, planned]
+  end
+
+  test "local briefing admits a question only with its complete evidence within budget" do
+    first = Evidence.new("enrollment", "work", "work", nil, %{})
+    support = Evidence.new("project_scan", "work", "work", @now, %{"facts" => facts(1)})
+
+    huge =
+      Evidence.new("fixture_large_support", "work", "doc", @now, %{
+        "text" => String.duplicate("a", 17_000)
+      })
+
+    question = %{
+      "kind" => "model_question",
+      "status" => "open",
+      "id" => "q1",
+      "question_id" => "q1",
+      "evidence_ids" => [support["id"]]
+    }
+
+    missing = %{question | "id" => "q2", "question_id" => "q2", "evidence_ids" => ["missing"]}
+    oversized = %{question | "id" => "q3", "question_id" => "q3", "evidence_ids" => [huge["id"]]}
+
+    view = %{
+      "project_id" => "work",
+      "assertions" => [
+        %{"predicate" => "project.scan", "freshness" => "missing", "evidence_ids" => []}
+      ],
+      "evidence" => [first, support, huge],
+      "questions" => [missing, oversized, question]
+    }
+
+    context = WorldModel.Context.compile(view)
+    assert context["questions"] == [question]
+    assert context["evidence"] == [first, support]
+    assert byte_size(JSON.encode!(context)) <= 16_000
   end
 end

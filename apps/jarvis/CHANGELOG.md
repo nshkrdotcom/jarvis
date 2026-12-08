@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Select a second accepted historical window only if it contributes new
+  cited evidence; keep bounded original evidence in local continuation.
+- Group identical untouched model questions for presentation only and admit
+  complete question support within the local briefing budget.
+
 - Add bounded source-bound visual selection review, exact byte-descriptor
   binding and volatile one-shot inert confirmation. Revoke on material source
   or context changes, pause and expiry; no pixel transport or persistence.
