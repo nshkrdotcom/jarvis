@@ -48,6 +48,16 @@ to a time range and merges overlaps, excluding interrupted boundaries from
 totals; this measures observed interval envelopes, not actual work. Older
 unpinned managed receipts expire; caller-assigned identities are preserved.
 
+Request an explicitly bounded historical synthesis with
+`Jarvis.request_history_summary/4` on the configured local structured route.
+Read its durable result with `Jarvis.history_summary/3`, or list recent
+syntheses with `Jarvis.history_summaries/2,3`. It compares at most six
+selected retained records; the summary must cite at least two distinct
+records. The latest accepted, uncorrected synthesis participates in local
+world briefing. It remains model commentary, not an assertion, complete
+history or authorization. Underlying evidence expiry or deletion invalidates
+its dependent summary and questions. See the world-model guide for limits.
+
 The first vertical slice is project briefing and resumption: pin a registered
 project, observe coarse activity, retrieve branch and working-tree counts, save a
 checkpoint, schedule a reminder, and request a local-model briefing. A reviewed

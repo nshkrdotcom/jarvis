@@ -1,26 +1,16 @@
 defmodule Jarvis.Core.WorldModel.History do
   @moduledoc "Deterministic continuation over a bounded retained evidence window, not a model-written biography."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Knowledge, Resources, Temporal}
+  alias Jarvis.Core.WorldModel.{Interpretation, Knowledge, Resources, Temporal}
 
   @complete_boundaries ~w(idle session_inactive workspace_changed task_changed)
+  @summary_kinds ~w(activity_episode project_scan resource_focus resource_revision resource_excerpt)
+  @summary_limit 6
+  @summary_bytes 6_000
 
   def project(ledger, project, from, until_ms, limit) do
     if Contract.utc_ms?(from) and Contract.utc_ms?(until_ms) and from < until_ms do
-      rows =
-        ledger["episodes"]
-        |> Enum.filter(&(&1["project_id"] == project))
-        |> Enum.map(&Knowledge.episode_evidence/1)
-
-      resources = Resources.rows(ledger, project) |> Enum.flat_map(&Resources.evidence/1)
-
-      dated =
-        (rows ++ ledger["scan_history"] ++ ledger["resource_history"] ++ resources)
-        |> Enum.filter(fn row ->
-          row["project_id"] == project and row["observed_at_ms"] >= from and
-            row["observed_at_ms"] < until_ms
-        end)
-        |> Enum.uniq_by(& &1["id"])
+      dated = dated_evidence(ledger, project, from, until_ms)
 
       {evidence, truncated} = Temporal.recent(dated, "observed_at_ms", limit)
 
@@ -37,6 +27,110 @@ defmodule Jarvis.Core.WorldModel.History do
     else
       {:error, :invalid_history_range}
     end
+  end
+
+  defp dated_evidence(ledger, project, from, until_ms) do
+    episodes =
+      ledger["episodes"]
+      |> Enum.filter(&(&1["project_id"] == project))
+      |> Enum.map(&Knowledge.episode_evidence/1)
+
+    resources = Resources.rows(ledger, project) |> Enum.flat_map(&Resources.evidence/1)
+
+    (episodes ++ ledger["scan_history"] ++ ledger["resource_history"] ++ resources)
+    |> Enum.filter(fn row ->
+      row["project_id"] == project and row["observed_at_ms"] >= from and
+        row["observed_at_ms"] < until_ms
+    end)
+    |> Enum.uniq_by(& &1["id"])
+  end
+
+  @doc false
+  def summary_context(ledger, project, from, until_ms) do
+    if Contract.utc_ms?(from) and Contract.utc_ms?(until_ms) and from < until_ms do
+      eligible =
+        ledger
+        |> dated_evidence(project, from, until_ms)
+        |> Enum.filter(&summary_evidence?/1)
+        |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
+
+      window = %{
+        "from_ms" => from,
+        "until_ms" => until_ms,
+        "eligible_at_selection" => length(eligible),
+        "selection" => "newest_fitting_retained_records"
+      }
+
+      body = %{"project_id" => project, "purpose" => "summarize_history", "window" => window}
+
+      evidence =
+        Enum.reduce_while(eligible, [], fn row, selected ->
+          candidate = selected ++ [row]
+
+          cond do
+            length(selected) == @summary_limit ->
+              {:halt, selected}
+
+            input_bytes(Map.put(body, "evidence", candidate)) <= @summary_bytes ->
+              {:cont, candidate}
+
+            true ->
+              {:cont, selected}
+          end
+        end)
+
+      case evidence do
+        [first, _ | _] ->
+          context = Map.merge(body, %{"anchor_id" => first["id"], "evidence" => evidence})
+          {:ok, Map.put(context, "id", Contract.digest(context))}
+
+        _ ->
+          {:error, :insufficient_history_evidence}
+      end
+    else
+      {:error, :invalid_history_range}
+    end
+  end
+
+  # No current-state assertions, interrupted boundaries, or model commentary.
+  # Historical resource metadata is retained separately from superseded text.
+  defp summary_evidence?(row) do
+    row["kind"] in @summary_kinds and
+      (row["kind"] != "activity_episode" or row["data"]["reason"] in @complete_boundaries)
+  end
+
+  defp input_bytes(context), do: byte_size(JSON.encode!(Interpretation.model_input(context)))
+
+  @doc false
+  def valid_summary_context?(context) do
+    Contract.keys?(context, ~w(id project_id purpose anchor_id evidence window)) and
+      context["purpose"] == "summarize_history" and Contract.id?(context["project_id"]) and
+      valid_window?(context["window"]) and is_list(context["evidence"]) and
+      length(context["evidence"]) in 2..@summary_limit and
+      length(context["evidence"]) <= context["window"]["eligible_at_selection"] and
+      Enum.all?(context["evidence"], &valid_summary_row?(&1, context)) and
+      Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
+      Enum.sort_by(context["evidence"], &{&1["observed_at_ms"], &1["id"]}, :desc) ==
+        context["evidence"] and hd(context["evidence"])["id"] == context["anchor_id"] and
+      input_bytes(context) <= @summary_bytes and
+      context["id"] == Contract.digest(Map.delete(context, "id"))
+  end
+
+  defp valid_window?(window) do
+    Contract.keys?(window, ~w(from_ms until_ms eligible_at_selection selection)) and
+      Contract.utc_ms?(window["from_ms"]) and Contract.utc_ms?(window["until_ms"]) and
+      window["from_ms"] < window["until_ms"] and
+      is_integer(window["eligible_at_selection"]) and window["eligible_at_selection"] in 2..768 and
+      window["selection"] == "newest_fitting_retained_records"
+  end
+
+  defp valid_summary_row?(row, context) do
+    Contract.keys?(row, ~w(id kind project_id record_id observed_at_ms data)) and
+      row["project_id"] == context["project_id"] and Contract.id?(row["record_id"]) and
+      Contract.utc_ms?(row["observed_at_ms"]) and is_map(row["data"]) and
+      row["observed_at_ms"] >= context["window"]["from_ms"] and
+      row["observed_at_ms"] < context["window"]["until_ms"] and summary_evidence?(row) and
+      row["id"] == Contract.digest(Map.delete(row, "id"))
   end
 
   @doc "Coverage of retained closed intervals intersecting a UTC window, independent of history pagination."

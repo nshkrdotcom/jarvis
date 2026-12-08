@@ -20,11 +20,18 @@ defmodule Jarvis.Core.WorldModel.Context do
     # Include a small number of accepted historical interpretations, labelled
     # as model commentary. Include their original evidence rather than using
     # commentary as evidence for a new fact.
+    summary = List.wrap(view["latest_history_summary"])
+
     interpretations =
       view
       |> Map.get("interpretations", [])
-      |> Enum.filter(&(&1["status"] == "accepted" and is_nil(&1["correction"])))
-      |> Enum.take(3)
+      |> Enum.filter(fn row ->
+        row["status"] == "accepted" and is_nil(row["correction"]) and
+          row["context"]["purpose"] != "summarize_history"
+      end)
+      |> Enum.take(3 - length(summary))
+
+    interpretations = summary ++ interpretations
 
     supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
 
@@ -71,8 +78,7 @@ defmodule Jarvis.Core.WorldModel.Context do
           plans,
           &Map.take(&1, ~w(task_id readiness waiting_for readiness_evidence_ids readiness_basis))
         ),
-      "interpretations" =>
-        Enum.map(interpretations, &Map.take(&1, ~w(id basis route result settled_at_ms))),
+      "interpretations" => Enum.map(interpretations, &commentary/1),
       "questions" =>
         Enum.map(questions, fn question ->
           if Map.has_key?(question, "acquired_evidence") do
@@ -87,6 +93,12 @@ defmodule Jarvis.Core.WorldModel.Context do
           end
         end)
     }
+  end
+
+  defp commentary(record) do
+    record
+    |> Map.take(~w(id basis route result settled_at_ms))
+    |> Map.merge(Map.take(record["context"], ~w(purpose window)))
   end
 
   defp selected_plan(view) do

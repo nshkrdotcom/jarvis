@@ -88,18 +88,10 @@ defmodule Jarvis.Core.WorldModel do
     interpretations =
       ledger
       |> Knowledge.records(project_id, limit)
-      |> Enum.map(fn record ->
-        case ledger["intent"]["corrections"][record["id"]] do
-          nil ->
-            Map.put(record, "basis", "model_interpretation")
+      |> Enum.map(&Knowledge.public_record(ledger, &1))
 
-          correction ->
-            record
-            |> Map.put("basis", "superseded_model_interpretation")
-            |> Map.put("status", "superseded")
-            |> Map.put("correction", correction)
-        end
-      end)
+    latest_summary = Knowledge.latest_history_summary(ledger, project_id)
+    with_summary = Enum.uniq_by(interpretations ++ List.wrap(latest_summary), & &1["id"])
 
     corrections = Enum.flat_map(interpretations, &List.wrap(&1["correction"]))
 
@@ -112,18 +104,22 @@ defmodule Jarvis.Core.WorldModel do
 
     user_evidence =
       Intent.evidence(project_id, intent) ++
-        Knowledge.answer_evidence(interpretations) ++
+        Knowledge.answer_evidence(with_summary) ++
         plan_evidence
 
     scan_question =
       Assistance.scan_question(ledger, project_id, freshness, List.wrap(scan_evidence))
 
-    supporting = Enum.flat_map(interpretations, & &1["context"]["evidence"])
+    supporting = Enum.flat_map(with_summary, & &1["context"]["evidence"])
+
+    model_questions =
+      (Knowledge.questions(ledger, project_id, limit) ++
+         Knowledge.summary_questions(latest_summary))
+      |> Enum.uniq_by(& &1["id"])
 
     questions =
       questions(freshness, scan_question, intent, active_resources) ++
-        resource_questions ++
-        Knowledge.questions(ledger, project_id, limit)
+        resource_questions ++ model_questions
 
     {questions, acquired} = Acquisition.decorate(ledger, project_id, questions)
 
@@ -197,6 +193,7 @@ defmodule Jarvis.Core.WorldModel do
       "commitments" => refs_of(history, ["reminder"]),
       "receipts" => refs_of(history, ["operation_receipt"]),
       "interpretations" => interpretations,
+      "latest_history_summary" => latest_summary,
       "intent" => intent,
       "task_plans" => task_plans,
       "acquisition_plans" => acquisition_plans,

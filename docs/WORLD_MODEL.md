@@ -437,3 +437,51 @@ The workload script at `scripts/sustained_workload.exs` uses a synthetic clock,
 fixture host and real SQLite to exercise 320 reviewed operations, bounded
 history, change-feed rollover and restart. It emits latency and storage
 measurements, not a claim about actual native or model throughput.
+
+
+## Evidence-bound historical synthesis (WM-08)
+
+The host can request a local comparison over retained historical records:
+
+```elixir
+{:ok, admitted} = Jarvis.request_history_summary(jarvis, "work", from_ms, until_ms)
+{:ok, record} = Jarvis.history_summary(jarvis, "work", admitted["id"])
+{:ok, records} = Jarvis.history_summaries(jarvis, "work", limit: 16)
+```
+
+The half-open range selects by observation timestamp (episode end), not by
+interval intersection. Eligible records are ordinary closed activity episodes,
+material scans, resource focus/revision reports and current reviewed excerpts.
+Interrupted boundaries, mutable live state and prior model prose are excluded.
+Select newest fitting records deterministically, from two to six, with at most
+6,000 bytes of encoded model input. `window.eligible_at_selection` describes
+selection time, not completeness or current retention. The full exact window,
+selected evidence and content-bound context ID are frozen in the existing
+knowledge ledger; opaque resource identities are included for comparisons.
+
+The host must select an already-qualified local structured background route.
+The request requires an idle runtime and empty automatic attention queue; it
+returns `:work_in_progress` rather than making a volatile promise. There is a
+60-second in-runtime per-project/purpose cooldown for new contexts. A repeated
+exact retained context returns the existing record, including failed or
+interrupted outcomes; no automatic retry. Insufficient eligible evidence returns
+`:insufficient_history_evidence`. The host should poll the returned ID until
+terminal; this is not synchronous inference. Pausing, changing the route or
+invalidating evidence cancels active work. Restart marks running work interrupted.
+
+Admission uses the existing one supervised background slot, no new tools,
+capabilities, permissions or provider. The summary must cite its first supplied
+record and at least one other distinct valid reference. Hypotheses and questions
+remain tentative; citations establish reference integrity, not semantic truth.
+The record is bounded by the existing 256-record knowledge retention policy.
+If any selected evidence expires or is removed, prune the summary and dependent
+question answers/drafts; a resource revision deletes superseded excerpt text,
+not independently retained historical revision metadata. The latest accepted,
+uncorrected synthesis is projected separately from recent single-observation
+interpretations and is selected for local recall alongside at most two ordinary
+interpretations. Host correction supersedes the model commentary. No cloud
+briefing expansion, periodic scheduling or visual capture in this slice.
+
+The portable qualifier `scripts/qualify_portable.sh` runs the previous live
+consumer and a new actual local historical-synthesis smoke using only two
+synthetic resource revision reports. Source candidate; host gates pending.

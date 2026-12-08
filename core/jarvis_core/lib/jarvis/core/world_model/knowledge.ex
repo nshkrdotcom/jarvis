@@ -1,7 +1,7 @@
 defmodule Jarvis.Core.WorldModel.Knowledge do
   @moduledoc "Bounded durable interpretation lifecycle and material scan history. No model output grants authority."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Evidence, Intent, Interpretation, Resources}
+  alias Jarvis.Core.WorldModel.{Evidence, History, Intent, Interpretation, Resources}
 
   @limit 256
   @scan_limit 128
@@ -182,6 +182,9 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       data["reason"] in ~w(idle session_inactive workspace_changed task_changed)
   end
 
+  defp valid_context?(%{"purpose" => "summarize_history"} = context),
+    do: History.valid_summary_context?(context)
+
   defp valid_context?(context) do
     Contract.keys?(context, ~w(id project_id purpose anchor_id evidence)) and
       Contract.id?(context["project_id"]) and
@@ -272,6 +275,9 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
           "resource_excerpt" ->
             Resources.retained?(ledger, e)
+
+          kind when kind in ~w(resource_focus resource_revision) ->
+            e in ledger["resource_history"]
 
           _ ->
             false
@@ -365,6 +371,40 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     )
     |> update_in(["scan_history"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
   end
+
+  @doc false
+  def public_record(ledger, record) do
+    case ledger["intent"]["corrections"][record["id"]] do
+      nil ->
+        Map.put(record, "basis", "model_interpretation")
+
+      correction ->
+        record
+        |> Map.put("basis", "superseded_model_interpretation")
+        |> Map.put("status", "superseded")
+        |> Map.put("correction", correction)
+    end
+  end
+
+  @doc false
+  def history_records(ledger, project, limit) do
+    ledger
+    |> records(project, @limit)
+    |> Enum.filter(&(&1["context"]["purpose"] == "summarize_history"))
+    |> Enum.take(limit)
+    |> Enum.map(&public_record(ledger, &1))
+  end
+
+  @doc false
+  def latest_history_summary(ledger, project) do
+    ledger
+    |> history_records(project, @limit)
+    |> Enum.find(&(&1["status"] == "accepted"))
+  end
+
+  @doc false
+  def summary_questions(nil), do: []
+  def summary_questions(record), do: candidate_questions(record)
 
   def records(ledger, project, limit) do
     ledger["world_knowledge"]

@@ -108,6 +108,17 @@ defmodule Jarvis do
   def history(server, project, from_ms, until_ms, opts \\ []),
     do: call(server, {:history, project, from_ms, until_ms, opts})
 
+  @doc "Request local synthesis of selected retained history; requires an idle configured background route."
+  def request_history_summary(server, project, from_ms, until_ms),
+    do: call(server, {:request_history_summary, project, from_ms, until_ms})
+
+  @doc "Read a retained historical synthesis by its exact context ID, including its original evidence."
+  def history_summary(server, project, id), do: call(server, {:history_summary, project, id})
+
+  @doc "List recent retained historical syntheses independently of episode and scan interpretations."
+  def history_summaries(server, project, opts \\ []),
+    do: call(server, {:history_summaries, project, opts})
+
   @doc "Clipped coverage of retained closed activity intervals, merging overlapping reports."
   def activity_coverage(server, project, from_ms, until_ms),
     do: call(server, {:activity_coverage, project, from_ms, until_ms})

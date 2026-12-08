@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add explicit local synthesis of bounded retained historical windows, with
+  multi-record citations, durable lifecycle, correction and evidence expiry.
+- Surface the latest accepted historical synthesis in local continuation and
+  independently list retained syntheses. Add synthetic and live smoke checks.
+
 - Extend never-reused managed read identities to reviewed scans and retain
   latest scan outcomes while compacting unpinned terminal read-only jobs.
 - Add clipped retained activity coverage and overlap-aware consolidation.

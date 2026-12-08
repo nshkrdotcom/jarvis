@@ -377,6 +377,45 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
+  defp dispatch_call({:request_history_summary, project, from, until_ms}, _from, state) do
+    with :ok <- authorize_project(state, project),
+         true <- not is_nil(state.background_route) || {:error, :background_disabled},
+         {:ok, context} <- History.summary_context(state.ledger, project, from, until_ms) do
+      case state.ledger["world_knowledge"][context["id"]] do
+        nil -> start_history_summary(state, context)
+        record -> {:reply, {:ok, Knowledge.public_record(state.ledger, record)}, state}
+      end
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:history_summary, project, id}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable},
+           %{"project_id" => ^project, "context" => %{"purpose" => "summarize_history"}} = record <-
+             state.ledger["world_knowledge"][id] do
+        {:ok, Knowledge.public_record(state.ledger, record)}
+      else
+        {:error, _} = error -> error
+        _ -> {:error, :unknown_history_summary}
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:history_summaries, project, opts}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable},
+           {:ok, limit} <- WorldModel.limit(opts) do
+        {:ok, Knowledge.history_records(state.ledger, project, limit)}
+      end
+
+    {:reply, reply, state}
+  end
+
   defp dispatch_call({:activity_coverage, project, from, until_ms}, _from, state) do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects),
@@ -2680,7 +2719,7 @@ defmodule Jarvis.Runtime do
 
     ledger =
       if Enum.any?(
-           ~w(episodes scan_history projects resources),
+           ~w(episodes scan_history projects resources resource_history),
            &(state.ledger[&1] != ledger[&1])
          ),
          do: Knowledge.prune(ledger),
@@ -2954,6 +2993,31 @@ defmodule Jarvis.Runtime do
   defp background_slot?(state) do
     running(state) == :ok and map_size(state.active) == 0 and map_size(state.runs) == 0 and
       is_nil(state.review_pending)
+  end
+
+  # Explicit host requests are not put in a volatile queue. Admit and commit
+  # through the same single background slot, or tell the host to retry later.
+  defp start_history_summary(state, context) do
+    entry = attention_entry(state, context, nil)
+
+    cond do
+      not background_slot?(state) or state.attention != [] ->
+        {:reply, {:error, :work_in_progress}, state}
+
+      attention_delay(state, entry, state.clock.()) > 0 ->
+        {:reply, {:error, :history_summary_cooldown}, state}
+
+      true ->
+        next = start_attention(%{state | attention: [entry]})
+
+        case next.ledger["world_knowledge"][entry.id] do
+          nil ->
+            {:reply, {:error, :history_summary_unavailable}, next}
+
+          record ->
+            {:reply, {:ok, Knowledge.public_record(next.ledger, record)}, schedule(next)}
+        end
+    end
   end
 
   defp start_attention(%{attention: []} = state), do: state
