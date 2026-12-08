@@ -4,7 +4,7 @@ defmodule Jarvis.Runtime do
   alias Jarvis.{Capability, Command, Contract}
   alias Jarvis.Core.{Ledger, Policy, Review, Workflow, World, WorldModel}
   alias Jarvis.Cognition
-  alias Jarvis.Core.WorldModel.{Intent, Knowledge}
+  alias Jarvis.Core.WorldModel.{Intent, Knowledge, Resources}
   alias Jarvis.Cognition.{Request, Route}
 
   @approval_ms 60_000
@@ -340,6 +340,57 @@ defmodule Jarvis.Runtime do
            do: WorldModel.Assistance.propose_scan(world_model(state, project), id)
 
     {:reply, reply, state}
+  end
+
+  defp dispatch_call({:resources, project}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable} do
+        {:ok, Resources.view(state.ledger, project)}
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:resource_command, project, command}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable},
+         true <-
+           (not match?({:forget, _}, command) or state.world.mode == :paused) ||
+             {:error, :pause_required},
+         :ok <- resource_policy(state, command),
+         {:ok, ledger, value} <- resource_command(state.ledger, project, command, state.wall.()) do
+      # Any revision change invalidates pending approvals for that resource at
+      # confirmation. A stale in-flight read is rejected at settlement.
+      next =
+        if match?({:forget, _}, command),
+          do: %{state | previews: %{}, results: %{}, result_order: []},
+          else: state
+
+      reply_commit(next, ledger, {:ok, value})
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:prepare_resource_read, project, resource, operation}, from, state) do
+    with :ok <- authorize_project(state, project),
+         {:ok, args} <- Resources.arguments(state.ledger, project, resource) do
+      dispatch_call({:prepare, operation, "resource.read", 1, args}, from, state)
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:revise_model_question, project, id, revision, fields}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         true <- state.storage_ok? || {:error, :store_unavailable},
+         {:ok, ledger, value} <-
+           Knowledge.revise_question(state.ledger, project, id, revision, fields, state.wall.()) do
+      reply_commit(state, ledger, {:ok, value})
+    else
+      error -> {:reply, error, state}
+    end
   end
 
   defp dispatch_call({:intent, project}, _from, state) do
@@ -810,7 +861,11 @@ defmodule Jarvis.Runtime do
           &Enum.reject(&1, fn episode -> episode["project_id"] == project end)
         )
 
-      ledger = ledger |> forget_review_records(project) |> Knowledge.forget(project)
+      ledger =
+        ledger
+        |> forget_review_records(project)
+        |> Knowledge.forget(project)
+        |> Resources.clear_history(project)
 
       world = %{
         state.world
@@ -850,6 +905,7 @@ defmodule Jarvis.Runtime do
         |> forget_review_records(project)
         |> Knowledge.forget(project)
         |> Intent.forget(project)
+        |> Resources.forget_project(project)
         |> update_in(["jobs"], fn jobs ->
           Map.new(jobs, fn {id, job} ->
             if job["project_id"] == project,
@@ -1009,6 +1065,20 @@ defmodule Jarvis.Runtime do
     :ok
   end
 
+  defp resource_policy(state, {:observe, _, _}), do: running(state)
+  defp resource_policy(_, _), do: :ok
+
+  defp resource_command(ledger, project, {:enroll, id, kind, label, revision}, now),
+    do: Resources.enroll(ledger, project, id, kind, label, revision, now)
+
+  defp resource_command(ledger, project, {:observe, id, revision}, now),
+    do: Resources.observe(ledger, project, id, revision, now)
+
+  defp resource_command(ledger, project, {:forget, id}, _),
+    do: Resources.forget(ledger, project, id)
+
+  defp resource_command(_, _, _, _), do: {:error, :invalid_resource_command}
+
   # Admission and confirmation ------------------------------------------------
   defp running(%{storage_ok?: false}), do: {:error, :store_unavailable}
   defp running(%{world: %{mode: :paused}}), do: {:error, :paused}
@@ -1043,6 +1113,18 @@ defmodule Jarvis.Runtime do
   end
 
   defp availability_enabled(%{executor: nil}, "project.scan", _), do: {:error, :scan_unavailable}
+
+  defp availability_enabled(state, "resource.read", args) do
+    case state.executor do
+      {module, _} ->
+        if function_exported?(module, :read_resource, 5),
+          do: Resources.check_read(state.ledger, args),
+          else: {:error, :resource_read_unavailable}
+
+      nil ->
+        {:error, :resource_read_unavailable}
+    end
+  end
 
   defp availability_enabled(state, "reminder.create", args),
     do: if(args["due_at_ms"] > state.wall.(), do: :ok, else: {:error, :due_time_elapsed})
@@ -1180,14 +1262,32 @@ defmodule Jarvis.Runtime do
          :ok <- revision_current(state, plan.recipe_ref),
          :ok <- revision_current(state, plan.edit),
          :ok <- world_question_current(state, plan),
+         :ok <- resource_read_available(state, plan),
          :ok <- validate_steps(state, plan.steps, plan.project) do
       :ok
     end
   end
 
+  defp resource_read_available(state, %{
+         steps: [%{"capability" => "resource.read", "args" => args}]
+       }) do
+    if Enum.any?(state.runs, fn {_, run} ->
+         Enum.any?(run.steps, fn step ->
+           step["capability"] == "resource.read" and step["args"] == args
+         end)
+       end),
+       do: {:error, :resource_read_in_progress},
+       else: :ok
+  end
+
+  defp resource_read_available(_, _), do: :ok
+
   defp world_question_current(state, %{world_question: question, project: project}) do
     if question == WorldModel.Assistance.scan_question_id(project) and
-         world_model(state, project)["suggestions"] != [],
+         Enum.any?(
+           world_model(state, project)["suggestions"],
+           &(&1["capability"] == "project.scan")
+         ),
        do: :ok,
        else: {:error, :question_resolved}
   end
@@ -1212,6 +1312,14 @@ defmodule Jarvis.Runtime do
     if match?(%{"revision" => ^revision}, state.ledger["workflows"][id]),
       do: :ok,
       else: {:error, :workflow_revision_changed}
+  end
+
+  defp job_metadata(%{steps: [%{"capability" => "resource.read", "args" => args}]}) do
+    %{
+      "world_question" =>
+        Resources.question_id(args["project_id"], args["resource_id"], args["revision"]),
+      "resource_ref" => Map.take(args, ~w(resource_id revision))
+    }
   end
 
   defp job_metadata(%{world_question: id}), do: %{"world_question" => id}
@@ -1345,6 +1453,48 @@ defmodule Jarvis.Runtime do
                 @scan_timeout,
                 work
               )
+
+            {:error, next} ->
+              next
+          end
+
+        "resource.read" ->
+          args = step["args"]
+          ledger = put_in(ledger, ["jobs", step_id, "status"], "running")
+
+          case commit(state, ledger) do
+            {:ok, next} ->
+              {module, config} = next.executor
+              task_context = Intent.context(next.ledger, run.project)
+
+              work = fn ->
+                case module.read_resource(
+                       run.project,
+                       args["resource_id"],
+                       args["revision"],
+                       step_id,
+                       config
+                     ) do
+                  {:ok, result} ->
+                    if Resources.valid_result?(result, args["revision"]),
+                      do: {:ok, result},
+                      else: {:error, :invalid_resource_result}
+
+                  _ ->
+                    {:error, :resource_read_failed}
+                end
+              end
+
+              entry = %{
+                kind: :resource_read,
+                id: id,
+                step_id: step_id,
+                project: run.project,
+                args: args,
+                task_context: task_context
+              }
+
+              start_worker(next, entry, @scan_timeout, work)
 
             {:error, next} ->
               next
@@ -1513,6 +1663,36 @@ defmodule Jarvis.Runtime do
               step_id,
               status
             )
+        end
+    end
+  end
+
+  defp settle_worker(state, %{kind: :resource_read} = entry, result) do
+    case state.runs[entry.id] do
+      nil ->
+        state
+
+      run ->
+        with :ok <- authorize_project(state, entry.project),
+             {:ok, value} <- result,
+             {:ok, ledger} <-
+               Resources.record(
+                 state.ledger,
+                 entry.args,
+                 value,
+                 entry.step_id,
+                 entry.task_context,
+                 state.wall.()
+               ) do
+          step_success(state, ledger, entry.id, entry.step_id, run, "verified")
+        else
+          _ ->
+            status =
+              if result in [{:error, :deadline_elapsed}, {:error, :worker_failed}],
+                do: "uncertain",
+                else: "failed"
+
+            step_failure(state, state.ledger, entry.id, entry.step_id, status)
         end
     end
   end
@@ -2142,8 +2322,13 @@ defmodule Jarvis.Runtime do
     |> Map.put("continuation", %{
       "selected" => intent["selected"],
       "tasks" => Enum.take(intent["tasks"], 8),
+      "resources" => Enum.take(Resources.view(state.ledger, id), 8),
       "open_questions" =>
-        intent["questions"] |> Enum.filter(&(&1["status"] == "open")) |> Enum.take(8)
+        (intent["questions"] ++
+           Knowledge.questions(state.ledger, id, 8) ++
+           Resources.questions(state.ledger, Enum.take(Resources.rows(state.ledger, id), 8)))
+        |> Enum.filter(&(&1["status"] == "open"))
+        |> Enum.take(8)
     })
   end
 
@@ -2264,10 +2449,15 @@ defmodule Jarvis.Runtime do
   defp commit(%{ledger: current} = state, ledger) when current == ledger, do: {:ok, state}
 
   defp commit(state, ledger) do
+    ledger = Resources.prune(ledger)
+
     ledger =
-      if Enum.any?(~w(episodes scan_history projects), &(state.ledger[&1] != ledger[&1])),
-        do: Knowledge.prune(ledger),
-        else: ledger
+      if Enum.any?(
+           ~w(episodes scan_history projects resources),
+           &(state.ledger[&1] != ledger[&1])
+         ),
+         do: Knowledge.prune(ledger),
+         else: ledger
 
     next = ledger |> Intent.prune() |> Ledger.bump()
 
@@ -2453,7 +2643,14 @@ defmodule Jarvis.Runtime do
                 nil
               )
 
-      Enum.reduce(episodes ++ scans, state, &enqueue_attention(&2, &1))
+      resources =
+        for {id, row} <- state.ledger["resources"],
+            evidence = row["excerpt"],
+            not is_nil(evidence),
+            get_in(before.ledger, ["resources", id, "excerpt"]) != evidence,
+            do: attention_entry(state, Knowledge.resource_context(evidence), nil)
+
+      Enum.reduce(episodes ++ scans ++ resources, state, &enqueue_attention(&2, &1))
     else
       state
     end

@@ -24,6 +24,15 @@ model commentary. Use `Jarvis.intent/2`, `create_goal/4`, `create_task/4,5`,
 `select_task/3`, `revise_task/5`, `create_question/4,5`, `revise_question/5`
 and `correct_interpretation/4`. The host owns authorization and presentation.
 
+Host-enrolled resource versions and reviewed excerpts can now contribute
+semantic evidence. Use `enroll_resource/6`, `observe_resource/4`, `resources/2`,
+`prepare_resource_read/4` and `confirm/3`; the trusted host implements
+`Jarvis.Host.Executor.read_resource/5`. Jarvis never resolves paths or chooses
+an arbitrary file. Excerpts are bounded, tied to a reviewed revision and
+interpreted on the same local route. Model questions remain tentative; use
+`revise_model_question/5` for explicit user resolution or deferral. See the
+repository world-model guide for the precise contract and qualification status.
+
 The first vertical slice is project briefing and resumption: pin a registered
 project, observe coarse activity, retrieve branch and working-tree counts, save a
 checkpoint, schedule a reminder, and request a local-model briefing. A reviewed

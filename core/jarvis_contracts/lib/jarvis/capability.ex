@@ -7,6 +7,7 @@ defmodule Jarvis.Capability do
 
   @catalog [
     {"project.scan", 1, :read_only, ~w(project_id)},
+    {"resource.read", 1, :read_only, ~w(project_id resource_id revision)},
     {"checkpoint.save", 1, :internal_write, ~w(project_id text)},
     {"reminder.create", 1, :internal_write, ~w(project_id label due_at_ms timezone)},
     {"notification.show", 1, :scheduler_only, ~w(reminder_id)},
@@ -41,6 +42,9 @@ defmodule Jarvis.Capability do
   end
 
   defp validate_fields(id, _) when id in ["project.scan", "project.verify"], do: :ok
+
+  defp validate_fields("resource.read", %{"resource_id" => id, "revision" => revision}),
+    do: valid(Contract.id?(id) and Contract.sequence?(revision))
 
   defp validate_fields("checkpoint.save", %{"text" => text}),
     do: valid(Contract.text?(text, 2048))

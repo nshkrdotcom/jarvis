@@ -1,7 +1,7 @@
 defmodule Jarvis.Core.WorldModel.Knowledge do
   @moduledoc "Bounded durable interpretation lifecycle and material scan history. No model output grants authority."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Evidence, Intent, Interpretation}
+  alias Jarvis.Core.WorldModel.{Evidence, Intent, Interpretation, Resources}
 
   @limit 256
   @scan_limit 128
@@ -24,7 +24,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   defp valid_record?(id, row) do
     Contract.keys?(
-      row,
+      if(is_map(row), do: Map.delete(row, "question_answers"), else: row),
       ~w(id project_id context route status created_at_ms settled_at_ms result reason)
     ) and
       id == row["id"] and Contract.id?(id) and valid_context?(row["context"]) and
@@ -37,9 +37,124 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         else: Contract.utc_ms?(row["settled_at_ms"])
       ) and
       (is_nil(row["reason"]) or Contract.id?(row["reason"])) and
-      if row["status"] == "accepted",
-        do: match?({:ok, _}, Interpretation.validate_result(row["context"], row["result"])),
-        else: is_nil(row["result"])
+      if(row["status"] == "accepted",
+        do:
+          match?({:ok, _}, Interpretation.validate_result(row["context"], row["result"])) and
+            valid_answers?(row),
+        else: is_nil(row["result"]) and not Map.has_key?(row, "question_answers")
+      )
+  end
+
+  defp question_candidates(row) do
+    row["result"]
+    |> Map.get("questions", [])
+    |> Enum.map(fn candidate ->
+      {Contract.digest({:model_question, row["id"], candidate}), candidate}
+    end)
+  end
+
+  defp valid_answers?(row) do
+    answers = Map.get(row, "question_answers", %{})
+    ids = Enum.map(question_candidates(row), &elem(&1, 0))
+
+    is_map(answers) and not is_struct(answers) and map_size(answers) <= 3 and
+      Enum.all?(answers, fn {id, answer} ->
+        id in ids and Contract.keys?(answer, ~w(status resolution revision updated_at_ms)) and
+          Contract.sequence?(answer["revision"]) and Contract.utc_ms?(answer["updated_at_ms"]) and
+          valid_answer?(answer["status"], answer["resolution"])
+      end)
+  end
+
+  defp valid_answer?("resolved", resolution), do: Contract.text?(resolution, 512)
+  defp valid_answer?(status, nil) when status in ~w(open deferred), do: true
+  defp valid_answer?(_, _), do: false
+
+  defp candidate_questions(row) do
+    Enum.map(question_candidates(row), fn {id, candidate} ->
+      answer = get_in(row, ["question_answers", id])
+
+      resolution_evidence = if answer, do: answer_evidence(row, id, answer), else: nil
+
+      %{
+        "id" => id,
+        "question_id" => id,
+        "kind" => "model_question",
+        "basis" => "model_interpretation",
+        "interpretation_id" => row["id"],
+        "text" => candidate["text"],
+        "evidence_ids" => candidate["evidence_ids"],
+        "status" => if(answer, do: answer["status"], else: "open"),
+        "resolution" => if(answer, do: answer["resolution"], else: nil),
+        "resolution_basis" => if(answer, do: "user_asserted", else: nil),
+        "resolution_evidence_ids" =>
+          if(resolution_evidence, do: [resolution_evidence["id"]], else: []),
+        "revision" => if(answer, do: answer["revision"], else: 0),
+        "updated_at_ms" => if(answer, do: answer["updated_at_ms"], else: row["settled_at_ms"])
+      }
+    end)
+  end
+
+  defp answer_evidence(row, id, answer) do
+    Evidence.new("model_question_answer", row["project_id"], id, answer["updated_at_ms"], answer)
+  end
+
+  def answer_evidence(rows) do
+    for row <- rows,
+        row["status"] == "accepted",
+        {id, answer} <- Map.get(row, "question_answers", %{}) do
+      answer_evidence(row, id, answer)
+    end
+  end
+
+  def questions(ledger, project, limit) do
+    ledger
+    |> records(project, limit)
+    |> Enum.filter(fn row ->
+      row["status"] == "accepted" and not Map.has_key?(ledger["intent"]["corrections"], row["id"])
+    end)
+    |> Enum.flat_map(&candidate_questions/1)
+    |> Enum.take(limit)
+  end
+
+  @doc "Explicit user resolution or deferral of an evidence-bound model question."
+  def revise_question(ledger, project, id, expected, fields, now) do
+    rows = records(ledger, project, @limit)
+
+    found =
+      Enum.find_value(rows, fn row ->
+        if row["status"] == "accepted" and
+             not Map.has_key?(ledger["intent"]["corrections"], row["id"]) do
+          case Enum.find(candidate_questions(row), &(&1["id"] == id)) do
+            nil -> nil
+            question -> {row, question}
+          end
+        end
+      end)
+
+    case found do
+      {row, question} ->
+        cond do
+          not is_integer(expected) or expected != question["revision"] ->
+            {:error, :stale_question_revision}
+
+          not Contract.keys?(fields, ~w(status resolution)) or
+              not valid_answer?(fields["status"], fields["resolution"]) ->
+            {:error, :invalid_question_answer}
+
+          Map.take(question, ~w(status resolution)) == fields ->
+            {:ok, ledger, question}
+
+          true ->
+            answer = Map.merge(fields, %{"revision" => expected + 1, "updated_at_ms" => now})
+            answers = Map.put(Map.get(row, "question_answers", %{}), id, answer)
+            next = Map.put(row, "question_answers", answers)
+            value = Enum.find(candidate_questions(next), &(&1["id"] == id))
+            {:ok, put_in(ledger, ["world_knowledge", row["id"]], next), value}
+        end
+
+      nil ->
+        {:error, :unknown_model_question}
+    end
   end
 
   defp valid_evidence?(row, kind) do
@@ -70,15 +185,17 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
   defp valid_context?(context) do
     Contract.keys?(context, ~w(id project_id purpose anchor_id evidence)) and
       Contract.id?(context["project_id"]) and
-      context["purpose"] in ~w(interpret_episode interpret_scan) and
+      context["purpose"] in ~w(interpret_episode interpret_scan interpret_resource) and
       is_list(context["evidence"]) and length(context["evidence"]) in 1..2 and
       Enum.all?(context["evidence"], fn e ->
-        kind =
-          if context["purpose"] == "interpret_episode",
-            do: "activity_episode",
-            else: "project_scan"
+        valid =
+          case context["purpose"] do
+            "interpret_episode" -> valid_evidence?(e, "activity_episode")
+            "interpret_scan" -> valid_evidence?(e, "project_scan")
+            "interpret_resource" -> Resources.valid_evidence?(e)
+          end
 
-        valid_evidence?(e, kind) and e["project_id"] == context["project_id"]
+        valid and e["project_id"] == context["project_id"]
       end) and Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
       hd(context["evidence"])["id"] == context["anchor_id"] and
       context["id"] == Contract.digest(Map.delete(context, "id"))
@@ -117,6 +234,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   def episode_context(row), do: context("interpret_episode", [episode_evidence(row)])
 
+  def resource_context(evidence), do: context("interpret_resource", [evidence])
+
   def scan_context(anchor, history) do
     previous =
       Enum.find(history, &(&1["project_id"] == anchor["project_id"] and &1["id"] != anchor["id"]))
@@ -150,6 +269,9 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
           "project_scan" ->
             e in ledger["scan_history"]
+
+          "resource_excerpt" ->
+            Resources.retained?(ledger, e)
 
           _ ->
             false

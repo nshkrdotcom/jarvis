@@ -7,7 +7,16 @@ defmodule Jarvis.Core.WorldModel do
   """
   alias Jarvis.Contract
   alias Jarvis.Core.World
-  alias Jarvis.Core.WorldModel.{Assistance, Evidence, Graph, Intent, Knowledge, Temporal}
+
+  alias Jarvis.Core.WorldModel.{
+    Assistance,
+    Evidence,
+    Graph,
+    Intent,
+    Knowledge,
+    Resources,
+    Temporal
+  }
 
   @version 1
   @default_limit 16
@@ -63,6 +72,9 @@ defmodule Jarvis.Core.WorldModel do
 
     {scans, scans_truncated} = select(ledger["scan_history"], project_id, "observed_at_ms", limit)
     intent = Intent.projection(ledger, project_id, limit)
+    resource_rows = Resources.rows(ledger, project_id) |> Enum.take(limit)
+    resource_evidence = Enum.flat_map(resource_rows, &Resources.evidence/1)
+    resource_questions = Resources.questions(ledger, resource_rows)
 
     interpretations =
       ledger
@@ -85,7 +97,8 @@ defmodule Jarvis.Core.WorldModel do
     intent =
       Map.update!(intent, "corrections", &Enum.uniq_by(&1 ++ corrections, fn r -> r["id"] end))
 
-    user_evidence = Intent.evidence(project_id, intent)
+    user_evidence =
+      Intent.evidence(project_id, intent) ++ Knowledge.answer_evidence(interpretations)
 
     scan_question =
       Assistance.scan_question(ledger, project_id, freshness, List.wrap(scan_evidence))
@@ -95,11 +108,14 @@ defmodule Jarvis.Core.WorldModel do
     evidence =
       Enum.uniq_by(
         [enrollment] ++
-          List.wrap(scan_evidence) ++ live ++ history ++ scans ++ supporting ++ user_evidence,
+          List.wrap(scan_evidence) ++
+          live ++ history ++ scans ++ supporting ++ user_evidence ++ resource_evidence,
         & &1["id"]
       )
 
-    {entities, relations, record_assertions} = graph(project, live ++ history ++ user_evidence)
+    {entities, relations, record_assertions} =
+      graph(project, live ++ history ++ user_evidence ++ resource_evidence)
+
     focus = focus_state(live)
     selected = Enum.filter(user_evidence, &(&1["kind"] == "task_selection"))
 
@@ -150,20 +166,25 @@ defmodule Jarvis.Core.WorldModel do
       "receipts" => refs_of(history, ["operation_receipt"]),
       "interpretations" => interpretations,
       "intent" => intent,
-      "questions" => questions(freshness, scan_question, intent),
+      "resources" => Enum.take(Resources.view(ledger, project_id), limit),
+      "questions" =>
+        questions(freshness, scan_question, intent) ++
+          resource_questions ++
+          Knowledge.questions(ledger, project_id, limit),
       "scan_question" => scan_question,
       "suggestions" =>
         if(scan_question["status"] == "acquiring",
           do: [],
           else: Assistance.suggestions(freshness, List.wrap(scan_evidence))
-        ),
+        ) ++ resource_suggestions(resource_questions),
       "truncated" => %{
         "episodes" => episodes_truncated,
         "sessions" => sessions_truncated,
         "checkpoints" => checkpoints_truncated,
         "reminders" => reminders_truncated,
         "receipts" => receipts_truncated,
-        "scan_history" => scans_truncated
+        "scan_history" => scans_truncated,
+        "resources" => length(Resources.rows(ledger, project_id)) > limit
       }
     }
   end
@@ -184,7 +205,7 @@ defmodule Jarvis.Core.WorldModel do
     {world.mode, world.projects, streams, freshness,
      Map.take(
        ledger,
-       ~w(projects episodes review_sessions checkpoints reminders outbox jobs receipts world_knowledge scan_history intent)
+       ~w(projects episodes review_sessions checkpoints reminders outbox jobs receipts world_knowledge scan_history intent resources)
      )}
   end
 
@@ -206,7 +227,8 @@ defmodule Jarvis.Core.WorldModel do
         Map.values(ledger["checkpoints"]),
         Map.values(ledger["reminders"]),
         Map.values(ledger["world_knowledge"]),
-        ledger["scan_history"]
+        ledger["scan_history"],
+        Map.values(ledger["resources"])
       ]
       |> Enum.map(fn collection -> Enum.group_by(collection, & &1["project_id"]) end)
 
@@ -386,6 +408,35 @@ defmodule Jarvis.Core.WorldModel do
     derived ++ user
   end
 
+  defp resource_suggestions(questions) do
+    for question <- questions, question["status"] in ~w(open deferred) do
+      %{
+        "capability" => "resource.read",
+        "version" => 1,
+        "reason" => "resource_excerpt_missing",
+        "resource_id" => question["resource_id"],
+        "revision" => question["revision"],
+        "question_id" => question["question_id"],
+        "evidence_ids" => question["evidence_ids"],
+        "requires_review" => true
+      }
+    end
+  end
+
+  defp intent_links(entity, %{"kind" => "resource_excerpt"} = e) do
+    resource = Graph.entity("resource_metadata", e["project_id"], e["record_id"])
+    links = [Graph.relation(entity, "excerpt_of", resource, [e])]
+
+    case get_in(e, ["data", "task_context", "task", "id"]) do
+      nil ->
+        {[resource], links}
+
+      id ->
+        task = Graph.entity("user_task", e["project_id"], id)
+        {[resource, task], [Graph.relation(entity, "user_selected_context", task, [e]) | links]}
+    end
+  end
+
   defp intent_links(
          entity,
          %{"kind" => "activity_episode", "data" => %{"task_context" => context}} = e
@@ -418,6 +469,9 @@ defmodule Jarvis.Core.WorldModel do
 
   defp intent_links(_, _), do: {[], []}
 
+  defp predicate("model_question_answer"), do: "has_question_answer"
+  defp predicate("resource_metadata"), do: "has_resource"
+  defp predicate("resource_excerpt"), do: "has_resource_excerpt"
   defp predicate("user_goal"), do: "has_goal"
   defp predicate("user_task"), do: "has_task"
   defp predicate("user_question"), do: "has_question"
@@ -446,8 +500,15 @@ defmodule Jarvis.Core.WorldModel do
     do: Graph.assertion(entity, "operation.outcome", e["data"], "recorded", "historical", [e])
 
   defp record_assertion(entity, %{"kind" => kind} = e)
-       when kind in ~w(user_goal user_task user_question user_correction task_selection),
+       when kind in ~w(user_goal user_task user_question user_correction task_selection model_question_answer),
        do: Graph.assertion(entity, "intent." <> kind, e["data"], "user_asserted", "current", [e])
+
+  defp record_assertion(entity, %{"kind" => "resource_metadata"} = e),
+    do:
+      Graph.assertion(entity, "resource.last_reported", e["data"], "recorded", "historical", [e])
+
+  defp record_assertion(entity, %{"kind" => "resource_excerpt"} = e),
+    do: Graph.assertion(entity, "resource.excerpt_recorded", true, "recorded", "historical", [e])
 
   defp record_assertion(_, _), do: nil
 end

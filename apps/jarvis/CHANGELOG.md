@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add host-enrolled resource revisions, reviewed bounded excerpt acquisition,
+  correlated evidence, local interpretation and dependent invalidation.
+- Retain model questions and user answers with evidence and revisions.
+- Constrain structured model references to supplied context, categorize
+  invalid results, and fix the redundant Intent create fallback.
+
 - Add durable user goals, tasks, questions and revision-bound corrections.
 - Freeze selected task context into activity; cut intervals on context changes.
 - Include intentional state in world views and local recall; keep legacy

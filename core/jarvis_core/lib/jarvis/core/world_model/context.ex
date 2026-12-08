@@ -11,7 +11,7 @@ defmodule Jarvis.Core.WorldModel.Context do
 
     selected =
       for kind <-
-            ~w(enrollment activity_episode review_session checkpoint reminder task_selection user_goal user_task user_question user_correction),
+            ~w(enrollment activity_episode review_session checkpoint reminder task_selection user_goal user_task user_question user_correction model_question_answer resource_metadata resource_excerpt),
           row = latest(view["evidence"], kind),
           do: row
 
@@ -35,7 +35,13 @@ defmodule Jarvis.Core.WorldModel.Context do
       "evidence" => selected,
       "interpretations" =>
         Enum.map(interpretations, &Map.take(&1, ~w(id basis route result settled_at_ms))),
-      "questions" => Enum.take(view["questions"], 8)
+      "questions" =>
+        view["questions"]
+        |> Enum.sort_by(fn question ->
+          {if(question["kind"] in ~w(user_question model_question), do: 0, else: 1),
+           if(question["status"] == "open", do: 0, else: 1)}
+        end)
+        |> Enum.take(8)
     }
   end
 

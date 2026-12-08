@@ -43,6 +43,24 @@ defmodule Jarvis do
   def world_scan_proposal(server, project, operation_id),
     do: call(server, {:world_scan_proposal, project, operation_id})
 
+  @doc "Enroll an opaque host resource. The label is user-visible, not a path or grant."
+  def enroll_resource(server, project, id, kind, label, revision),
+    do: call(server, {:resource_command, project, {:enroll, id, kind, label, revision}})
+
+  @doc "Report a newer host-validated resource revision; invalidate previous excerpt knowledge."
+  def observe_resource(server, project, id, revision),
+    do: call(server, {:resource_command, project, {:observe, id, revision}})
+
+  def resources(server, project), do: call(server, {:resources, project})
+
+  @doc "Prepare a read of one enrolled revision; confirmation is required."
+  def prepare_resource_read(server, project, id, operation_id),
+    do: call(server, {:prepare_resource_read, project, id, operation_id})
+
+  @doc "Remove enrolled resource and dependent knowledge while paused."
+  def forget_resource(server, project, id),
+    do: call(server, {:resource_command, project, {:forget, id}})
+
   @doc "Return bounded user-established goals, tasks, questions and corrections."
   def intent(server, project), do: call(server, {:intent, project})
 
@@ -80,6 +98,10 @@ defmodule Jarvis do
 
   def revise_question(server, project, id, revision, fields),
     do: intent_command(server, project, {:revise, "questions", id, revision, fields})
+
+  @doc "Resolve, defer or reopen a tentative model question by optimistic revision."
+  def revise_model_question(server, project, id, revision, fields),
+    do: call(server, {:revise_model_question, project, id, revision, fields})
 
   @doc "Supersede an accepted model interpretation with explicit user correction."
   def correct_interpretation(server, project, id, text),

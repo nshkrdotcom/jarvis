@@ -1,7 +1,7 @@
 defmodule Jarvis.Core.Ledger do
   @moduledoc "Pure durable records. JSON-safe data only; no paths, credentials, prompts or source generations."
   alias Jarvis.Contract
-  alias Jarvis.Core.WorldModel.{Intent, Knowledge}
+  alias Jarvis.Core.WorldModel.{Intent, Knowledge, Resources}
   @max_records 2048
   @max_jobs 4096
   @collections ~w(projects checkpoints reminders workflows jobs receipts outbox)
@@ -18,11 +18,17 @@ defmodule Jarvis.Core.Ledger do
       "scan_history" => []
     })
     |> Intent.normalize()
+    |> Resources.normalize()
   end
 
   # Existing schema-1 profiles migrate additively at the next atomic commit.
   def normalize(data) when is_map(data),
-    do: data |> Map.put_new("review_sessions", %{}) |> Knowledge.normalize() |> Intent.normalize()
+    do:
+      data
+      |> Map.put_new("review_sessions", %{})
+      |> Knowledge.normalize()
+      |> Intent.normalize()
+      |> Resources.normalize()
 
   def normalize(data), do: data
 
@@ -32,10 +38,10 @@ defmodule Jarvis.Core.Ledger do
     Contract.keys?(
       data,
       @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent)
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources)
     ) and
       data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
-      Knowledge.valid?(data) and Intent.valid?(data) and
+      Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and
       is_integer(data["revision"]) and data["revision"] >= 0 and
       Enum.all?(@collections, fn k ->
         is_map(data[k]) and not is_struct(data[k]) and map_size(data[k]) <= @max_jobs

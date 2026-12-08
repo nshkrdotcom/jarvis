@@ -27,6 +27,29 @@ defmodule Jarvis.WorldLoopTest do
     def scan("work", _, agent), do: {:ok, Agent.get(agent, & &1)}
   end
 
+  defmodule ResourceReader do
+    @behaviour Jarvis.Host.Executor
+    @impl true
+    def scan(_, _, _), do: {:error, :not_configured}
+
+    @impl true
+    def read_resource("work", "doc", revision, _, {owner, path}) when revision in [2, 3] do
+      send(owner, {:read_requested, revision, self()})
+
+      if revision == 3 do
+        receive do
+          :release_read -> :ok
+        after
+          5_000 -> raise "fixture read was not released"
+        end
+      end
+
+      {:ok, %{"revision" => revision, "text" => File.read!(path)}}
+    end
+
+    def read_resource(_, _, _, _, _), do: {:error, :unknown_resource}
+  end
+
   defp route(response \\ @response) do
     %Route{
       id: "mock",
@@ -401,5 +424,142 @@ defmodule Jarvis.WorldLoopTest do
     legacy = Ledger.new() |> Map.delete("intent")
     assert Ledger.valid?(legacy)
     assert Ledger.normalize(legacy)["intent"]["tasks"] == %{}
+  end
+
+  test "reviewed resource versions drive durable interpretation and user-resolved questions" do
+    {clock, opts} = clock_opts()
+    dir = Path.join(System.tmp_dir!(), "jarvis-resource-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "fixture.txt")
+    File.write!(path, "Synthetic release note: qualification remains pending.")
+
+    response =
+      Map.put(@response, "questions", [
+        %{"text" => "Which qualification step remains?", "evidence_refs" => ["e1"]}
+      ])
+
+    opts =
+      opts ++
+        [
+          store: {SQLite, Path.join(dir, "profile.db")},
+          executor: {ResourceReader, {self(), path}},
+          routes: [route(response)],
+          test_mode: true,
+          background_route: "mock"
+        ]
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    question_id =
+      try do
+        assert {:ok, _} = Jarvis.create_task(server, "work", "task", "Qualify release")
+        assert {:ok, _} = Jarvis.select_task(server, "work", "task")
+
+        assert {:ok, _} =
+                 Jarvis.enroll_resource(server, "work", "doc", "document", "Release note", 1)
+
+        assert {:ok, []} = Jarvis.resources(server, "other")
+
+        assert {:error, :unknown_resource} =
+                 Jarvis.prepare_resource_read(server, "other", "doc", "wrong")
+
+        assert {:ok, stale} = Jarvis.prepare_resource_read(server, "work", "doc", "stale")
+        refute_receive {:read_requested, _, _}, 10
+        assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 2)
+        assert {:error, :stale_resource_revision} = Jarvis.confirm(server, "stale", stale.digest)
+        assert {:ok, preview} = Jarvis.prepare_resource_read(server, "work", "doc", "read-2")
+        assert {:ok, %{status: :accepted}} = Jarvis.confirm(server, "read-2", preview.digest)
+        assert_receive {:read_requested, 2, _}, 1_000
+
+        assert [%{"status" => "accepted", "context" => context}] = interpretations(server, 1)
+        assert context["purpose"] == "interpret_resource"
+        schema = WorldModel.Interpretation.schema(context)
+
+        assert get_in(schema, [
+                 "properties",
+                 "summary",
+                 "properties",
+                 "evidence_refs",
+                 "items",
+                 "enum"
+               ]) == ["e1"]
+
+        [evidence] = context["evidence"]
+        assert evidence["data"]["text"] == File.read!(path)
+        assert get_in(evidence, ["data", "task_context", "task", "id"]) == "task"
+        assert {:ok, %{job: %{"status" => "verified"}}} = Jarvis.job(server, "read-2")
+        assert {:ok, view} = Jarvis.world_model(server, "work")
+        resource = Enum.find(view["questions"], &(&1["kind"] == "resource_excerpt"))
+        assert resource["status"] == "resolved"
+
+        assert {:ok, [^evidence]} =
+                 WorldModel.Query.resolve(view, resource["resolution_evidence_ids"])
+
+        assert {:error, :resource_already_read} =
+                 Jarvis.prepare_resource_read(server, "work", "doc", "again")
+
+        question = Enum.find(view["questions"], &(&1["kind"] == "model_question"))
+        assert question["status"] == "open"
+        assert question["basis"] == "model_interpretation"
+        fields = %{"status" => "resolved", "resolution" => "User confirms release build remains."}
+
+        assert {:error, :unknown_model_question} =
+                 Jarvis.revise_model_question(server, "other", question["id"], 0, fields)
+
+        assert {:ok, %{"revision" => 1, "resolution_basis" => "user_asserted"} = answered} =
+                 Jarvis.revise_model_question(server, "work", question["id"], 0, fields)
+
+        assert {:ok, updated} = Jarvis.world_model(server, "work")
+
+        assert {:ok, [%{"kind" => "model_question_answer"}]} =
+                 WorldModel.Query.resolve(updated, answered["resolution_evidence_ids"])
+
+        question["id"]
+      after
+        GenServer.stop(server)
+      end
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, recovered} = Jarvis.world_model(server, "work")
+      assert [%{"status" => "accepted"}] = recovered["interpretations"]
+
+      assert Enum.any?(
+               recovered["questions"],
+               &(&1["id"] == question_id and &1["status"] == "resolved")
+             )
+
+      assert Jarvis.world_status(server)["active"] == []
+      assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 3)
+      assert {:ok, %{"interpretations" => []}} = Jarvis.world_model(server, "work")
+      assert {:ok, preview} = Jarvis.prepare_resource_read(server, "work", "doc", "read-3")
+      assert {:ok, %{status: :accepted}} = Jarvis.confirm(server, "read-3", preview.digest)
+      assert_receive {:read_requested, 3, worker}, 1_000
+      assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 4)
+      send(worker, :release_read)
+
+      assert :failed =
+               await(fn ->
+                 case Jarvis.job(server, "read-3") do
+                   {:ok, %{job: %{"status" => "failed"}}} -> {:done, :failed}
+                   _ -> :wait
+                 end
+               end)
+
+      assert {:ok, [%{"revision" => 4, "excerpt_evidence_id" => nil}]} =
+               Jarvis.resources(server, "work")
+
+      assert {:ok, %{"interpretations" => []}} = Jarvis.world_model(server, "work")
+      advance(clock, 1)
+      assert :ok = Jarvis.pause(server)
+      assert {:error, :paused} = Jarvis.observe_resource(server, "work", "doc", 5)
+      assert {:ok, nil} = Jarvis.forget_resource(server, "work", "doc")
+      assert {:ok, []} = Jarvis.resources(server, "work")
+      assert Ledger.valid?(Ledger.new() |> Map.delete("resources"))
+    after
+      GenServer.stop(server)
+    end
   end
 end

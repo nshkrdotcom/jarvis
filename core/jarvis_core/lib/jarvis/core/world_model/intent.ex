@@ -160,7 +160,6 @@ defmodule Jarvis.Core.WorldModel.Intent do
     else
       true -> {:error, :duplicate_intent_id}
       {:error, _} = error -> error
-      _ -> {:error, :invalid_intent}
     end
   end
 

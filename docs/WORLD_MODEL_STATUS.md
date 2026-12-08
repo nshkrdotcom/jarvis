@@ -1,216 +1,196 @@
 # Jarvis — living world-model implementation status
 
-**WM-03 | 2026-12-07 | portable Jarvis only | source candidate**
+**WM-04 | 2026-12-07 | portable Jarvis | source candidate**
 
-Maintain this file in place every iteration. It tracks the full world-model
-specification in the user's `0001_the_big_design.md`, not just the latest diff.
-The implemented contracts are in [WORLD_MODEL.md](WORLD_MODEL.md); historical
-native integration guidance is in [HANDOFF.md](HANDOFF.md). No Menu Nook work
-in the current portable series.
+Update this file in place each iteration. Scope is the full world-model
+specification (`0001_the_big_design.md` in the user's brainstorms checkout).
+This is the status authority, not a substitute for observed build evidence.
+See [WORLD_MODEL.md](WORLD_MODEL.md) for implemented contracts and
+[QUALIFICATION.md](QUALIFICATION.md) for the lean runbook. Menu Nook is out
+of scope for this portable series.
 
-## 1. Baseline and iteration process
+## 1. Baseline and working process
 
-- Input `jarvis-20261207-184900.zip`: clean HEAD
-  `362d5afa85669efec538f52708e970df825f76b4`, tree
-  `2dc66de5d3baba23f4f6ce055503780ec87fb715`. This is the user-committed WM-02
-  implementation, verified against the supplied checkout. The user runs all
-  commands and commits; deliver clean tracked-source overlays, no deletions
-  this pass. Retain the separate repository and poncho source layout.
-- Working repository `~/p/g/n/jarvis`; disposable scratch `/tmp/jarvis`.
-  User's actual qualification reported WSL2 Linux, Elixir 1.20.5 / OTP 29,
-  Mix 1.20.5, Git 2.53.0. CI declares OTP 29.1.2 / Elixir 1.20.5; preserve
-  the existing `~> 1.18` app declaration and do not pretend OTP 27 was run.
-- One runtime owner, one store, existing supervised workers, no new SDK or
-  database. Background cognition remains explicitly enabled local-only.
-  Explicit Codex completion qualification is separate and uses nonprivate
-  fixtures; do not fall back to cloud with private work evidence.
-- On each turn: identify baseline, qualify actual changed behavior, update
-  current evidence and milestone statuses, record exact failures separately
-  from hypotheses, select next vertical slice. No extra handoff tree needed.
+- Input `jarvis-20261207-191943.zip`, clean user HEAD
+  `e2f0fc6572cf5e5db665dbabf3641c070a9a3948`, tree
+  `deee82d388cf8231ec33441127258b3962e2556c`, verified against checkout.
+  WM-03 committed by user; its release compile stopped on one warning.
+- User owns commits, overlays and actual host execution. Root is
+  `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
+  Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
+  package requirement, existing root Blitz tasks, poncho source layout,
+  and dependency locks. No publishing or Windows changes in this pass.
+- One runtime owner, one SQLite ledger, existing supervised workers and
+  local-only background inference. No new dependencies, daemon or DB.
+- Each iteration: verify incoming source, retain earlier measured evidence,
+  make useful integrated changes, update this table and runbook, explicitly
+  identify pending qualification. Do not count test declarations as passes.
+  Full tracked-source ZIP overlays; no source deletions this iteration.
 
-## 2. Full scope ledger
+## 2. Scope ledger
 
-Legend: **Q** = qualified by observed execution; **S** = source implemented,
-current revision needs execution; **P** = partial; **N** = not implemented.
-Prior qualification does not automatically certify modified source.
+**Q** = observed qualification at stated revision; **S** = implemented
+source, current revision needs execution; **P** = partial; **N** = absent.
 
-| Full-design scope | Status | Current behavior / remaining work |
+| Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q at WM-02 / WM-03 pending | Locked build and real Git/SQLite pass on actual host. WM-03 changes need format, compile and tests. |
-| 01 Continuous maintenance | Q at WM-02 / S extended | Runtime materializes bounded views, semantic revisions and change feed. WM-03 adds scoped intentional state and task selection changes. No performance measurements yet. |
-| 02 Local interpretation | Q mock at WM-02 / S extended | Automatic structured episode/scan interpretation, bounded attention, atomic reconciliation, retained knowledge. WM-03 frozen user task context and correction-aware recall. Real Ollixir test failed; diagnosis pending. |
-| 03 Questions/acquisition | P | Stable scan question and reviewed correlated acquisition; real Git and SQLite separately qualified. WM-03 durable explicit user questions with lifecycle; model-generated questions, generic acquisition planning and standing grants not implemented. |
-| 04 Goals/tasks | S/P | Explicit goals and tasks, optimistic revisions, statuses and user progress; selection cuts activity boundaries, frozen task/goal snapshots, task relations, continuation, durable corrections and targeted forgetting. No inferred task association, automated progress verification, dependencies or goal planning. |
-| 05 File-aware understanding | N | Reference project scan only. Need opaque authorized resource IDs, semantic source, reviewed bounded content acquisition, resource revisions and evidence reconciliation. |
-| 06 Visual context | N | Need separately consented selected visual inputs, local multimodal route, bounded temporary image lifecycle and evidence association. |
-| 07 Longitudinal agent | P | Retained episodes, scans, interpretations, checkpoints, explicit goals/tasks/questions/corrections and continuation. Need larger time-range retrieval, durable consolidation, useful proactive assistance and sustainable storage maintenance. |
-| Other modalities | N | Editor/browser integration, audio and cross-modal identity not implemented. |
-| Native presentation | Deferred | Existing source stream API retained. Windows release, native consent, UI, tray and actual end-to-end host acceptance remain pending. |
-| Resources/privacy | P/Q pending | Bounded queues/history and typed local routes; actual CPU, RAM, GPU model performance, retention, native OS controls and backend isolation not qualified. |
-| Packaging | Q partial / S fix | Fresh staged source build, tests and Hex archive passed; Weld inventory failed on mix.lock. Candidate staging fix this turn. |
-| Maintainer dependencies | Open | Two high advisories in hex_core 0.21.1; isolated update attempt failed. Do not invent new lock entries or assert remediation. |
+| 00 Baseline | Q WM-02; WM-04 pending | WM-02 green; WM-03 stopped on redundant clause; removed in WM-04. Current format/compile/tests pending. |
+| 01 Continuous maintenance | Q WM-02; S extended | Maintained bounded views, scoped semantic revisions, change feed. WM-03 intent; WM-04 resource/question lifecycle participates. No measured sustained workload. |
+| 02 Local interpretation | Q mock WM-02; S extended | Bounded auto episode/scan/excerpt cognition, immutable evidence contexts, durable reconciliation and correction. Actual local model rejected WM-02 output; WM-04 constrains refs, adds questions and sanitized diagnostics. Real response still needs qualification. |
+| 03 Questions/acquisition | P/S | Existing reviewed scan; durable user questions; WM-04 model questions with explicit resolution/deferral/reopening and derived resource-revision gaps linked to reviewed reads. General cross-context question deduplication, model-to-capability mapping, standing grants and autonomous chained acquisition pending. |
+| 04 Goals/tasks | S/P | WM-03 explicit goals/tasks/progress/selection, frozen episode attribution, correction, continuation and deletion. WM-04 freezes selected task at resource dispatch. Inferred task association, verified progress, dependencies/planning absent. |
+| 05 File-aware understanding | S/P | WM-04 opaque host resource registry, monotonic revisions, exact reviewed 2 KiB excerpt read, receipt, graph/evidence and local interpretation, revision invalidation. Host adapter must implement private path resolution, access/revision verification and selected content policy. No general filesystem read, automatic discovery, editor transport, active-file observation or resource history beyond latest revision. |
+| 06 Visual context | N | Separately consented selected visual context, temporary image lifecycle, multimodal adapter/route, evidence association pending. |
+| 07 Longitudinal agent | P | Bounded activity, scans, retained interpretations, goals/tasks/questions/corrections, resource excerpts and continuation. Historical query ranges, consolidation, useful proactive assistance and sustainable operation retention pending. |
+| Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
+| Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
+| Performance/privacy | P | Bounded state and local route policy; actual CPU/RAM/VRAM, long-running retention, backend containment and OS controls pending. |
+| Package | Q partial; S fix pending | WM-02 fresh stage compile/tests/Hex build passed; Weld inventory missing mix.lock. WM-03 preserved lock in staging config; retest deferred by compiler warning. |
+| Maintainer dependency | Open | Weld 0.20.3 requires hex_core ~>0.21.1. 0.21.1 reports two HIGH advisories; host resolver offers 0.22.0 outside range. No compatible remediation resolved. |
 
-## 3. WM-03 functional delta
+## 3. WM-04 functional delta
 
-- New pure `WorldModel.Intent` owns additive schema-1 `intent` collections:
-  128 goals, 256 tasks, 128 questions, 128 corrections across the profile;
-  selected task per project. IDs opaque, project references validated, text
-  <=512 bytes, exact command fields, optimistic revision checks. Edits are
-  explicit user assertions, not verification; no-op edits are idempotent.
-- Trusted API: `intent/2`, `create_goal/4`, `revise_goal/5`, `create_task/4,5`,
-  `revise_task/5`, `select_task/3`, `create_question/4,5`, `revise_question/5`,
-  `correct_interpretation/4`, `revise_correction/5`, `forget_intent/4`.
-  Use JSON string keys for revision fields. See WORLD_MODEL.md for examples.
-- Selection is durable declared context, never live observation or proof of
-  actual work. Changing/clearing selected task or editing its task/goal
-  revision atomically closes existing project activity at the last admitted
-  sample (`task_changed`), retains the previous frozen task/goal snapshot,
-  and requires a fresh activity sample before opening a new interval. The
-  project-level review session remains independent of task segmentation.
-  Closing or deferring a selected task clears selection. Recovery preserves
-  the declaration but requires fresh source binding for live observation.
-- Episodes and crash markers carry `task_context` only when explicitly
-  selected. Existing episode IDs, legacy row shape and model evidence digests
-  without task context are preserved. `Knowledge` validates the new snapshot
-  in its original context; ordinary qualifying task boundaries enter the
-  same automatic local interpretation scheduler. No new model tools.
-- World views include bounded intentional state, user-asserted evidence,
-  task/goal/question relationships, and the selected-task assertion; `recall`
-  includes `continuation` with selected context, recent tasks and open
-  explicit questions. Task identity gap is omitted when user selection exists;
-  file identity remains unknown. Scope keys group intentional records by
-  project. Explicit local `brief_world` receives relevant bounded intent
-  evidence, not all records. Legacy `brief_project` disclosure field
-  `last_episode` strips new task text; no implicit expansion of cloud data.
-- Correcting a retained accepted interpretation stores explicit user text
-  alongside original immutable record. Projection marks old commentary
-  `superseded`, excludes it from model recall, and exposes user correction
-  evidence. Correction revisions are supported; no rewrite of original facts.
-- Pause required for targeted forgetting. Delete dependent questions before
-  tasks, deselect before deleting selected task, delete tasks before goals.
-  Task forgetting removes frozen task context from retained episodes/markers;
-  original evidence identities change, dependent interpretations and their
-  corrections are pruned. `clear_history` preserves independent user intent;
-  `forget_project` removes it. Logical deletion is not forensic erasure.
-- Staging now copies the app's existing lock as the seed and declares
-  `mix.lock` in Weld preserve inventory. Staged dev-only ExDoc still requires
-  resolution; no tracked lock changed. Use independent fresh directories for
-  manual Hex build and Weld verification. This is a candidate fix, not a
-  successful Weld execution. No new runtime/provider dependency.
-- Two additional integrated ExUnit scenarios in existing `world_loop_test.exs`
-  cover task boundary splitting, SQLite restart, scoped questions and
-  deletion; and automatic task-context interpretation, correction,
-  context invalidation and dependent knowledge pruning. Existing tests remain.
+### Corrective work
 
-## 4. Actual evidence carried forward from user terminal
+- `Intent.apply/4` create command: remove only the unreachable catch-all in
+  `with ... else` flagged by Elixir 1.20.5. Keep duplicate and explicit
+  error branches and validation. No weakening of warnings-as-errors.
+- Use `Interpretation.schema(context)` for actual requests. Restrict short
+  citations to exact available refs; prompt includes exact refs and JSON
+  shape. Remove full opaque digests from model input, retain real evidence
+  identities in the frozen context. Existing strict validation is preserved.
+  Categorize rejection as shape/text/reference/anchor/JSON/provider/tool-call
+  error, without persisting raw model responses. Historical two-field
+  results still validate; new accepted results include bounded questions.
+  This is a candidate improvement, not a proven fix of real Ollixir failure.
 
-### WM-02 on commit 362d5af (passed)
+### Enrolled resource loop
 
-| Command | Observed |
-| --- | --- |
-| `mix setup --locked` | Pass; maintainer advisories reported |
-| `mix format` / `git diff --check` | Pass, no tracked diff |
-| `cd apps/jarvis; mix compile --warnings-as-errors` | Pass |
-| `mix test --warnings-as-errors test/world_model_test.exs test/world_loop_test.exs` | 11 passed |
-| `mix quality --release` | 43 passed, 1 excluded; dev/prod compile pass |
-| `mix test --warnings-as-errors --include real_checkout test/git_scan_test.exs` | 3 passed, 10.3 s; real Git and SQLite restart smoke |
-| `git diff --exit-code -- mix.lock apps/jarvis/mix.lock tools/maintainer/mix.lock` | Pass |
+- Pure `WorldModel.Resources` owns additive ledger `resources` (max 128
+  across profile). Host chooses opaque resource ID, kind (`document`, `file`,
+  `workspace`), non-path label (<=128 bytes), positive monotonically
+  increasing revision. Host must verify its actual resource mapping and
+  version. Same revision sample is idempotent; older revision rejected.
+  Observing new revision requires running mode; enrollment is trusted config.
+- Trusted API: `enroll_resource/6`, `observe_resource/4`, `resources/2`,
+  `prepare_resource_read/4`, `forget_resource/3`. Resource IDs unique in
+  profile, project isolation checked. Forget requires pause.
+- New `resource.read@1` capability takes exact `project_id`, `resource_id`,
+  `revision`; requires host executor optional `read_resource/5` and deliberate
+  preview confirmation. Not included in model workflow catalog or automatic
+  execution; no arbitrary paths/commands. Host owns actual read authorization,
+  bounded acquisition and revision check. Return exactly `%{"revision" => n,
+  "text" => excerpt}` with valid UTF-8 text <=2048 bytes, nonempty. Jarvis
+  does not read filesystem itself. It checks result again on settlement.
+- One in-progress read per exact target revision. Old approvals fail when
+  revision changes; late results cannot enter newer knowledge. The accepted
+  excerpt and receipt commit together, with operation ID and frozen selected
+  task at dispatch. Metadata/excerpt are distinct evidence; `resource.last_reported`
+  is historical, not a live verification claim. Current reported revision
+  without excerpt creates a stable derived gap and reviewed suggestion;
+  correlated receipt resolves the gap. Automatic `interpret_resource` uses
+  same local-only attention worker/limits. No new inference on metadata alone.
+- Revision advance deletes old excerpt and dependent interpretations and
+  question answers, not a complete resource history. Clear history removes
+  excerpts/knowledge but keeps registry; project deletion removes registry;
+  forgetting a task drops excerpts containing its frozen context. Resource
+  forgetting tombstones associated jobs, preserving duplicate prevention.
+  Native host revocation must also invalidate its resource mapping. Logical
+  deletion is not a claim about backups or forensic erasure.
 
-Qualification run `/tmp/jarvis/wm02.IzYMxMhL`; user output ends with clean
-working tree and `QUALIFICATION PASSED`. Mock model tests are not real GPU
-evidence. The actual checkout test is real Git/SQLite, not native capture.
+### Model questions and recall
 
-### Follow-up WM-02-R (partial)
+- Structured result now accepts up to three evidence-linked questions, each
+  with bounded text and references. Each stable question ID binds the original
+  interpretation and candidate. They are tentative model knowledge, not
+  user obligations or tool commands. Exact duplicate items coalesce; no
+  semantic dedup across different contexts yet.
+- `revise_model_question(server, project, id, expected, fields)` applies
+  trusted user resolution/deferral/reopening. Expected revision 0 for a
+  new question, `fields` exactly `status` and `resolution`; resolved text
+  <=512 bytes, nil otherwise. Answer evidence is user asserted and resolvable
+  in the view. Corrections suppress original candidate questions; evidence
+  pruning/deletion removes dependent questions and answers. Accepted questions
+  survive SQLite recovery. User answers do not trigger a recursive model loop.
+- Local world brief includes bounded resource and question-answer evidence,
+  prioritizes explicit/model questions, and consumes accepted interpretations.
+  Continuation includes recent resource metadata and open questions; legacy
+  cloud disclosure fields do not include new excerpt or task content.
 
-Run `/tmp/jarvis/wm02-real.C02X7FOr` on same commit, no source changes:
+## 4. Actual qualification history
 
-- Fresh staged source: compiled 34 Jarvis files, 43 tests passed/1 excluded,
-  production compile passed, `mix hex.build` succeeded for jarvis 0.1.0.
-  Package checksum `d2b7197048a3b6bd2799eea68147982f36ec474a6635abf8b1398fe91cd50cc4`.
-  `mix weld setup` succeeded, `mix weld verify --artifact jarvis` failed with
-  `operation_failed: source inventory missing mix.lock` (exit 3). Previous
-  shell combined manual build and Weld despite root README recommending
-  separate stages; correct both inventory declaration and procedure.
-- Ollama 0.33.1 loopback responded. Installed models listed:
-  `esc-qwen3:14b-nothink`, `qwen3:14b`,
-  `hf.co/Qwen/Qwen3-14B-GGUF:Q4_K_M`. User selected first; `ollama show` reports
-  14.8B Q4_K_M, 8192 configured context, 1024 generation limit. RTX 5060 Ti
-  16311 MiB total, 4577 MiB used before model load. These are connectivity,
-  configuration and hardware evidence, not actual inference success.
-- `local-world-loop: FAIL (1)`, `maintainer-dependencies: FAIL (1)`; the user
-  provided summary only, no failure text. Do not diagnose provider/solver
-  root cause from exit code. Logs exist on user's host, not in source ZIP.
-- Maintainer locked hex_core 0.21.1 reported HIGH advisories
+### WM-02 (user host, commit 362d5afa85669efec538f52708e970df825f76b4)
+
+- `/tmp/jarvis/wm02.IzYMxMhL/qualification.log`: locked setup, formatting,
+  warnings-as-errors compile passed; 11 focused tests passed; full release
+  quality 43 passed, 1 excluded; real Git/SQLite smoke 3 passed. Clean tree,
+  unchanged locks. This does not establish WM-03 or WM-04 success.
+- `/tmp/jarvis/wm02-real.C02X7FOr`: independent fresh stage compiled 34 files,
+  test 43 passed/1 excluded, production compile and `mix hex.build` passed.
+  Hex checksum `d2b7197048a3b6bd2799eea68147982f36ec474a6635abf8b1398fe91cd50cc4`.
+  Weld setup passed, verify failed exit 3: `source inventory missing mix.lock`.
+- Ollama 0.33.1 reachable at loopback; selected installed local candidate
+  `esc-qwen3:14b-nothink`, Qwen3 14.8B Q4_K_M, num_ctx 8192, num_predict
+  1024. RTX 5060 Ti reported 16311 MiB VRAM, 4577 MiB used before load.
+  Consumer compile passed, health `{:ok, :ready}`, locality `:local`, schema
+  capability supported, SQLite active. Automatic `interpret_episode` on
+  synthetic 1252 ms interval attempted and settled failed after ~12.5 s with
+  reason `invalid_interpretation`, result nil. No accepted local interpretation,
+  no actual response body captured; cause cannot be established from this log.
+  Scan and restart phases of that real model consumer were not reached.
+
+### WM-03 (user host, e2f0fc6)
+
+- `/tmp/jarvis/wm03.rYNceT8B/source.log`: locked setup passed; compile failed
+  exit 1 due to redundant `_ -> {:error, :invalid_intent}` in
+  `Intent.apply/4` at line 163. Runtime-dependent gates deferred, zero
+  WM-03 tests executed. Formatter made no changes; clean tree.
+- `maintainer-update.log`: fetched dependency graph, `mix deps.update hex_core`
+  completed without changing lock. Weld 0.20.3 constraint `~> 0.21.1` excludes
+  0.22.0; known vulnerable 0.21.1 remains locked. Both advisories
   EEF-CVE-2026-141137 / CVE-2026-141137 and EEF-CVE-2026-141265 /
-  CVE-2026-141265. Review the actual update solver output; Weld 0.20.3 declares
-  `~> 0.21.1` in its existing lock metadata. Update maintainer graph in a
-  separate reviewed step if a fixed compatible release exists. No auth flows
-  or publish operation required for qualification.
+  CVE-2026-141265 remain open. Latest version availability was reported by
+  user's Hex resolver, not independently checked for a fix. Need separately
+  reviewed compatible Weld release or tested explicit override; do not invent
+  locks or use vulnerable authentication/publication flows.
 
-### WM-03 in delivery environment
+### WM-04 (delivery environment)
 
-Source-only modifications; no Erlang/Elixir/Mix executable available. No
-actual compilation, formatting, ExUnit, live model, package or Windows tests
-were performed here. Source inventory, ZIP CRC, exact byte verification and
-Git whitespace checks are the available checks; no claim of a green WM-03
-build. Two new tests added (expected count if all baseline tests remain is
-45 passing plus one excluded by default; actual count to be recorded).
+No Elixir/Erlang/Mix binaries and no successful dependency retrieval here.
+No formatter, compilation, ExUnit, live Ollama or Weld execution claimed.
+One new integrated scenario in `world_loop_test.exs`: actual temporary
+SQLite and disposable file, trusted fixture read, mocked local structured
+model, stale approval, durable question answer, restart and late read result.
+Two WM-03 integrated scenarios remain to execute. Expected inventory is 46
+normal test declarations plus one real-checkout opt-in (not a pass count).
+ZIP is complete tracked source only; no Git metadata, dependency/build output,
+profile databases or local credentials. No source deletions or lock changes.
 
-## 5. Next qualification (one lean cycle)
+## 5. Next iteration
 
-First retrieve actual diagnostic tails from the previous run, without
-printing private model prompts or credentials:
+1. Qualify source on user host with `mix setup --locked`, `mix format`,
+   `mix quality --release`. Fix real diagnostics without dropping flags.
+2. Reuse the previous synthetic local consumer to establish actual local
+   structured interpretation, not just backend readiness. If failure remains,
+   inspect bounded synthetic response using `Interpretation.prompt/1`,
+   `model_input/1`, `schema/1`, `reconcile/2`; do not log private data.
+3. Separate fresh stage for Weld verification; keep package and dependency
+   review separate. Retain exact evidence in this file. See runbook.
+4. Next functional slice after qualification: semantic active resource
+   observations and explicit task associations; bounded material resource
+   history, reviewed acquisition linked to useful task gaps, historical
+   continuation/consolidation, sustainable job retention. Model-question
+   resolution through new verified evidence remains pending. Only later
+   introduce selected visual context and real host-specific integration.
 
-```sh
-RUN=/tmp/jarvis/wm02-real.C02X7FOr
-tail -n 65 "$RUN/local-world-loop.log"
-tail -n 45 "$RUN/maintainer-dependencies.log"
-```
+## 6. Invariants / self-maintenance rules
 
-After user commits this overlay, qualify the changed source from repo root:
-
-```sh
-cd ~/p/g/n/jarvis
-mix setup --locked
-mix format
-git diff --check
-mix test --project apps/jarvis -- test/world_loop_test.exs test/world_model_test.exs
-mix quality --release
-```
-
-Use actual error output for targeted corrections. Run existing real checkout
-smoke only as appropriate after the relevant changes. For staged package
-verification, use two fresh external destinations (manual and Weld). Resolve
-stage's ExDoc dependencies in its own lock; preserve app lock seed, never
-publish. Use root README's Weld procedure. When real Ollixir failure is known,
-fix the actual integration/consumer issue and repeat one real local model
-loop; no duplicate synthetic harness. Do not treat an installed local model
-as proved inference. Use actual local route, nonprivate fixture, actual
-SQLite, real Git; synthetic coarse host observations honestly labelled.
-
-## 6. Next substantive slice
-
-Once WM-03 is qualified, complete the agent's purposeful question/acquisition
-loop with model-generated bounded evidence-linked questions, stable identities,
-resolution and review. Retain existing deterministic scan acquisition; add a
-narrow scoped read-only grant only with explicit user authorization. Then add
-portable semantic resource identity and an actual reviewed read-only resource
-adapter using authorized synthetic/local test resources. Extend task-aware
-recall to historical transitions and useful consolidation. Do not add generic
-shell execution, raw capture, unbounded filesystem discovery, unrestricted
-screenshots, ambient audio or remote inference fallback. Model readiness,
-performance and actual native integration remain separate gates. Prefer one
-integrated useful scenario per new behavior over excessive harnesses.
-
-## 7. Invariants
-
-World knowledge maintained independently of user prompts; no automatic
-inference on unchanged observations; user assertions, verified evidence and
-unverified model interpretation remain distinct. Stable scope and evidence
-references, conservative temporal semantics, immutable historical attribution.
-One authoritative durable store; commit before durable success. Explicit
-consent/authority; local-only bounded background cognition; no arbitrary model
-tools. Revocation, deletion, expiry and restart cannot resurrect invalid
-knowledge. Effects have correlated receipts. Preserve portable APIs, native
-independent pause and dependency locks unless a reviewed change is justified.
-Each increment must have real callers, behavior and observed qualification.
+Independent continuous world maintenance; no inference on unchanged state;
+evidence, user assertions and model interpretation separate; conservative
+freshness and scope; no unsupported completion claims; one authoritative
+store; commit before durable success; local-only background, bounded worker
+and queue; explicit capability authority; no late result resurrection;
+correlated receipts; native pause independent. Preserve source and dependency
+contracts. Each iteration updates the baseline, scope table, implemented
+behavior, observed evidence and next smallest operating slice. Never substitute
+source ZIP or test declarations for actual qualification.

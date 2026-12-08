@@ -24,3 +24,7 @@ committed evidence and reviewed operation metadata. All domain logic is pure.
 `WorldModel.Intent` reduces bounded user-established goals, tasks, questions
 and corrections; selected context is frozen into observed episodes by the
 runtime. No model-written task completion or execution authority.
+
+`WorldModel.Resources` owns bounded logical resource metadata, reviewed excerpt
+evidence and revision invalidation. `Knowledge` retains model questions and
+user answer revisions. Neither resolves paths, calls a model, or executes IO.

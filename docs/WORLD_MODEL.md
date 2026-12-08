@@ -177,7 +177,7 @@ project-scoped, with bounded text, opaque IDs, and an optimistic revision.
   `status`, `resolution`; resolved requires user text, otherwise nil. Optional
   task link fixed at creation. The deterministic scan question still uses
   the existing reviewed scan loop. Explicit user questions do not invoke
-  tools; model-generated questions and general acquisition planning pending.
+  tools; WM-04 adds evidence-bound model questions below. General acquisition planning remains pending.
 - Changing selected task or changing its task/goal record cuts existing
   active intervals at last observed time, records old frozen `task_context`,
   and waits for a fresh source sample. A task boundary is eligible for the
@@ -207,3 +207,65 @@ project-scoped, with bounded text, opaque IDs, and an optimistic revision.
   tasks, 128 questions, 128 corrections. Goal/task/question edits retain the
   latest record; frozen episodes preserve historical selected revisions. No
   general full revision history for unselected user records yet.
+
+
+## Reviewed resource awareness and model questions (WM-04)
+
+Trusted host API; all paths and private registry resolution stay outside
+Jarvis. The caller deliberately enrolls a logical resource and supplies a
+non-path label and positive monotonic revision. The host must independently
+verify actual resource identity, revision, access and acquisition limits.
+
+```elixir
+{:ok, _} = Jarvis.enroll_resource(jarvis, "work", "doc", "document", "Release note", 1)
+{:ok, preview} = Jarvis.prepare_resource_read(jarvis, "work", "doc", "read-1")
+# Display exact opaque target/revision, resolved label and read/retention policy.
+# Only after deliberate approval:
+{:ok, %{status: :accepted}} = Jarvis.confirm(jarvis, "read-1", preview.digest)
+# Poll Jarvis.job/2 and world_changes/2; accepted != verified completion.
+{:ok, view} = Jarvis.world_model(jarvis, "work")
+```
+
+The optional host callback is `read_resource(project_id, resource_id,
+revision, operation_id, config)` -> `{:ok, %{"revision" => revision,
+"text" => excerpt}} | {:error, atom}`. Excerpt <=2048 bytes valid UTF-8;
+no arbitrary file discovery, paths, arbitrary ranges or executable commands.
+The host must resolve authorization and compare actual revision before and
+after its bounded read. Runtime requires the exact approved args, checks
+again at result settlement, commits the excerpt and receipt atomically and
+schedules existing local interpretation if enabled. A missing excerpt for the
+last reported revision is a deterministic question; the read receipt/evidence
+resolves it. Duplicate in-flight read of same version is rejected. The read
+capability is not available to workflow drafts or model-originated dispatch.
+`resources/2` returns metadata and excerpt evidence ID; content is accessible
+in the trusted world view and local historical context. No legacy cloud
+brief disclosure of content. Runtime does not imply current file focus.
+
+```elixir
+{:ok, _} = Jarvis.observe_resource(jarvis, "work", "doc", 2)
+# Old evidence and dependent interpretations/questions are invalidated.
+{:ok, view} = Jarvis.world_model(jarvis, "work")
+# A model_question in view["questions"] has a stable id, revision, and refs.
+# After user supplies an answer:
+Jarvis.revise_model_question(jarvis, "work", question_id, 0, %{
+  "status" => "resolved", "resolution" => "User confirmed the result."
+})
+```
+
+`revise_model_question/5` also permits `open` or `deferred` with nil
+resolution, exact optimistic revision. The answer is user-asserted evidence,
+not model authority. It does not execute a tool or trigger recursive cognition.
+Questions derive from retained accepted interpretation; correction suppresses
+and deletion prunes dependent answers. Actual structured inference uses
+context-specific `schema/1`, compact request-local refs, `prompt/1`, and
+strict `reconcile/2`. Legacy two-field accepted results remain valid. Model
+questions have no permission to execute reads. Cross-context semantic question
+deduplication and automatic resolution from new evidence remain future work.
+
+Retention: 128 logical resources per profile, one last-reported revision and
+one excerpt per resource; older excerpt is invalidated on newer revision.
+`forget_resource/3` requires pause; `clear_history/2` removes excerpts but
+keeps enrollment, `forget_project/2` removes registry. A task deletion drops
+resource evidence with its frozen task context. No claim of forensic erase.
+The fixture integration scenario uses real file and SQLite I/O plus mock
+model; native host resource adapters and real local inference are unqualified.
