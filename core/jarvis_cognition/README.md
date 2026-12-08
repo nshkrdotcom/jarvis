@@ -10,3 +10,9 @@ unavailable. A test-only route uses Inference's mock adapter.
 Model results are ephemeral commentary or validated draft recipes. They do not
 change authoritative state or grant effects. The host installs provider SDKs,
 qualifies deployments, and owns credentials. No direct SDK calls are in Jarvis.
+
+`:brief_world` requires an explicit configured local route (or an explicitly
+enabled test route). The bounded historical evidence context has no live input,
+note bodies or generic receipts. Cloud preview is denied for this request.
+Completion remains transient commentary; evidence input references do not
+establish semantic truth or authorize actions.

@@ -22,6 +22,14 @@ defmodule Jarvis do
   def command(server, command), do: call(server, {:command, command})
   def enroll_project(server, id), do: call(server, {:enroll, id})
   def recall(server, project), do: call(server, {:recall, project})
+
+  @doc "Bounded, versioned project world model with evidence-linked state and history."
+  def world_model(server, project, opts \\ []), do: call(server, {:world_model, project, opts})
+
+  @doc "Return a reviewed scan candidate for missing or stale evidence; never dispatch it."
+  def world_scan_proposal(server, project, operation_id),
+    do: call(server, {:world_scan_proposal, project, operation_id})
+
   @doc "Return bounded, durable closed activity intervals, newest first."
   def activity_history(server, project), do: call(server, {:activity_history, project})
   @doc "Bounded semantic sessions, newest first. No raw input is retained."

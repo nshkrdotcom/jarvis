@@ -13,6 +13,8 @@ A platform-independent cognitive runtime for Elixir applications. Jarvis keeps d
 This repository uses a poncho layout: one public Mix library and reusable source components.
 
 - [Jarvis library](apps/jarvis/README.md) — API, quick start and architecture.
+- [World-model-first architecture and first slice](docs/WORLD_MODEL.md) — evidence graph, local briefing, reviewed acquisition and extension boundaries.
+- [Qualification and build status](docs/QUALIFICATION.md) — source verification and outstanding runtime checks.
 - [Architecture and host integration handoff](docs/HANDOFF.md) — implementation status, boundaries and the path to Menu Nook integration.
 
 ## Developer checks

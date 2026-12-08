@@ -2,7 +2,7 @@ defmodule Jarvis.Runtime do
   @moduledoc false
   use GenServer
   alias Jarvis.{Capability, Command, Contract}
-  alias Jarvis.Core.{Ledger, Policy, Review, Workflow, World}
+  alias Jarvis.Core.{Ledger, Policy, Review, Workflow, World, WorldModel}
   alias Jarvis.Cognition
   alias Jarvis.Cognition.{Request, Route}
 
@@ -186,6 +186,31 @@ defmodule Jarvis.Runtime do
 
   def handle_call({:recall, id}, _from, state) do
     reply = with :ok <- Policy.enrolled(id, state.world.projects), do: {:ok, recall(state, id)}
+    {:reply, reply, state}
+  end
+
+  def handle_call({:world_model, project, opts}, _from, state) do
+    with :ok <- Policy.enrolled(project, state.world.projects),
+         {:ok, limit} <- WorldModel.limit(opts) do
+      state = expire_sources(state, state.clock.())
+
+      reply =
+        if state.storage_ok?,
+          do: {:ok, world_model(state, project, limit)},
+          else: {:error, :store_unavailable}
+
+      {:reply, reply, state}
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:world_scan_proposal, project, id}, _from, state) do
+    reply =
+      with :ok <- authorize_project(state, project),
+           :ok <- availability(state, "project.scan", %{}),
+           do: WorldModel.Assistance.propose_scan(world_model(state, project), id)
+
     {:reply, reply, state}
   end
 
@@ -473,6 +498,8 @@ defmodule Jarvis.Runtime do
   end
 
   def handle_call({:cognition, %Request{} = req, mode}, _from, state) do
+    state = if req.kind == :brief_world, do: expire_sources(state, state.clock.()), else: state
+
     reply =
       with :ok <- authorize_project(state, req.project_id),
            :ok <- Request.validate(req),
@@ -484,7 +511,7 @@ defmodule Jarvis.Runtime do
              Cognition.prepare(
                req,
                route,
-               recall(state, req.project_id),
+               cognition_projection(state, req),
                cognitive_catalog(state)
              ) do
         plan = %{
@@ -967,7 +994,7 @@ defmodule Jarvis.Runtime do
            Cognition.prepare(
              plan.request,
              route,
-             recall(state, plan.project),
+             cognition_projection(state, plan.request),
              cognitive_catalog(state)
            ),
          true <- digest == plan.context_digest || {:error, :context_changed} do
@@ -1836,6 +1863,24 @@ defmodule Jarvis.Runtime do
   end
 
   # Persistence, temporal projections and scheduling -------------------------
+  defp world_model(state, project, limit \\ 16) do
+    WorldModel.project(
+      state.ledger,
+      state.world,
+      project,
+      state.wall.(),
+      state.anchor_mono,
+      state.anchor_wall,
+      limit
+    )
+  end
+
+  defp cognition_projection(state, %Request{kind: :brief_world, project_id: project}) do
+    state |> world_model(project) |> WorldModel.Context.compile()
+  end
+
+  defp cognition_projection(state, request), do: recall(state, request.project_id)
+
   defp recall(state, id) do
     sources = World.snapshot(state.world).sources
 

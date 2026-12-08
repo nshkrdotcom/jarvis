@@ -12,10 +12,6 @@
 
 **A host-embedded, platform-independent cognitive runtime for Elixir.**
 
-<p align="center">
-  <img src="assets/jarvis-board.png" alt="Jarvis Board Architecture" width="750" />
-</p>
-
 Jarvis owns deterministic orchestration, structured project state, private
 memory, capability policy and durable operations. Language models are optional
 cognitive coprocessors. They return commentary and typed drafts, never authority.
@@ -130,6 +126,52 @@ paths or process identities cross this observation contract.
 For a real read-only Git scan, configure a host `Jarvis.Host.Executor` with a
 private project catalog. See [the reference scanner](examples/git_scan.exs).
 `Jarvis.scan/3` is an explicitly initiated host operation, not a shell API.
+
+## Project world model
+
+The versioned read-side world model builds on the existing deterministic source
+state and atomic ledger; it does not create a second database. `world_model/2,3`
+returns a project-scoped graph of entities, evidence-linked assertions,
+relations, retained episode/session references, reminder/receipt references,
+unknowns and inert suggestions. It is a trusted host API. `limit` (default 16,
+range 1–32) bounds each history collection; `truncated` describes omissions.
+A source expiry or pause cannot be interpreted as continuing live focus.
+
+```elixir
+{:ok, view} = Jarvis.world_model(jarvis, "menu-nook", limit: 16)
+Jarvis.Core.WorldModel.Query.timeline(view)
+```
+
+Records distinguish recorded, observed, derived and unknown state; the model
+never infers task/file identity from coarse input. Evidence IDs are content
+references within a returned projection, not authorization. The projection
+omits note bodies, labels, raw input, source generations and paths. The host
+must protect this private view and discard cached views on deletion or scope
+change.
+
+`Jarvis.world_scan_proposal/3` offers a candidate when scan evidence is missing
+or stale, subject to configured scanner and capability policy. It does not
+execute anything. Call `Jarvis.prepare_proposal/2`, show the exact preview,
+and use `Jarvis.confirm/3` only after approval. Poll `Jarvis.job/2`, then refresh
+the model. Existing recall and legacy host behavior are unchanged.
+
+For historical world-model commentary, use a named qualified local route:
+
+```elixir
+request = %Jarvis.Cognition.Request{
+  id: "world-brief-1",
+  kind: :brief_world,
+  project_id: "menu-nook",
+  route: "local-ollama"
+}
+{:ok, %{status: :accepted}} = Jarvis.submit_cognition(jarvis, request)
+```
+
+This request excludes live capture, note bodies and generic job receipts. It
+returns transient commentary with selected evidence references; neither text
+nor a hypothesis is authoritative. It refuses cloud routes, even for preview.
+The host must configure the route before starting Jarvis. See the repository's
+`docs/WORLD_MODEL.md` for complete schema, policy and qualification details.
 
 ## Save a checkpoint and schedule a reminder
 

@@ -9,3 +9,8 @@ SQLite implementation. The runtime denies new effects on storage failure.
 
 The application starts no profile automatically. Native transport and UI
 belong to the consuming host. OTP process separation is not OS isolation.
+
+The explicit instance facade serves `world_model/2,3` and
+`world_scan_proposal/3`. The read model is built from the same state owner and
+ledger; source freshness is checked before the public query. The new local
+world briefing uses the existing bounded cognition workers and revalidation.

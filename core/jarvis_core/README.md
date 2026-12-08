@@ -8,3 +8,9 @@ references before authorization. No clock reads, IO, provider SDKs, OS APIs,
 processes or implicit execution authority. All time and input are explicit.
 
 Compiled into `apps/jarvis`; not an independently published application.
+
+`WorldModel` builds a bounded read-side graph from the committed ledger and
+live source reducer. Its `Evidence`, `Graph`, `Temporal`, `Query`, `Context`,
+`Interpretation` and `Assistance` modules own pure evidence identities, temporal
+views, local context compilation and inert candidates. No new writer or model
+fact admission path is introduced.

@@ -1,6 +1,13 @@
 # JARVIS — Working desktop implementation and host handoff
 
-**Implementation candidate | Jarvis 0.1.0 | 2026-12-05**
+**Implementation candidate | Jarvis 0.1.0 | updated 2026-12-07**
+
+The current revision adds the [world-model first slice](WORLD_MODEL.md) on
+baseline `b3b3d6fbecd624db57ab19f25a5e4dc1e0257a16`, which already includes
+host stream and session review changes. This handoff retains earlier host
+integration guidance; historical host status is not fresh qualification.
+See [QUALIFICATION.md](QUALIFICATION.md) for the current build status. There
+are no source deletions in the 2026-12-07 overlay.
 
 ## 1. Decision and scope
 
@@ -10,16 +17,14 @@ shell. Its enduring assets are the deterministic kernel, project world model,
 private memory, reviewed capabilities, jobs and receipts. Local and cloud models
 are replaceable completion services.
 
-This revision implements the portable portions of the supplied
+The earlier implementation implemented the portable portions of the supplied
 `00100_JARVIS_WORKING_DESKTOP_ARCHITECTURE.md`, on top of the supplied
 `jarvis-20261205-170003.zip` checkout. It preserves the existing repository,
 poncho source layout, logo, MIT licensing, maintainer projects, Blitz and Weld.
 The archive is a complete source tree, not a Git-history export or a release
 binary. Extract into a fresh directory and compare against the checkout before
-committing. If applying as an overlay, delete the superseded
-`core/jarvis_cognition/lib/jarvis/cognition/backend.ex`; it is intentionally
-replaced by the configured Inference client boundary. The app version remains
-0.1.0; the implementation is unreleased.
+committing. Preserve all tracked baseline sources, including the existing future backend
+contract. The app version remains 0.1.0; the implementation is unreleased.
 
 | Deliverable | Status in this archive |
 | --- | --- |
@@ -204,6 +209,8 @@ proof the operation was never admitted; reconcile using its operation ID.
 | `enroll_project/2` | Trusted host declaration of an opaque project ID |
 | `snapshot/1` | Runtime state and route descriptions; private host projection |
 | `recall/2` | Per-project facts, latest checkpoint/episode, reminders, focus state |
+| `world_model/2,3` | Bounded project graph, evidence, history, unknowns and suggestions |
+| `world_scan_proposal/3` | Inert read-only scan candidate, requires existing prepare/confirm |
 | `command/2` | Compatibility project status or inert verification proposal |
 | `scan/3` | Explicit trusted host read-only request; asynchronous job |
 | `prepare/5`, `prepare_proposal/2` | Validate candidate operation, return exact preview |

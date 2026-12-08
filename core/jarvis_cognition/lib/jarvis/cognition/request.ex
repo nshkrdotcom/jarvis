@@ -8,7 +8,8 @@ defmodule Jarvis.Cognition.Request do
   def validate(%__MODULE__{} = req) do
     valid =
       Contract.id?(req.id) and Contract.id?(req.project_id) and
-        req.kind in [:brief_project, :draft_workflow] and
+        req.kind in [:brief_project, :brief_world, :draft_workflow] and
+        (req.kind != :brief_world or (Contract.id?(req.route) and is_nil(req.fields))) and
         (is_nil(req.route) or Contract.id?(req.route)) and
         (is_nil(req.fields) or
            (is_list(req.fields) and length(req.fields) <= 6 and
