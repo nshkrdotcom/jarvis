@@ -44,7 +44,7 @@ if [[ "${2:-}" == "--resume-local" ]]; then
   cp "$RUN/local-loop.log" "$RETRY/previous.log"
   export WORLD_PROFILE="$RETRY/world-profile"
   export HISTORY_PROFILE="$RETRY/history-profile"
-  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs; mix format --check-formatted'
+  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs scripts/live_consumer/*.exs; mix format --check-formatted'
   gate source-repair mix quality --release
   cp "$CONSUMER/smoke.exs" "$RUN/consumer/smoke.exs"
   gate local-loop bash -euo pipefail -c '
@@ -53,6 +53,7 @@ if [[ "${2:-}" == "--resume-local" ]]; then
     timeout 8m mix run smoke.exs
   '
   grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
+  grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
 elif [[ "${2:-}" == "--resume-history" ]]; then
   # Requalify changed source; retain earlier measured fixture gates.
   for name in setup format source workload real-git local-loop; do
@@ -62,7 +63,7 @@ elif [[ "${2:-}" == "--resume-history" ]]; then
   RETRY="$(mktemp -d "$RUN/history-retry.XXXXXXXX")"
   cp "$RUN/history-summary.log" "$RETRY/previous.log"
   export HISTORY_PROFILE="$RETRY/profile"
-  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs; mix format --check-formatted'
+  gate format-repair bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs scripts/live_consumer/*.exs; mix format --check-formatted'
   gate source-repair mix quality --release
 else
   export HISTORY_PROFILE="$RUN/history-profile"
@@ -87,7 +88,7 @@ PY
 
 
 gate setup mix setup --locked
-gate format bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs; mix format --check-formatted'
+gate format bash -euo pipefail -c 'mix format; (cd apps/jarvis; mix format); mix format scripts/*.exs scripts/live_consumer/*.exs; mix format --check-formatted'
 git diff --check
 gate source mix quality --release
 
@@ -140,6 +141,7 @@ gate local-loop bash -euo pipefail -c '
   timeout 8m mix run smoke.exs
 '
 grep -Fq REAL_LOCAL_WORLD_LOOP_VERIFIED "$RUN/local-loop.log"
+grep -Fq TASK_RESUMPTION_VERIFIED "$RUN/local-loop.log"
 
 fi
 

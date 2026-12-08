@@ -73,6 +73,18 @@ measured results with:
 
 The pinned Inference visual block remains unchanged; no model is downloaded.
 
+WM-12 adds three task resumption scenarios in `task_resumption_test.exs`.
+WM-12 portable host qualification passed. The accelerated workload checks bounded
+resumption after restart and includes task packet counts in report.json. The
+permanent live consumer must emit `TASK_RESUMPTION_VERIFIED` along with its
+existing world-loop marker. Run the portable qualifier and record the result:
+
+    bash scripts/qualify_portable.sh EXISTING_RUN
+    python3 scripts/record_wm12_qualification.py EXISTING_RUN
+
+No dependency changes or vision model download. The live consumer remains
+versioned, independent of old temporary directories.
+
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
 ## Regression checks

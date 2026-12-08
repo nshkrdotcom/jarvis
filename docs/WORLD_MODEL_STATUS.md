@@ -1,6 +1,6 @@
 # Jarvis — living world-model implementation status
 
-**WM-11 | 2026-12-08 | portable Jarvis | portable fixture qualified**
+**WM-12 | 2026-12-08 | portable Jarvis | portable fixture qualified**
 
 Update this file in place each iteration. Scope is the full world-model
 specification (`0001_the_big_design.md` in the user's brainstorms checkout).
@@ -11,16 +11,17 @@ of scope for this portable series.
 
 ## 1. Baseline and working process
 
-- Input `jarvis-20261208-125849.zip`, archive commit
-  `e12f11aa3e999d4d1be68d555b28b96323d32ea0`. Included WM-10 host
-  qualification reports 66 tests passed, one excluded, real Git/SQLite,
-  local cognition and periodic synthesis, Weld and Hex passed. Accelerated
-  workload: 320 operations, 9051 ms, p95 68 ms, 130 retained jobs. The
-  actual pinned Inference transport remains text-only; the direct vision
-  probe reported `not_run_no_eligible_local_model`. WM-11 host gates passed; no dependency changes.
-- Incoming archive was checked for integrity and reconstructed from its
-  source bytes. The archive omits Unix mode metadata, so its reconstructed
-  Git tree is not asserted to equal the original host tree.
+- Sole input `jarvis-20261208-131459.zip`, clean checkout commit
+  `b5762873cf6fa2882fefb6bf04b72f8d86722feb`, tree
+  `4b9873335435cd06a8c40998f37b7b91eceffafa`. ZIP CRCs and the
+  reconstructed tracked working tree match HEAD; no earlier archive used.
+  WM-11 host qualification recorded 69 tests passed, one excluded, real
+  Git/SQLite, actual local cognition and periodic synthesis, Weld and Hex.
+  The permanent live consumer and its resolved lock are present. Workload:
+  320 reviewed operations, 9176 ms, p95 67 ms, 130 retained jobs. Direct
+  vision probe found no eligible model; Inference transport is text-only.
+- WM-12 host gates passed; delivery environment has no BEAM.
+  Preserve all four dependency locks and the existing local-only boundary.
 - User owns commits, overlays and actual host execution. Root is
   `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
   Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
@@ -40,18 +41,18 @@ source, current revision needs execution; **P** = partial; **N** = absent.
 
 | Full design | Status | Implemented / remaining |
 | --- | --- | --- |
-| 00 Baseline | Q | WM-11 portable release quality passed. |
+| 00 Baseline | Q | WM-12 portable release quality passed. |
 | 01 Continuous maintenance | Q/P | Periodic synthesis and accelerated workload qualified; native and long-duration soak pending. |
 | 02 Local interpretation | Q | Actual local episode/scan/resource regression and periodic historical synthesis passed. |
 | 03 Questions/acquisition | Q/P | Reviewed acquisition and exact presentation-only question grouping qualified; broader planning pending. |
-| 04 Goals/tasks | Q/P | Explicit task DAG, readiness derived from user status and retained evidence-linked user progress; automatic inference of dependencies/progress intentionally absent. |
-| 05 File-aware understanding | Q/P | WM-05 active resource context and revision metadata qualified; native adapter and broader acquisition pending. |
+| 04 Goals/tasks | Q/P | Task-specific continuation qualified; readiness remains advisory. |
+| 05 File-aware understanding | Q/P | Task resource revision distinctions and excerpt invalidation qualified; native adapter pending. |
 | 06 Visual context | Q/P | Inert selection boundary qualified; runtime image transport blocked. Direct synthetic probe: not_run_no_eligible_local_model. |
-| 07 Longitudinal agent | Q/P | Periodic synthesis and distinct-window continuation qualified; long-duration soak pending. |
+| 07 Longitudinal agent | Q/P | Task-specific continuation and restart qualified; long-duration soak pending. |
 | Other modalities | N | Editor/browser/audio and cross-modal identity unresolved. |
 | Native presentation | Deferred | No Nook changes. Windows transport/consent, real UI/tray and release acceptance remain unqualified. |
-| Performance/privacy | Q/P | WM-11: 320 reviewed operations, 9176 ms, p95 67 ms; native soak pending. |
-| Package | Q | Fresh WM-11 Weld and Hex construction passed. |
+| Performance/privacy | Q/P | WM-12: 320 reviewed operations, 9393 ms, p95 70 ms; native soak pending. |
+| Package | Q | Fresh WM-12 Weld and Hex construction passed. |
 | Maintainer dependency | Q | Published Weld 0.20.4 uses patched Hex Core 0.22.0. |
 
 ## 3. WM-04 functional delta (historical)
@@ -425,15 +426,39 @@ profile databases or local credentials. No source deletions or lock changes.
   budget/reference closure. Existing real local and package gates are retained.
   Static inspection only in the delivery environment (no BEAM installed).
 
+### WM-12 provenance-aware task resumption
+
+- `Jarvis.task_resume/3` reads an exact enrolled project and task without
+  selecting the task, changing intent, or issuing an acquisition. It uses
+  retained task associations independent of the ordinary project page.
+- Include current user task/goal, explicit plan and prerequisite state,
+  complete support for evidence-linked progress, at most two recent closed
+  episodes, three distinct associated resources and three open explicit
+  user questions. Report retained counts and truncation. No inferred progress.
+- Distinguish frozen task revision at observation and last reported resource
+  revision from current user intent. Include only an excerpt acquired under
+  the requested task, never transfer another task's excerpt into this packet.
+  Revision advance, deletion and retention prune support through the existing
+  ledger rules; recompute from originals, no new persistence or authority.
+- The selected-task packet appears in `world_model/3` with resolvable original
+  evidence, even when outside the normal project page. Local briefing adds
+  the entire packet and its support atomically within the existing 16 KB
+  optional budget before general questions. It may omit the packet under
+  budget pressure. Existing 24 KB hard limit and local-only route unchanged.
+- Three focused tests cover scope/pagination/revision, real SQLite restart
+  and deletion, bounded packet and missing/oversized support. Existing live
+  consumer and accelerated workload now verify the new packet and recovery;
+  no new inference request or dependency is introduced.
+- Portable qualifier formats the checked-in live consumer explicitly.
+  New source and archive statically checked; compilation and runtime pending.
+
 ## 5. Next iteration
 
-Qualify WM-11 on the host. The vision probe found no installed model advertising
-vision, and the pinned Inference message/adapter remain text-only. A suitable
-local vision model and an upstream explicit image-part contract with capability
-and transport qualification are prerequisites for actual visual inference. Do
-not bypass those boundaries. Independently continue purposeful assistance,
-provenance-aware task resumption, and long-duration soak work. Native capture
-and Menu Nook remain separate.
+Qualify WM-12. Continue purposeful assistance with exact task-linked question
+and acquisition status, and long-duration/native soak. Runtime visual inference
+still needs both an upstream explicit image-part transport and an installed,
+qualified local vision model. Do not bypass this boundary. Menu Nook remains
+separate.
 
 ## 6. Invariants / self-maintenance rules
 
@@ -559,3 +584,15 @@ source ZIP or test declarations for actual qualification.
 - Runtime visual dispatch remains blocked, irrespective of probe outcome.
 - Evidence: `/tmp/jarvis/wm11.7cUkidVs`.
 - Native and long-duration soak pending.
+
+### WM-12 host qualification
+
+- Result: 72 passed, 1 excluded
+- Real Git/SQLite, local cognition, periodic synthesis and task resumption passed.
+- Task resumption retained original citations across SQLite restart.
+- Weld and Hex passed; all four dependency locks unchanged.
+- Workload: 320 operations, 9393 ms, p95 70 ms, 130 retained jobs.
+- Workload task packet: 5 supporting records; 64 retained episodes.
+- Direct synthetic Ollixir probe: not_run_no_eligible_local_model; runtime visual dispatch remains blocked.
+- Evidence: `/tmp/jarvis/wm12.NdpOlbH7`.
+- Native integration and long-duration soak pending.

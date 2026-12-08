@@ -20,6 +20,7 @@ defmodule Jarvis.Core.WorldModel do
     Planning,
     ResourceHistory,
     Resources,
+    Resumption,
     Temporal
   }
 
@@ -103,6 +104,8 @@ defmodule Jarvis.Core.WorldModel do
     task_plans = Planning.view(ledger, project_id, limit)
     acquisition_plans = Acquisition.rows(ledger, project_id, limit)
     plan_evidence = Planning.evidence(ledger, project_id, task_plans)
+    task_resume = Resumption.selected(ledger, project_id)
+    resume_evidence = if task_resume, do: task_resume["evidence"], else: []
 
     user_evidence =
       Intent.evidence(project_id, intent) ++
@@ -139,7 +142,13 @@ defmodule Jarvis.Core.WorldModel do
       Enum.uniq_by(
         [enrollment] ++
           List.wrap(scan_evidence) ++
-          live ++ history ++ scans ++ supporting ++ user_evidence ++ resource_records,
+          live ++
+          history ++
+          scans ++
+          supporting ++
+          user_evidence ++
+          resource_records ++
+          resume_evidence,
         & &1["id"]
       )
 
@@ -202,6 +211,7 @@ defmodule Jarvis.Core.WorldModel do
       "continuity_summaries" => summaries,
       "intent" => intent,
       "task_plans" => task_plans,
+      "task_resume" => if(task_resume, do: Map.delete(task_resume, "evidence"), else: nil),
       "acquisition_plans" => acquisition_plans,
       "resources" => Enum.take(Resources.view(ledger, project_id), limit),
       "active_resources" => Graph.refs(active_resources),

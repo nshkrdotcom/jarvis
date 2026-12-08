@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add read-only, task-specific continuation packets with retained original
+  evidence, explicit readiness, revision distinctions and bounded questions.
+- Include complete selected-task support in local recall within its budget;
+  exercise task resumption in the permanent live consumer and workload.
+
 - Select a second accepted historical window only if it contributes new
   cited evidence; keep bounded original evidence in local continuation.
 - Group identical untouched model questions for presentation only and admit

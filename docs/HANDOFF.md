@@ -985,3 +985,15 @@ Questions enter briefing with complete supporting references or not at all.
 Corrections and evidence deletion remove dependent continuity. The source is
 ready for host qualification; no multimodal transport or native integration
 has been enabled. See WORLD_MODEL_STATUS.md and QUALIFICATION.md.
+
+
+## WM-12 task resumption handoff
+
+Use `Jarvis.task_resume/3` for a named task's bounded retained evidence and
+`world_model/3` for the selected-task continuation packet. Present historical
+and current user revisions distinctly; an association to an enrolled resource
+is not a live focus or read grant. The task packet and its evidence enter local
+briefing atomically within the existing optional budget. No new storage or
+execution path. Source qualification pending; the permanent live consumer
+and workload both check task resumption and SQLite recovery. No Menu Nook or
+runtime visual changes.

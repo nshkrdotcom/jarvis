@@ -131,6 +131,14 @@ defmodule Jarvis.SustainedWorkload do
       :ok = Jarvis.deny(restarted, preview.operation_id)
       {:ok, %{"active_resources" => []}} = Jarvis.world_model(restarted, "work")
 
+      {:ok, packet} = Jarvis.task_resume(restarted, "work", "task")
+      check!(packet["retained_counts"]["episodes"] == 64, "retained task episodes")
+      check!(length(packet["episodes"]) == 2, "bounded task resume episodes")
+      check!(length(packet["resources"]) == 1, "deduplicated task resource")
+      [resource] = packet["resources"]
+      check!(resource["last_reported_revision"] == @rounds, "reported resource revision")
+      check!(is_binary(resource["task_excerpt_evidence_id"]), "current task excerpt")
+
       report = %{
         "scenario" => "accelerated synthetic workload; real SQLite; no model inference",
         "rounds" => @rounds,
@@ -141,6 +149,8 @@ defmodule Jarvis.SustainedWorkload do
         "round_max_ms" => Enum.max(times),
         "operation_capacity" => capacity,
         "resource_history_capacity" => history_capacity,
+        "task_resume_retained_counts" => packet["retained_counts"],
+        "task_resume_evidence_count" => length(packet["evidence"]),
         "retained_complete_interval_ms" => coverage["coverage"]["union_ms"],
         "storage_before_restart" => storage,
         "storage_after_restart" => storage(path)

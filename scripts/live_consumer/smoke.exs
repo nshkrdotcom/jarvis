@@ -68,7 +68,7 @@ defmodule JarvisLiveSmoke do
 
     {:ok, server} = Jarvis.start_link(opts)
 
-    ids =
+    {ids, task_packet} =
       try do
         %{durable?: true} = Jarvis.snapshot(server)
         IO.puts("PASS: SQLite active")
@@ -96,10 +96,16 @@ defmodule JarvisLiveSmoke do
         scan_record = await(server, "interpret_scan")
         {:ok, %{job: %{"status" => "verified"}}} = Jarvis.job(server, "scan")
         {:ok, scanned} = Jarvis.world_model(server, @project)
-        %{"status" => "resolved", "last_operation_id" => "scan", "resolution_evidence_ids" => refs} =
+
+        %{
+          "status" => "resolved",
+          "last_operation_id" => "scan",
+          "resolution_evidence_ids" => refs
+        } =
           scanned["scan_question"]
 
         {:ok, [%{"data" => %{"facts" => facts}}]} = Query.resolve(scanned, refs)
+
         %{"branch" => "main", "staged" => 0, "modified" => 0, "untracked" => 1, "conflicted" => 0} =
           facts
 
@@ -123,7 +129,20 @@ defmodule JarvisLiveSmoke do
         ^ids = Enum.sort(Enum.map(view["interpretations"], & &1["id"]))
         ^ids = Enum.sort(Enum.map(Context.compile(view)["interpretations"], & &1["id"]))
         IO.puts("PASS: Retained interpretation recall")
-        ids
+        {:ok, packet} = Jarvis.task_resume(server, @project, "task")
+        [%{"evidence_id" => episode_ref}] = packet["episodes"]
+        true = episode_ref == episode_evidence["id"]
+        [%{"task_excerpt_evidence_id" => excerpt_ref}] = packet["resources"]
+        true = excerpt_ref == excerpt["id"]
+        compiled = Context.compile(view)
+        true = compiled["task_resume"] == Map.delete(packet, "evidence")
+
+        Enum.each(packet["evidence_ids"], fn id ->
+          {:ok, [_]} = Query.resolve(compiled, [id])
+        end)
+
+        IO.puts("PASS: Task resumption and complete local briefing support")
+        {ids, packet}
       after
         GenServer.stop(server)
       end
@@ -136,7 +155,12 @@ defmodule JarvisLiveSmoke do
       true = Enum.all?(view["interpretations"], &(&1["status"] == "accepted"))
       :ok = Jarvis.configure_background(server, route.id)
       :ok = Jarvis.tick(server)
-      %{"active" => [], "pending" => [], "retained_interpretations" => 3} = Jarvis.world_status(server)
+
+      %{"active" => [], "pending" => [], "retained_interpretations" => 3} =
+        Jarvis.world_status(server)
+
+      {:ok, ^task_packet} = Jarvis.task_resume(server, @project, "task")
+      IO.puts("TASK_RESUMPTION_VERIFIED")
       IO.puts("PASS: SQLite restart without duplicate cognition")
       IO.puts("REAL_LOCAL_WORLD_LOOP_VERIFIED")
     after

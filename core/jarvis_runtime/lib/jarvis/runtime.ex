@@ -14,6 +14,7 @@ defmodule Jarvis.Runtime do
     Planning,
     ResourceHistory,
     Resources,
+    Resumption,
     VisualSelection
   }
 
@@ -551,6 +552,16 @@ defmodule Jarvis.Runtime do
     else
       error -> {:reply, error, state}
     end
+  end
+
+  defp dispatch_call({:task_resume, project, task}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable} do
+        Resumption.project(state.ledger, project, task)
+      end
+
+    {:reply, reply, state}
   end
 
   defp dispatch_call({:task_plans, project}, _from, state) do

@@ -177,30 +177,39 @@ defmodule Jarvis.Core.WorldModel.Planning do
 
   @doc "Compute readiness from explicit prerequisite states. It is advisory only."
   def view(ledger, project, limit) do
+    Enum.map(rows(ledger, project, limit), &view_row(ledger, &1))
+  end
+
+  @doc false
+  def for_task(ledger, project, id) do
+    case ledger["task_plans"][id] do
+      %{"project_id" => ^project} = row -> view_row(ledger, row)
+      _ -> nil
+    end
+  end
+
+  defp view_row(ledger, row) do
     tasks = ledger["intent"]["tasks"]
+    waiting = Enum.reject(row["prerequisites"], &(tasks[&1]["status"] == "completed"))
+    status = tasks[row["task_id"]]["status"]
 
-    Enum.map(rows(ledger, project, limit), fn row ->
-      waiting = Enum.reject(row["prerequisites"], &(tasks[&1]["status"] == "completed"))
-      status = tasks[row["task_id"]]["status"]
+    readiness =
+      cond do
+        status in ~w(completed abandoned deferred) -> "inactive"
+        waiting != [] -> "waiting_for_prerequisites"
+        status == "blocked" -> "user_blocked"
+        true -> "ready"
+      end
 
-      readiness =
-        cond do
-          status in ~w(completed abandoned deferred) -> "inactive"
-          waiting != [] -> "waiting_for_prerequisites"
-          status == "blocked" -> "user_blocked"
-          true -> "ready"
-        end
+    refs = task_evidence(ledger, row) |> Enum.map(& &1["id"])
 
-      refs = task_evidence(ledger, row) |> Enum.map(& &1["id"])
-
-      Map.merge(row, %{
-        "waiting_for" => waiting,
-        "readiness" => readiness,
-        "readiness_evidence_ids" => refs,
-        "basis" => "user_asserted",
-        "readiness_basis" => "derived_from_user_status"
-      })
-    end)
+    Map.merge(row, %{
+      "waiting_for" => waiting,
+      "readiness" => readiness,
+      "readiness_evidence_ids" => refs,
+      "basis" => "user_asserted",
+      "readiness_basis" => "derived_from_user_status"
+    })
   end
 
   defp task_evidence(ledger, row) do

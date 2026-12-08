@@ -113,6 +113,9 @@ defmodule Jarvis do
   def revise_task_plan(server, project, task_id, revision, fields),
     do: call(server, {:revise_task_plan, project, task_id, revision, fields})
 
+  @doc "Read a task-specific continuation packet with retained original evidence. Does not select or execute the task."
+  def task_resume(server, project, task_id), do: call(server, {:task_resume, project, task_id})
+
   @doc "Return task plans and advisory readiness, not inferred completion."
   def task_plans(server, project), do: call(server, {:task_plans, project})
 

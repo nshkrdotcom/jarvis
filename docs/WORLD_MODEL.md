@@ -604,3 +604,30 @@ eight complete questions, including their original citations, resolution
 and acquired evidence; omit a question if support is missing or would exceed
 the 16 KB optional budget. This does not change the durable question inventory.
 No new acquisition authority, retention policy, route or storage schema.
+
+
+## Provenance-aware task resumption (WM-12)
+
+`Jarvis.task_resume(server, project, task_id)` returns `{:ok, packet}` for
+an exact task in an enrolled project, or rejects the unknown task/project.
+The read-only packet contains `task_evidence_id`, optional `goal_evidence_id`,
+`plan` (with prerequisite and progress support), two recent closed episodes,
+three distinct associated resources, and three open explicit user questions.
+It includes retained counts, truncation flags, and all referenced original
+`evidence`. The current user task revision and frozen observation revisions
+are separate; matching a resource's last reported revision does not assert
+live access. Current excerpts are admitted only when acquired under that task.
+Records acquired under other tasks do not become its task-associated evidence.
+
+The packet is recomputed from the bounded authoritative ledger independently
+of the ordinary project evidence page. `world_model/3` includes the selected
+task's packet (or nil) and resolves its references against its top-level evidence.
+This adds no new persistence. Existing retention, correction and forgetting
+rules govern source records; no derived packet survives their loss. The
+selected task remains explicit, and this query does not reopen or select it.
+
+`Context.compile/1` admits the entire packet with all its original evidence,
+before adding general questions, if the 16 KB optional budget permits. The
+24 KB hard local briefing limit still applies. The packet is not added to
+legacy cloud disclosure fields. Task history does not establish work completed,
+readiness is advisory, and open questions carry no acquisition authority.

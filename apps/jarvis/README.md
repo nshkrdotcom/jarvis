@@ -264,6 +264,20 @@ confirmation of the exact read preview is still required. Revision changes,
 acquired excerpts and history removal prune invalid drafts. See the world-model
 architecture document for lifecycle and evidence semantics.
 
+### Resume a task from retained evidence
+
+`Jarvis.task_resume/3` returns a read-only continuation packet for an exact
+project and task. It does not select or start the task. The packet includes
+user-established status and goal, explicit prerequisite readiness, retained
+progress support, two recent episodes, up to three distinct associated
+resources and three open explicit questions. Historical task and resource
+revisions are separate from the latest reported state; only excerpts acquired
+under the same task are included. Retained counts and truncation indicate the
+limits of the evidence. Resolve citations against the packet's `evidence`.
+The selected task's packet is also included in `Jarvis.world_model/3` and may
+enter local briefing as a complete evidence-bound unit when the budget permits.
+No new execution authority or inferred completion is granted.
+
 ## Save a checkpoint and schedule a reminder
 
 ```elixir
