@@ -48,6 +48,7 @@ defmodule Jarvis.WorkInterpretationInputTest do
     }
 
     anchor = %{"id" => "new", "kind" => "work_sample", "data" => data}
+
     prior = %{
       "id" => "old",
       "kind" => "work_sample",
