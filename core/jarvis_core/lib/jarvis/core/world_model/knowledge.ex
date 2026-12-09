@@ -5,7 +5,9 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   @limit 256
   @scan_limit 128
-  @work_limit 64
+  # Interim bounded headroom for retained historical page repair. The
+  # single-snapshot store still enforces its independent byte ceiling.
+  @work_limit 256
   @statuses ~w(running accepted failed cancelled interrupted)
 
   def normalize(ledger) do
@@ -373,15 +375,49 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       get_in(ledger, ["checkout_progress", project, "commit"]) ||
         ledger["checkout_frontiers"][project]
 
-    rows =
-      Enum.filter(ledger["work_samples"], fn row ->
-        data = row["data"]
+    rows = commit_rows(ledger, project, source, target)
+    {pages, modern, paths, examined, included, withheld} = path_coverage(rows)
 
-        is_binary(target) and is_binary(source) and row["project_id"] == project and
-          data["source_id"] == source and data["representation"] == "git_commit" and
-          data["commit"] == target
+    semantic = Enum.filter(pages, &semantic_work?/1)
+    anchors = MapSet.new(semantic, & &1["id"])
+
+    accepted =
+      ledger["world_knowledge"]
+      |> Map.values()
+      |> Enum.filter(fn row ->
+        row["project_id"] == project and row["status"] == "accepted" and
+          MapSet.member?(anchors, row["context"]["anchor_id"]) and
+          checkout_context_related?(row["context"])
       end)
+      |> MapSet.new(& &1["context"]["anchor_id"])
+      |> MapSet.size()
 
+    %{
+      "target" => target,
+      "retained_pages" => length(pages),
+      "paths" => paths,
+      "contiguous_examined" => examined,
+      "included_in_prefix" => included,
+      "withheld_in_prefix" => withheld,
+      "legacy_sampling" => rows != [] and modern == [],
+      "path_coverage_complete" => is_integer(paths) and examined == paths,
+      "semantic_pages" => length(semantic),
+      "accepted_pages" => accepted,
+      "complete_text" => match?([%{"data" => %{"complete" => true}}], pages)
+    }
+  end
+
+  defp commit_rows(ledger, project, source, target) do
+    Enum.filter(ledger["work_samples"], fn row ->
+      data = row["data"]
+
+      is_binary(target) and is_binary(source) and row["project_id"] == project and
+        data["source_id"] == source and data["representation"] == "git_commit" and
+        data["commit"] == target
+    end)
+  end
+
+  defp path_coverage(rows) do
     # Replays can leave multiple observations of one offset. Count the newest
     # retained version only. Never add legacy sampled-path totals to page totals.
     modern = Enum.filter(rows, &is_integer(get_in(&1, ["data", "coverage", "offset"])))
@@ -424,33 +460,123 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         end)
       end
 
-    semantic = Enum.filter(pages, &semantic_work?/1)
-    anchors = MapSet.new(semantic, & &1["id"])
+    {pages, modern, paths, examined, included, withheld}
+  end
 
-    accepted =
-      ledger["world_knowledge"]
-      |> Map.values()
+  @doc "Retained gaps only; no authority to discover or replay forgotten commits."
+  def checkout_backfill(ledger, project, source) do
+    groups =
+      ledger["work_samples"]
       |> Enum.filter(fn row ->
-        row["project_id"] == project and row["status"] == "accepted" and
-          MapSet.member?(anchors, row["context"]["anchor_id"]) and
-          checkout_context_related?(row["context"])
+        data = row["data"]
+
+        row["project_id"] == project and data["source_id"] == source and
+          data["representation"] == "git_commit"
       end)
-      |> MapSet.new(& &1["context"]["anchor_id"])
-      |> MapSet.size()
+      |> Enum.group_by(& &1["data"]["commit"])
+
+    gaps =
+      groups
+      |> Enum.flat_map(fn {commit, rows} ->
+        {_, _, paths, examined, _, _} = path_coverage(rows)
+
+        if is_integer(paths) and paths > 0 and (is_nil(examined) or examined < paths) do
+          [
+            %{
+              "commit" => commit,
+              "parent" => hd(rows)["data"]["parent"],
+              "paths" => paths,
+              "next" => examined || 0
+            }
+          ]
+        else
+          []
+        end
+      end)
+      # Stable immutable identity order permits fair host rotation, even if
+      # one retained object is missing or no longer on the first-parent chain.
+      |> Enum.sort_by(& &1["commit"])
+
+    used = length(ledger["work_samples"])
+
+    status =
+      cond do
+        gaps == [] ->
+          "no_retained_gaps"
+
+        is_nil(ledger["checkout_frontiers"][project]) or
+            not is_nil(ledger["checkout_progress"][project]) ->
+          "forward_pending"
+
+        used >= @work_limit ->
+          "retention_full"
+
+        true ->
+          "pending"
+      end
 
     %{
-      "target" => target,
-      "retained_pages" => length(pages),
-      "paths" => paths,
-      "contiguous_examined" => examined,
-      "included_in_prefix" => included,
-      "withheld_in_prefix" => withheld,
-      "legacy_sampling" => rows != [] and modern == [],
-      "path_coverage_complete" => is_integer(paths) and examined == paths,
-      "semantic_pages" => length(semantic),
-      "accepted_pages" => accepted,
-      "complete_text" => match?([%{"data" => %{"complete" => true}}], pages)
+      "status" => status,
+      "incomplete_commits" => length(gaps),
+      "work_samples" => used,
+      "capacity" => @work_limit,
+      "candidate" => if(status == "pending", do: hd(gaps), else: nil),
+      "candidates" => if(status == "pending", do: gaps, else: [])
     }
+  end
+
+  @doc "Admit a missing retained page without changing the live frontier or evicting evidence."
+  def record_backfill(ledger, project, sample, source, frontier, now) do
+    repair = checkout_backfill(ledger, project, source)
+    coverage = sample["coverage"]
+
+    expected = %{
+      "commit" => sample["commit"],
+      "parent" => sample["parent"],
+      "paths" => coverage["paths"],
+      "next" => coverage["offset"]
+    }
+
+    cond do
+      ledger["checkout_frontiers"][project] != frontier ->
+        {:error, :checkout_frontier_changed}
+
+      repair["status"] == "retention_full" ->
+        {:error, :checkout_history_full}
+
+      expected not in repair["candidates"] ->
+        {:error, :checkout_backfill_changed}
+
+      true ->
+        # Keep the page beside its original commit, not ahead of newer
+        # work. Existing evidence IDs and interpretation contexts survive.
+        evidence =
+          Evidence.new(
+            "work_sample",
+            project,
+            sample["resource_id"],
+            now,
+            Map.put(sample, "source_id", source)
+          )
+
+        {newer, older} =
+          Enum.split_while(ledger["work_samples"], fn row ->
+            not (row["project_id"] == project and row["data"]["source_id"] == source and
+                   row["data"]["representation"] == "git_commit" and
+                   row["data"]["commit"] == sample["commit"])
+          end)
+
+        next = Map.put(ledger, "work_samples", newer ++ [evidence | older])
+
+        {_, _, _, examined, _, _} =
+          path_coverage(commit_rows(next, project, source, sample["commit"]))
+
+        # Inconsistent/overlapping historical page metadata must not create
+        # an endless sequence of admissions at one offset.
+        if is_integer(examined) and examined > coverage["offset"],
+          do: {:ok, next},
+          else: {:error, :checkout_backfill_no_progress}
+    end
   end
 
   @doc "Completed, retained commit identities usable as a verified recovery base."

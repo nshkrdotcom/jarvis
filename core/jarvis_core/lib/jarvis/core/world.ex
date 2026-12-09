@@ -382,7 +382,7 @@ defmodule Jarvis.Core.World do
             checkout_authorized?(world, source, data.project_id)
 
           %Observation{kind: kind, data: data}
-          when kind in [:project_status, :checkout_commit, :work_sample] ->
+          when kind in [:project_status, :checkout_commit, :checkout_backfill, :work_sample] ->
             checkout_authorized?(world, source, data.project_id) and
               (kind == :project_status or
                  (is_nil(data.sample["application"]) and is_binary(data.sample["representation"])))
@@ -393,7 +393,7 @@ defmodule Jarvis.Core.World do
 
       if contiguous and permitted, do: :ok, else: {:error, :checkout_source_not_authorized}
     else
-      if observation.kind in [:checkout_commit, :checkout_reconcile],
+      if observation.kind in [:checkout_commit, :checkout_backfill, :checkout_reconcile],
         do: {:error, :checkout_source_not_authorized},
         else: resource_source(stream, observation)
     end

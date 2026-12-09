@@ -287,7 +287,9 @@ defmodule Jarvis.Runtime do
              Knowledge.recovery_bases(state.ledger, project, state.world.checkout_source),
            "reconciliation" => state.ledger["checkout_reconciliations"][project],
            "coverage" =>
-             Knowledge.checkout_coverage(state.ledger, project, state.world.checkout_source)
+             Knowledge.checkout_coverage(state.ledger, project, state.world.checkout_source),
+           "backfill" =>
+             Knowledge.checkout_backfill(state.ledger, project, state.world.checkout_source)
          }}
       end
 
@@ -3251,6 +3253,27 @@ defmodule Jarvis.Runtime do
              now
            ) do
       {:ok, admit_project_status(next, data.project_id, data.sample["scan"], now)}
+    end
+  end
+
+  defp admit_observation(
+         state,
+         ledger,
+         %Jarvis.Observation{kind: :checkout_backfill, data: data} = obs
+       ) do
+    with {:ok, next} <-
+           Knowledge.record_backfill(
+             ledger,
+             data.project_id,
+             data.sample,
+             obs.source_id,
+             data.previous,
+             state.wall.()
+           ),
+         true <-
+           (state.store != Jarvis.Store.SQLite or Jarvis.Store.SQLite.backfill_fits?(next)) ||
+             {:error, :checkout_history_byte_budget} do
+      {:ok, next}
     end
   end
 

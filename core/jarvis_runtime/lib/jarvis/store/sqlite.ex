@@ -4,6 +4,14 @@ defmodule Jarvis.Store.SQLite do
   alias Exqlite.Sqlite3, as: SQL
   @compile {:no_warn_undefined, Exqlite.Sqlite3}
   @max_bytes 16_000_000
+
+  @doc false
+  def backfill_fits?(data) do
+    # The single ledger contains original rows and copied evidence contexts.
+    # Keep headroom for a subsequently settled interpretation and live writes.
+    byte_size(JSON.encode!(data)) <= @max_bytes - 1_000_000
+  end
+
   @impl true
   def open(path) when is_binary(path) do
     with true <- Code.ensure_loaded?(SQL) || {:error, :sqlite_driver_missing},

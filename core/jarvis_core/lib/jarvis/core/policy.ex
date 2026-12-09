@@ -9,7 +9,15 @@ defmodule Jarvis.Core.Policy do
           enrolled_or_clear(id, projects)
 
         %Observation{kind: kind, data: %{project_id: id}}
-        when kind in [:resource, :application, :work_sample, :project_status, :checkout_commit] ->
+        when kind in [
+               :resource,
+               :application,
+               :work_sample,
+               :project_status,
+               :checkout_commit,
+               :checkout_backfill,
+               :checkout_reconcile
+             ] ->
           enrolled(id, projects)
 
         _ ->

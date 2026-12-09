@@ -284,4 +284,171 @@ defmodule Jarvis.CheckoutPageTest do
     assert {:error, _} = reconcile.("checkout", gen, 11, replacement, @commit, unknown)
     assert Ledger.valid?(Map.delete(Ledger.new(), "checkout_reconciliations"))
   end
+
+  defp repair(server, gen, seq, page, frontier, source \\ "checkout") do
+    Jarvis.ingest(server, %Observation{
+      source_id: source,
+      generation: gen,
+      sequence: seq,
+      kind: :checkout_backfill,
+      data: %{project_id: "work", sample: page, previous: frontier}
+    })
+  end
+
+  test "retained historical gaps are repaired atomically without moving the live frontier" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "jarvis-backfill-" <> Base.encode16(:crypto.strong_rand_bytes(8))
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    opts = [
+      store: {SQLite, Path.join(dir, "profile.db")},
+      sources: ["checkout", "desktop"],
+      checkout_source: "checkout",
+      projects: ["work"]
+    ]
+
+    legacy =
+      put_in(sample(0, 4, 5), ["coverage"], %{
+        "paths" => 9,
+        "included" => 4,
+        "withheld" => 5,
+        "partial" => true
+      })
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      gen = connect(server)
+      assert :ok = admit(server, gen, 1, legacy)
+      assert :ok = admit(server, gen, 2, sample(0, 9, 0, @next_commit, @commit), @commit)
+
+      assert {:ok,
+              %{
+                "frontier" => @next_commit,
+                "backfill" => %{
+                  "status" => "pending",
+                  "incomplete_commits" => 1,
+                  "candidate" => %{"commit" => @commit, "next" => 0}
+                }
+              }} = Jarvis.checkout_position(server, "work")
+
+      assert {:error, :checkout_frontier_changed} =
+               repair(server, gen, 3, sample(0, 4, 5), @commit)
+
+      assert {:error, :checkout_backfill_changed} =
+               repair(server, gen, 3, sample(4, 4, 1), @next_commit)
+
+      {:ok, desktop} = Jarvis.connect_source(server, "desktop")
+      assert {:error, _} = repair(server, desktop, 1, sample(0, 4, 5), @next_commit, "desktop")
+      assert :ok = repair(server, gen, 3, sample(0, 4, 5), @next_commit)
+
+      assert {:ok, %{"frontier" => @next_commit, "backfill" => %{"candidate" => %{"next" => 4}}}} =
+               Jarvis.checkout_position(server, "work")
+    after
+      GenServer.stop(server)
+    end
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      gen = connect(server)
+
+      assert {:ok,
+              %{
+                "frontier" => @next_commit,
+                "backfill" => %{"candidate" => %{"commit" => @commit, "next" => 4}}
+              }} = Jarvis.checkout_position(server, "work")
+
+      assert :ok = repair(server, gen, 1, sample(4, 4, 1), @next_commit)
+      assert :ok = repair(server, gen, 2, sample(8, 1, 0), @next_commit)
+
+      assert {:ok,
+              %{
+                "frontier" => @next_commit,
+                "backfill" => %{
+                  "status" => "no_retained_gaps",
+                  "incomplete_commits" => 0,
+                  "candidate" => nil
+                }
+              }} = Jarvis.checkout_position(server, "work")
+
+      assert {:ok, %{"work_samples" => ids, "evidence" => evidence}} =
+               Jarvis.world_model(server, "work")
+
+      by_id = Map.new(evidence, &{&1["id"], &1})
+      rows = Enum.map(ids, &Map.fetch!(by_id, &1))
+      older = Enum.filter(rows, &(&1["data"]["commit"] == @commit))
+      assert length(older) == 4
+
+      assert Enum.sort(Enum.map(older, &get_in(&1, ["data", "coverage", "offset"]))) == [
+               0,
+               4,
+               8,
+               nil
+             ]
+
+      assert Enum.any?(rows, &(&1["data"]["commit"] == @next_commit))
+
+      assert {:error, :checkout_backfill_changed} =
+               repair(server, gen, 3, sample(8, 1, 0), @next_commit)
+
+      assert :ok = Jarvis.configure_checkout(server, [])
+      assert {:error, _} = repair(server, gen, 3, sample(0, 4, 5), @next_commit)
+      assert :ok = Jarvis.pause(server)
+      assert :ok = Jarvis.clear_history(server, "work")
+
+      assert {:ok,
+              %{
+                "frontier" => @next_commit,
+                "backfill" => %{"status" => "no_retained_gaps", "candidate" => nil}
+              }} = Jarvis.checkout_position(server, "work")
+    after
+      GenServer.stop(server)
+    end
+  end
+
+  test "optional SQLite backfill reserves snapshot headroom" do
+    assert SQLite.backfill_fits?(%{"sample" => "small"})
+    refute SQLite.backfill_fits?(%{"sample" => String.duplicate("x", 15_000_000)})
+  end
+
+  test "backfill has explicit capacity backpressure and does not evict any row" do
+    alias Jarvis.Core.WorldModel.Knowledge
+    base = put_in(Ledger.new(), ["checkout_frontiers", "work"], @commit)
+
+    legacy =
+      put_in(sample(0, 4, 5), ["coverage"], %{
+        "paths" => 9,
+        "included" => 4,
+        "withheld" => 5,
+        "partial" => true
+      })
+
+    ledger = Knowledge.record_work(base, "work", legacy, "checkout", 1_700_000_000_000)
+    capacity = Knowledge.checkout_backfill(ledger, "work", "checkout")["capacity"]
+
+    ledger =
+      Enum.reduce(1..(capacity - 1), ledger, fn index, acc ->
+        row = sample(0, 9, 0, String.pad_leading(Integer.to_string(index, 16), 40, "0"))
+        Knowledge.record_work(acc, "work", row, "checkout", 1_700_000_000_000 + index)
+      end)
+
+    assert %{"status" => "retention_full", "candidate" => nil, "work_samples" => ^capacity} =
+             Knowledge.checkout_backfill(ledger, "work", "checkout")
+
+    assert {:error, :checkout_history_full} =
+             Knowledge.record_backfill(
+               ledger,
+               "work",
+               sample(0, 4, 5),
+               "checkout",
+               @commit,
+               1_700_000_001_000
+             )
+  end
 end

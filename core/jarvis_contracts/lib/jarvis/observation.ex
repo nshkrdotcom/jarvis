@@ -20,6 +20,7 @@ defmodule Jarvis.Observation do
           | :work_sample
           | :project_status
           | :checkout_commit
+          | :checkout_backfill
           | :checkout_reconcile
   @type t :: %__MODULE__{
           source_id: String.t(),
@@ -159,6 +160,14 @@ defmodule Jarvis.Observation do
       (is_nil(data.previous) or revision?(data.previous)) and
       (is_nil(data.previous) or data.sample["parent"] == data.previous) and
       data.sample["commit"] != data.previous
+  end
+
+  # A previously retained immutable revision, repaired without moving HEAD.
+  defp valid_data?(:checkout_backfill, data) do
+    Contract.keys?(data, [:project_id, :sample, :previous]) and
+      Contract.id?(data.project_id) and work_sample?(data.sample) and
+      data.sample["representation"] == "git_commit" and
+      Map.has_key?(data.sample["coverage"], "offset") and revision?(data.previous)
   end
 
   # A trusted checkout producer has independently observed a different

@@ -22,7 +22,7 @@ defmodule Jarvis do
   @doc "Durably admitted committed revision, not a volatile host cursor."
   def checkout_frontier(server, project), do: call(server, {:checkout_frontier, project})
 
-  @doc "Read the durable committed frontier and any in-progress historical page."
+  @doc "Read the durable committed frontier, in-progress page and retained historical gap projection."
   def checkout_position(server, project), do: call(server, {:checkout_position, project})
 
   def ingest(server, observation), do: call(server, {:ingest, observation})
