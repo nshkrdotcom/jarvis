@@ -335,12 +335,12 @@ defmodule Jarvis.Core.World do
   end
 
   defp resource_source(s, %Observation{kind: kind, sequence: sequence, data: data})
-       when kind in [:application, :work_sample] do
+       when kind in [:application, :work_sample, :project_status] do
     if sequence == s.last_sequence + 1 and s.session == :active and s.engaged == true and
          s.project_id == data.project_id and
-         (kind == :application or s.application == data.sample["application"]),
-       do: :ok,
-       else: {:error, :work_source_not_active}
+         (kind != :work_sample or s.application == data.sample["application"]),
+      do: :ok,
+      else: {:error, :work_source_not_active}
   end
 
   defp resource_source(_, _), do: :ok

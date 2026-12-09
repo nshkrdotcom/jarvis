@@ -10,8 +10,7 @@ defmodule Jarvis.Observation do
   @enforce_keys [:source_id, :generation, :sequence, :kind, :data]
   defstruct @enforce_keys
 
-  @type kind ::
-          :session | :workspace | :activity | :heartbeat | :resource | :application | :work_sample
+  @type kind :: :session | :workspace | :activity | :heartbeat | :resource | :application | :work_sample | :project_status
   @type t :: %__MODULE__{
           source_id: String.t(),
           generation: String.t(),
@@ -36,12 +35,25 @@ defmodule Jarvis.Observation do
   def application?(value), do: value in ~w(code notepad devenv)
 
   def work_sample?(sample) do
-    Contract.keys?(sample, ~w(application resource_id label revision text scan)) and
-      application?(sample["application"]) and Contract.id?(sample["resource_id"]) and
+    work_representation?(sample) and Contract.id?(sample["resource_id"]) and
       Contract.text?(sample["label"], 128) and
-      Contract.text?(sample["text"], 2048) and
+      Contract.text?(sample["text"], if(Map.has_key?(sample, "representation"), do: 4096, else: 2048)) and
       sample["revision"] == Base.encode16(:crypto.hash(:sha256, sample["text"]), case: :lower) and
       valid_scan?(sample["scan"])
+  end
+
+  # Legacy exact-file records remain valid. Checkout evidence has no measured
+  # application identity; it explicitly describes the acquired representation.
+  defp work_representation?(sample) do
+    (Contract.keys?(sample, ~w(application resource_id label revision text scan)) and
+       application?(sample["application"])) or
+      (Contract.keys?(sample, ~w(application resource_id label revision text scan representation complete content_sha256)) and
+         is_nil(sample["application"]) and
+         sample["representation"] in ~w(git_diff file_excerpt git_status) and
+         is_boolean(sample["complete"]) and
+         is_binary(sample["content_sha256"]) and
+         Regex.match?(~r/\A[0-9a-f]{64}\z/, sample["content_sha256"]) and
+         (not sample["complete"] or sample["content_sha256"] == sample["revision"]))
   end
 
   defp valid_scan?(facts) do
@@ -81,6 +93,10 @@ defmodule Jarvis.Observation do
   defp valid_data?(:work_sample, data) do
     Contract.keys?(data, [:project_id, :sample]) and
       Contract.id?(data.project_id) and work_sample?(data.sample)
+  end
+
+  defp valid_data?(:project_status, data) do
+    Contract.keys?(data, [:project_id, :facts]) and Contract.id?(data.project_id) and valid_scan?(data.facts)
   end
 
   defp valid_data?(:heartbeat, data), do: Contract.keys?(data, [])

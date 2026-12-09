@@ -5,15 +5,10 @@ defmodule Jarvis.Core.Policy do
   def observation(observation, projects) do
     with :ok <- Observation.validate(observation) do
       case observation do
-        %Observation{kind: :workspace, data: %{project_id: id}} ->
-          enrolled_or_clear(id, projects)
-
-        %Observation{kind: kind, data: %{project_id: id}}
-        when kind in [:resource, :application, :work_sample] ->
+        %Observation{kind: :workspace, data: %{project_id: id}} -> enrolled_or_clear(id, projects)
+        %Observation{kind: kind, data: %{project_id: id}} when kind in [:resource, :application, :work_sample, :project_status] ->
           enrolled(id, projects)
-
-        _ ->
-          :ok
+        _ -> :ok
       end
     end
   end

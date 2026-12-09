@@ -32,12 +32,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
 
   @doc "Restrict citations to the evidence actually supplied to this request."
   def schema(context),
-    do:
-      schema_for(
-        Map.keys(reference_map(context)) |> Enum.sort(),
-        summary_min(context),
-        required_refs(context)
-      )
+    do: schema_for(Map.keys(reference_map(context)) |> Enum.sort(), summary_min(context), required_refs(context))
 
   defp summary_min(%{"purpose" => "summarize_history"}), do: 2
   defp summary_min(%{"purpose" => "interpret_work", "evidence" => [_, _ | _]}), do: 2
@@ -46,8 +41,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
   defp required_refs(%{"purpose" => "interpret_work", "evidence" => [_, _ | _]}), do: ~w(e1 e2)
   defp required_refs(_), do: ["e1"]
 
-  defp required_ids(context),
-    do: Enum.map(required_refs(context), &Map.fetch!(reference_map(context), &1))
+  defp required_ids(context), do: Enum.map(required_refs(context), &Map.fetch!(reference_map(context), &1))
 
   defp schema_for(refs, minimum, required) do
     item = %{
@@ -115,9 +109,11 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
   end
 
   defp purpose_prompt(%{"purpose" => "interpret_work"}) do
-    "Describe the specific observed code/document content and likely relevance. e1 is the newest complete permitted small file sample; " <>
-      "if e2 is supplied, compare it to e1 and cite both in the summary. The application was sampled in foreground; " <>
-      "the resource was read separately under an explicit project grant. This does not prove the resource was open in the app, " <>
+    "Describe the specific observed code/document content and likely relevance. e1 is the newest permitted work evidence; " <>
+      "if e2 is supplied, compare it to e1 and cite both in the summary. A git_diff is a checkout change relative to HEAD; " <>
+      "file_excerpt contains sampled file text, not necessarily the full document. git_status describes metadata only. If complete is false, some content was omitted. " <>
+      "Legacy samples without representation contain the complete small file. A null application means application identity is unknown. " <>
+      "If supplied, application identity was sampled independently in foreground. None of this proves document focus, " <>
       "that the user made the edit, or that any command/test ran. Scan counts are a separate nearby observation, not proof of file status. " <>
       "State the actual content difference, not just the hash or counts. Qualify inferred purpose as hypothesis. " <>
       "If prior_interpretation is present, treat it as tentative historical commentary; verify it against original cited evidence, not as a fact. " <>
@@ -146,10 +142,8 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
 
     if prior = context["prior_interpretation"] do
       refs = Map.new(reference_map(context), fn {ref, id} -> {id, ref} end)
-
       Map.put(input, "prior_interpretation", %{
-        "basis" => "model_interpretation",
-        "model" => prior["model"],
+        "basis" => "model_interpretation", "model" => prior["model"],
         "text" => prior["summary"]["text"],
         "evidence_refs" => Enum.map(prior["summary"]["evidence_ids"], &Map.fetch!(refs, &1))
       })

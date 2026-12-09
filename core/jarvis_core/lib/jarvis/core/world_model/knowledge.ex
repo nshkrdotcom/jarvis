@@ -202,14 +202,11 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   defp valid_context?(context) do
     is_map(context) and
-      Contract.keys?(
-        Map.delete(context, "prior_interpretation"),
-        ~w(id project_id purpose anchor_id evidence)
-      ) and
+      Contract.keys?(Map.delete(context, "prior_interpretation"), ~w(id project_id purpose anchor_id evidence)) and
       Contract.id?(context["project_id"]) and
       context["purpose"] in ~w(interpret_episode interpret_scan interpret_resource interpret_work) and
       is_list(context["evidence"]) and length(context["evidence"]) >= 1 and
-      length(context["evidence"]) <= if(context["purpose"] == "interpret_work", do: 3, else: 2) and
+      length(context["evidence"]) <= (if context["purpose"] == "interpret_work", do: 3, else: 2) and
       Enum.all?(context["evidence"], fn e ->
         valid =
           case context["purpose"] do
@@ -223,18 +220,13 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       end) and Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
       hd(context["evidence"])["id"] == context["anchor_id"] and
       (context["purpose"] != "interpret_work" or
-         Enum.all?(
-           context["evidence"],
-           &(&1["record_id"] == hd(context["evidence"])["record_id"])
-         )) and
+         Enum.all?(context["evidence"], &(&1["record_id"] == hd(context["evidence"])["record_id"]))) and
       valid_prior?(context) and context["id"] == Contract.digest(Map.delete(context, "id"))
   end
 
   defp valid_prior?(context) do
     case Map.fetch(context, "prior_interpretation") do
-      :error ->
-        true
-
+      :error -> true
       {:ok, prior} ->
         context["purpose"] == "interpret_work" and length(context["evidence"]) >= 2 and
           Contract.keys?(prior, ~w(id model summary)) and Contract.id?(prior["id"]) and
@@ -285,7 +277,13 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     sample = Map.put(sample, "source_id", source)
     previous = latest_work(ledger, project, sample["resource_id"])
 
-    if previous && previous["data"] == sample do
+    same_material? = if is_binary(sample["representation"]) and previous do
+      Map.delete(previous["data"], "scan") == Map.delete(sample, "scan")
+    else
+      previous && previous["data"] == sample
+    end
+
+    if same_material? do
       ledger
     else
       # Duplicate durable evidence identities are never inserted.
@@ -337,11 +335,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
           base
           |> Map.delete("id")
           |> Map.put("evidence", [anchor | support])
-          |> Map.put("prior_interpretation", %{
-            "id" => prior["id"],
-            "model" => prior["route"]["model"],
-            "summary" => summary
-          })
+          |> Map.put("prior_interpretation", %{"id" => prior["id"], "model" => prior["route"]["model"], "summary" => summary})
 
         Map.put(body, "id", Contract.digest(body))
       else
