@@ -57,11 +57,6 @@ elixir scripts/stage_hex.exs "$stage_dir"
 )
 ```
 
-## License
-
-MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
-
-
 ### Independent checkout source
 
 A trusted local host can configure the optional `checkout_source: "checkout"`
@@ -73,3 +68,9 @@ the committed revision admitted durably with its evidence. The runtime queues
 meaningful checkout evidence for its selected background route and recovers
 eligible pending evidence on subsequent authorized operation. Legacy hosts
 that do not configure this source keep their existing activity behavior.
+
+---
+
+## License
+
+MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
