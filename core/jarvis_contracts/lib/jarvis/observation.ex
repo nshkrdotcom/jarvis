@@ -65,7 +65,9 @@ defmodule Jarvis.Observation do
     work_representation?(Map.put(base, "representation", "git_diff")) and
       revision?(sample["commit"]) and
       (is_nil(sample["parent"]) or revision?(sample["parent"])) and
-      valid_coverage?(sample["coverage"])
+      valid_coverage?(sample["coverage"]) and
+      (not Map.has_key?(sample["coverage"], "offset") or
+         sample["complete"] == not sample["coverage"]["partial"])
   end
 
   defp work_representation?(sample) do
@@ -83,12 +85,30 @@ defmodule Jarvis.Observation do
          (not sample["complete"] or sample["content_sha256"] == sample["revision"]))
   end
 
+  # Legacy single-sample records remain valid. Paged coverage counts only
+  # this page's inclusions/withholdings, not paths not yet examined.
+  defp valid_coverage?(%{"offset" => _} = coverage) do
+    Contract.keys?(coverage, ~w(paths included withheld partial offset examined remaining)) and
+      coverage_counts?(coverage, ~w(paths included withheld offset examined remaining)) and
+      coverage["included"] + coverage["withheld"] == coverage["examined"] and
+      coverage["offset"] + coverage["examined"] + coverage["remaining"] == coverage["paths"] and
+      (coverage["examined"] > 0 or coverage["paths"] == 0) and
+      is_boolean(coverage["partial"]) and
+      (coverage["partial"] or
+         (coverage["offset"] == 0 and coverage["remaining"] == 0 and coverage["withheld"] == 0))
+  end
+
   defp valid_coverage?(coverage) do
     Contract.keys?(coverage, ~w(paths included withheld partial)) and
-      Enum.all?(~w(paths included withheld), fn key ->
-        is_integer(coverage[key]) and coverage[key] in 0..1_000_000
-      end) and coverage["included"] + coverage["withheld"] == coverage["paths"] and
+      coverage_counts?(coverage, ~w(paths included withheld)) and
+      coverage["included"] + coverage["withheld"] == coverage["paths"] and
       is_boolean(coverage["partial"])
+  end
+
+  defp coverage_counts?(coverage, keys) do
+    Enum.all?(keys, fn key ->
+      is_integer(coverage[key]) and coverage[key] in 0..1_000_000
+    end)
   end
 
   defp valid_scan?(facts) do

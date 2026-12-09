@@ -14,6 +14,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> Map.put_new("scan_history", [])
     |> Map.put_new("work_samples", [])
     |> Map.put_new("checkout_frontiers", %{})
+    |> Map.put_new("checkout_progress", %{})
   end
 
   def valid?(ledger) do
@@ -23,7 +24,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     is_map(ledger["checkout_frontiers"]) and
       Enum.all?(ledger["checkout_frontiers"], fn {project, revision} ->
         Map.has_key?(ledger["projects"], project) and Jarvis.Observation.revision?(revision)
-      end) and is_map(rows) and map_size(rows) <= @limit and
+      end) and valid_progress?(ledger) and is_map(rows) and map_size(rows) <= @limit and
       Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
       is_list(scans) and length(scans) <= @scan_limit and
       Enum.all?(scans, &valid_evidence?(&1, "project_scan")) and
@@ -33,6 +34,21 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         valid_evidence?(row, "work_sample") and
           Map.has_key?(ledger["projects"], row["project_id"])
       end) and Enum.uniq_by(ledger["work_samples"], & &1["id"]) == ledger["work_samples"]
+  end
+
+  defp valid_progress?(ledger) do
+    is_map(ledger["checkout_progress"]) and
+      Enum.all?(ledger["checkout_progress"], fn {project, page} ->
+        Map.has_key?(ledger["projects"], project) and
+          Contract.keys?(page, ~w(commit parent paths next)) and
+          Jarvis.Observation.revision?(page["commit"]) and
+          (is_nil(page["parent"]) or Jarvis.Observation.revision?(page["parent"])) and
+          page["parent"] != page["commit"] and
+          (is_nil(ledger["checkout_frontiers"][project]) or
+             page["parent"] == ledger["checkout_frontiers"][project]) and
+          is_integer(page["paths"]) and page["paths"] in 2..1_000_000 and
+          is_integer(page["next"]) and page["next"] > 0 and page["next"] < page["paths"]
+      end)
   end
 
   defp valid_record?(id, row) do
@@ -338,15 +354,42 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     if blocked, do: {:error, :checkout_history_full}, else: {:ok, next}
   end
 
-  @doc "Admission and committed frontier are one ledger transition, never host-local progress."
+  @doc "Commit pages and their acquisition position atomically; advance HEAD only on the last page."
   def record_commit(ledger, project, sample, source, previous, now) do
-    if ledger["checkout_frontiers"][project] == previous do
-      with {:ok, next} <- record_checkout_work(ledger, project, sample, source, now) do
-        {:ok, put_in(next, ["checkout_frontiers", project], sample["commit"])}
-      end
-    else
-      {:error, :checkout_frontier_changed}
+    coverage = sample["coverage"]
+    progress = ledger["checkout_progress"][project]
+
+    cond do
+      ledger["checkout_frontiers"][project] != previous ->
+        {:error, :checkout_frontier_changed}
+
+      not page_current?(progress, sample, coverage) ->
+        {:error, :checkout_page_changed}
+
+      true ->
+        with {:ok, next} <- record_checkout_work(ledger, project, sample, source, now) do
+          if Map.get(coverage, "remaining", 0) > 0 do
+            page = %{
+              "commit" => sample["commit"],
+              "parent" => sample["parent"],
+              "paths" => coverage["paths"],
+              "next" => coverage["offset"] + coverage["examined"]
+            }
+
+            {:ok, put_in(next, ["checkout_progress", project], page)}
+          else
+            next = update_in(next, ["checkout_progress"], &Map.delete(&1, project))
+            {:ok, put_in(next, ["checkout_frontiers", project], sample["commit"])}
+          end
+        end
     end
+  end
+
+  defp page_current?(nil, _sample, coverage), do: Map.get(coverage, "offset", 0) == 0
+
+  defp page_current?(progress, sample, coverage) do
+    progress["commit"] == sample["commit"] and progress["parent"] == sample["parent"] and
+      progress["paths"] == coverage["paths"] and progress["next"] == coverage["offset"]
   end
 
   def latest_work(ledger, project, resource) do
@@ -601,6 +644,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> update_in(["scan_history"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
     |> update_in(["work_samples"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
     |> update_in(["checkout_frontiers"], &Map.delete(&1, project))
+    |> update_in(["checkout_progress"], &Map.delete(&1, project))
   end
 
   @doc false

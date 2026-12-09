@@ -224,6 +224,20 @@ defmodule Jarvis.Runtime do
     {:reply, reply, state}
   end
 
+  defp dispatch_call({:checkout_position, project}, _from, state) do
+    reply =
+      with :ok <- Policy.enrolled(project, state.world.projects),
+           true <- state.storage_ok? || {:error, :store_unavailable} do
+        {:ok,
+         %{
+           "frontier" => state.ledger["checkout_frontiers"][project],
+           "progress" => state.ledger["checkout_progress"][project]
+         }}
+      end
+
+    {:reply, reply, state}
+  end
+
   defp dispatch_call({:connect, id}, _from, state) do
     gen = nonce()
 
@@ -1354,12 +1368,16 @@ defmodule Jarvis.Runtime do
         |> Acquisition.clear(project)
         |> HistorySchedule.clear(project)
 
-      # Forget retained history without immediately replaying the same commits.
+      # Explicit forgetting also skips the remainder of a partially admitted
+      # commit, so already forgotten pages cannot be immediately replayed.
+      revision =
+        get_in(state.ledger, ["checkout_progress", project, "commit"]) ||
+          state.ledger["checkout_frontiers"][project]
+
       ledger =
-        case state.ledger["checkout_frontiers"][project] do
-          nil -> ledger
-          revision -> put_in(ledger, ["checkout_frontiers", project], revision)
-        end
+        if is_nil(revision),
+          do: ledger,
+          else: put_in(ledger, ["checkout_frontiers", project], revision)
 
       world = %{
         state.world

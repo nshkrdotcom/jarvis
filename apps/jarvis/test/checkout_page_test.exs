@@ -1,0 +1,136 @@
+defmodule Jarvis.CheckoutPageTest do
+  use ExUnit.Case, async: true
+  alias Jarvis.{Observation, Store.SQLite}
+  alias Jarvis.Core.Ledger
+
+  @commit String.duplicate("a", 40)
+  @next_commit String.duplicate("b", 40)
+  @facts %{
+    "branch" => "main",
+    "staged" => 0,
+    "modified" => 0,
+    "untracked" => 0,
+    "conflicted" => 0
+  }
+
+  defp sample(offset, examined, remaining, commit \\ @commit, parent \\ nil) do
+    text = "Historical source page #{offset}"
+    digest = Base.encode16(:crypto.hash(:sha256, text), case: :lower)
+
+    %{
+      "application" => nil,
+      "resource_id" => "history",
+      "label" => "Committed checkout changes",
+      "revision" => digest,
+      "text" => text,
+      "scan" => @facts,
+      "representation" => "git_commit",
+      "complete" => false,
+      "content_sha256" => digest,
+      "commit" => commit,
+      "parent" => parent,
+      "coverage" => %{
+        "paths" => 9,
+        "offset" => offset,
+        "examined" => examined,
+        "remaining" => remaining,
+        "included" => examined,
+        "withheld" => 0,
+        "partial" => true
+      }
+    }
+  end
+
+  defp admit(server, gen, seq, sample, previous \\ nil) do
+    Jarvis.ingest(server, %Observation{
+      source_id: "checkout",
+      generation: gen,
+      sequence: seq,
+      kind: :checkout_commit,
+      data: %{project_id: "work", sample: sample, previous: previous}
+    })
+  end
+
+  defp connect(server) do
+    :ok = Jarvis.configure_checkout(server, ["work"])
+    {:ok, gen} = Jarvis.connect_source(server, "checkout")
+    gen
+  end
+
+  test "paged coverage distinguishes unexamined paths from withheld paths" do
+    first = sample(0, 4, 5)
+    assert Observation.work_sample?(first)
+    refute Observation.work_sample?(put_in(first, ["coverage", "remaining"], 4))
+    refute Observation.work_sample?(put_in(first, ["coverage", "withheld"], 1))
+    refute Observation.work_sample?(put_in(first, ["coverage", "partial"], false))
+    refute Observation.work_sample?(Map.put(first, "complete", true))
+    assert Observation.work_sample?(sample(8, 1, 0))
+    assert Ledger.valid?(Map.delete(Ledger.new(), "checkout_progress"))
+  end
+
+  test "commit position is atomic, rejects gaps, survives SQLite restart and forgetting" do
+    dir =
+      Path.join(System.tmp_dir!(), "jarvis-pages-" <> Base.encode16(:crypto.strong_rand_bytes(8)))
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    opts = [
+      store: {SQLite, Path.join(dir, "profile.db")},
+      sources: ["checkout"],
+      checkout_source: "checkout",
+      projects: ["work"]
+    ]
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      gen = connect(server)
+      assert :ok = admit(server, gen, 1, sample(0, 4, 5))
+      assert {:ok, nil} = Jarvis.checkout_frontier(server, "work")
+
+      assert {:ok, %{"frontier" => nil, "progress" => %{"commit" => @commit, "next" => 4}}} =
+               Jarvis.checkout_position(server, "work")
+
+      assert {:error, :checkout_page_changed} = admit(server, gen, 2, sample(0, 4, 5))
+      assert {:error, :checkout_page_changed} = admit(server, gen, 2, sample(8, 1, 0))
+
+      assert {:error, :checkout_page_changed} =
+               admit(server, gen, 2, sample(4, 4, 1, @next_commit))
+
+      assert {:ok, %{"work_samples" => [_]}} = Jarvis.world_model(server, "work")
+    after
+      GenServer.stop(server)
+    end
+
+    {:ok, server} = Jarvis.start_link(opts)
+
+    try do
+      assert {:ok, %{"frontier" => nil, "progress" => %{"commit" => @commit, "next" => 4}}} =
+               Jarvis.checkout_position(server, "work")
+
+      gen = connect(server)
+      assert :ok = admit(server, gen, 1, sample(4, 4, 1))
+      assert {:ok, nil} = Jarvis.checkout_frontier(server, "work")
+      assert :ok = admit(server, gen, 2, sample(8, 1, 0))
+
+      assert {:ok, %{"frontier" => @commit, "progress" => nil}} =
+               Jarvis.checkout_position(server, "work")
+
+      assert {:ok, %{"work_samples" => rows}} = Jarvis.world_model(server, "work")
+      assert Enum.sort(Enum.map(rows, &get_in(&1, ["data", "coverage", "offset"]))) == [0, 4, 8]
+      assert :ok = admit(server, gen, 3, sample(0, 4, 5, @next_commit, @commit), @commit)
+      assert :ok = Jarvis.configure_checkout(server, [])
+      assert {:error, _} = admit(server, gen, 4, sample(4, 4, 1, @next_commit, @commit), @commit)
+      assert :ok = Jarvis.pause(server)
+      assert :ok = Jarvis.clear_history(server, "work")
+
+      assert {:ok, %{"frontier" => @next_commit, "progress" => nil}} =
+               Jarvis.checkout_position(server, "work")
+
+      assert {:ok, %{"work_samples" => []}} = Jarvis.world_model(server, "work")
+    after
+      GenServer.stop(server)
+    end
+  end
+end
