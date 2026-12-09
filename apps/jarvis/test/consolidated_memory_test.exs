@@ -138,6 +138,16 @@ defmodule Jarvis.ConsolidatedMemoryTest do
     assert Investigation.status(next, "work")["complete"] == 1
     assert Ledger.valid?(next)
     assert next["checkout_frontiers"]["work"] == @c
+
+    [fragment_row, original] = next["work_samples"]
+    assert fragment_row["data"]["representation"] == "git_context"
+    assert fragment_row["data"]["anchor_id"] == original["id"]
+    assert Knowledge.checkout_attention_priority(next, original) == 1
+    assert Knowledge.checkout_attention_priority(next, fragment_row) == 2
+
+    changed = put_in(next, ["checkout_frontiers", "work"], @b)
+    assert Knowledge.checkout_attention_priority(changed, original) == 3
+    assert Knowledge.checkout_attention_priority(changed, fragment_row) == 3
   end
 
   test "first working observation, duplicate polling and clean epoch use boolean deduplication" do

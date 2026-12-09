@@ -401,3 +401,14 @@ Retain inner query/selection fallbacks and the public store-unavailable
 contract. Hot and cold range results share a revision transaction; the
 combined ordered selection and matched count must equal pre-archive recall.
 Test stale revision, missing header, cold-only read and project forgetting.
+
+## D030 checkout attention ordering
+
+The ascending rank contract is 0 for the latest working observation of a
+resource, 1 for original committed pages of the active target, 2 for
+investigation fragments of that same target, and 3 for other retained work.
+The pending forward revision takes precedence over the completed frontier.
+Only a real revision matches the target; two absent commit IDs do not.
+Retain the recovery, provenance and terminal-state assertions as well as
+all four priority tiers. This is not a change to the authority or retry
+contract. Do not remove failed assertions merely to pass qualification.

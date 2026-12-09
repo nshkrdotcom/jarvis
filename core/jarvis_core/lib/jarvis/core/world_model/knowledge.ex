@@ -733,15 +733,17 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       get_in(ledger, ["checkout_progress", project, "commit"]) ||
         ledger["checkout_frontiers"][project]
 
+    target? = is_binary(target) and data["commit"] == target
+
     cond do
       data["representation"] in ["git_diff", "file_excerpt", "git_status"] and
           latest_work(ledger, project, row["record_id"]) == row ->
         0
 
-      data["commit"] == target and data["representation"] == "git_commit" ->
+      target? and data["representation"] == "git_commit" ->
         1
 
-      data["commit"] == target ->
+      target? and data["representation"] == "git_context" ->
         2
 
       true ->

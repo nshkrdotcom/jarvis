@@ -225,6 +225,16 @@ defmodule Jarvis.CheckoutContextTest do
         @now + 4
       )
 
+    # The absence of a known commit must not make two missing commit IDs match.
+    assert is_nil(ledger["checkout_frontiers"]["work"])
+    assert Knowledge.checkout_attention_priority(ledger, latest) == 0
+    assert Knowledge.checkout_attention_priority(ledger, earlier) == 3
+    assert Knowledge.checkout_attention_priority(ledger, base) == 3
+    with_frontier = put_in(ledger, ["checkout_frontiers", "work"], @first)
+    assert Knowledge.checkout_attention_priority(with_frontier, latest) == 0
+    assert Knowledge.checkout_attention_priority(with_frontier, earlier) == 3
+    assert Knowledge.checkout_attention_priority(with_frontier, base) == 1
+
     context = Knowledge.work_context(latest, ledger)
     assert context["evidence"] == [latest, earlier, base]
     assert Interpretation.working_comparison?(context)
@@ -450,7 +460,39 @@ defmodule Jarvis.CheckoutContextTest do
     assert Knowledge.checkout_attention_priority(
              put_in(ledger, ["checkout_frontiers", "work"], @second),
              first
-           ) == 2
+           ) == 3
+  end
+
+  test "checkout attention prefers the pending commit over the completed frontier" do
+    ledger = Ledger.new() |> Ledger.enroll("work")
+    {ledger, first} = append(ledger, commit(@first, nil, "base.ex", "+value 3\n"), @now)
+    ledger = put_in(ledger, ["checkout_frontiers", "work"], @first)
+    assert Knowledge.checkout_attention_priority(ledger, first) == 1
+
+    sample = Map.put(page(@second, "one.ex", 0), "parent", @first)
+
+    assert {:ok, pending} =
+             Knowledge.record_commit(ledger, "work", sample, "checkout", @first, @now + 1)
+
+    [current, ^first] = pending["work_samples"]
+    assert pending["checkout_frontiers"]["work"] == @first
+    assert pending["checkout_progress"]["work"]["commit"] == @second
+    assert Knowledge.checkout_attention_priority(pending, current) == 1
+    assert Knowledge.checkout_attention_priority(pending, first) == 3
+    assert Ledger.valid?(pending)
+
+    final_page = Map.put(page(@second, "two.ex", 1), "parent", @first)
+
+    assert {:ok, settled} =
+             Knowledge.record_commit(pending, "work", final_page, "checkout", @first, @now + 2)
+
+    [last, ^current, ^first] = settled["work_samples"]
+    assert settled["checkout_frontiers"]["work"] == @second
+    assert is_nil(settled["checkout_progress"]["work"])
+    assert Knowledge.checkout_attention_priority(settled, last) == 1
+    assert Knowledge.checkout_attention_priority(settled, current) == 1
+    assert Knowledge.checkout_attention_priority(settled, first) == 3
+    assert Ledger.valid?(settled)
   end
 
   test "new checkout interpretation refuses capacity rather than evicting earlier attempts" do
