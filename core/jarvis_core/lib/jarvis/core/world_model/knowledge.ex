@@ -489,15 +489,27 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     end
   end
 
-  defp checkout_retry?(row, route, now) do
+  @validation_retry_reasons ~w(invalid_interpretation_reference invalid_interpretation_anchor
+    invalid_interpretation_text invalid_interpretation_shape invalid_interpretation_json
+    invalid_completion invalid_interpretation output_limit)
+  @transient_retry_reasons ~w(inference_failed interpretation_provider_error deadline_elapsed worker_failed)
+
+  @doc false
+  def checkout_retry_pending?(row) do
     row["context"]["purpose"] == "interpret_work" and
       get_in(row, ["context", "evidence", Access.at(0), "data", "source_id"]) == "checkout" and
       Map.get(row, "attempts", 1) < 2 and
       row["status"] in ~w(interrupted cancelled failed) and
       (row["status"] != "failed" or
-         row["reason"] in ~w(inference_failed interpretation_provider_error deadline_elapsed worker_failed)) and
-      is_integer(row["settled_at_ms"]) and
-      (row["status"] == "interrupted" or row["settled_at_ms"] + 60_000 <= now or
+         row["reason"] in (@transient_retry_reasons ++ @validation_retry_reasons)) and
+      is_integer(row["settled_at_ms"])
+  end
+
+  defp checkout_retry?(row, route, now) do
+    delay = if row["reason"] in @validation_retry_reasons, do: 10_000, else: 60_000
+
+    checkout_retry_pending?(row) and
+      (row["status"] == "interrupted" or row["settled_at_ms"] + delay <= now or
          row["route"]["model"] != route.client.model)
   end
 

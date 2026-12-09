@@ -124,7 +124,7 @@ defmodule Jarvis.Cognition do
   end
 
   @doc "Interpret a frozen historical evidence context on an explicit local structured route."
-  def interpret(route, context) do
+  def interpret(route, context, previous_reason \\ nil) do
     alias Jarvis.Core.WorldModel.Interpretation
 
     with :ok <- Route.validate(route),
@@ -152,7 +152,7 @@ defmodule Jarvis.Cognition do
            normalize_messages([
              %{
                role: :system,
-               content: Interpretation.prompt(context)
+               content: Interpretation.prompt(context, previous_reason)
              },
              %{role: :user, content: data}
            ]),

@@ -3694,6 +3694,11 @@ defmodule Jarvis.Runtime do
       route = state.routes[entry.route_id]
 
       if attention_current?(state, entry) do
+        # The durable row is replaced at retry admission. Capture only its
+        # safe failure category, not a rejected model payload.
+        previous_reason = get_in(state.ledger, ["world_knowledge", entry.id, "reason"])
+        entry = Map.put(entry, :previous_reason, previous_reason)
+
         case Knowledge.start(state.ledger, entry.context, route, state.wall.()) do
           {:ok, ledger} ->
             case commit(state, ledger) do
@@ -3717,7 +3722,7 @@ defmodule Jarvis.Runtime do
     next = %{state | attention_last: Map.put(state.attention_last, attention_key(entry), now)}
 
     start_worker(next, entry, @interpret_timeout, fn ->
-      Cognition.interpret(route, entry.context)
+      Cognition.interpret(route, entry.context, entry.previous_reason)
     end)
   end
 
