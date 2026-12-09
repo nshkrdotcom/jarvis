@@ -9,11 +9,11 @@ defmodule Jarvis.Diagnostics do
 
   @capacity 1024
   @context {__MODULE__, :context}
-  @events ~w(runtime_started runtime_start_failed runtime_stopped store_save store_failure
+  @events ~w(runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure
     checkout_authority checkout_connection checkout_position checkout_started checkout_finished
     checkout_cancelled checkout_admission history_chain history_tip history_policy history_page
     git_command interpretation_queued interpretation_started interpretation_finished
-    inference_finished citation_validation worker_started worker_finished worker_exception worker_failed history_reconciled)a
+    inference_finished citation_validation worker_started worker_finished worker_exception worker_failed history_reconciled report_failed)a
   @ids ~w(project trace generation context anchor commit parent frontier head first_commit first_parent
     last_commit base route resource worker_id)a
   @numbers ~w(duration_ms timeout_ms elapsed_ms sequence count bytes offset examined included withheld

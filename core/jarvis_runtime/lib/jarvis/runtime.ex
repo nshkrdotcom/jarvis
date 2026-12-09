@@ -64,19 +64,24 @@ defmodule Jarvis.Runtime do
          {:ok, world} <- World.new(opts),
          {:ok, store_ref} <- startup_step(:store_open, fn -> store.open(config) end),
          {:ok, ledger} <- startup_step(:store_load, fn -> store.load(store_ref) end),
-         true <- Ledger.valid?(ledger),
+         true <- startup_step(:ledger_validate, fn -> Ledger.valid?(ledger) end),
          ledger = Ledger.normalize(ledger),
-         true <- ledger["profile"] in [nil, profile],
+         true <- startup_step(:profile_match, fn -> ledger["profile"] in [nil, profile] end),
          {:ok, workers} <- Task.Supervisor.start_link(max_children: @max_runs) do
       now = wall.()
 
-      initial =
-        Enum.reduce(
-          world.projects,
-          Ledger.recover(ledger, now, world.episode_limit),
-          &Ledger.enroll(&2, &1)
-        )
-        |> Map.put("profile", profile)
+      {:ok, initial} =
+        startup_step(:ledger_recover, fn ->
+          initial =
+            Enum.reduce(
+              world.projects,
+              Ledger.recover(ledger, now, world.episode_limit),
+              &Ledger.enroll(&2, &1)
+            )
+            |> Map.put("profile", profile)
+
+          {:ok, initial}
+        end)
 
       # Host enrollment is authoritative: old stored projects do not enroll themselves.
       state = %{
@@ -120,8 +125,13 @@ defmodule Jarvis.Runtime do
         tick: nil
       }
 
-      case commit(state, initial) do
+      case startup_step(:startup_commit, fn -> commit(state, initial) end) do
         {:ok, next} ->
+          {:ok, next} =
+            startup_step(:model_projection, fn ->
+              {:ok, next |> refresh_models() |> schedule()}
+            end)
+
           Trace.emit(:runtime_started, %{
             component: :runtime,
             revision: next.ledger["revision"],
@@ -130,7 +140,7 @@ defmodule Jarvis.Runtime do
             paused: false
           })
 
-          {:ok, next |> refresh_models() |> schedule()}
+          {:ok, next}
 
         {:error, _} ->
           Trace.emit(:runtime_start_failed, %{component: :runtime, reason: :store_write_failed})
@@ -148,20 +158,36 @@ defmodule Jarvis.Runtime do
   end
 
   defp startup_step(stage, fun) do
+    started = System.monotonic_time(:millisecond)
+    Trace.emit(:runtime_start_phase, %{component: :runtime, stage: stage, status: :started})
     result = fun.()
 
-    case result do
-      {:ok, _} ->
-        :ok
+    outcome =
+      case result do
+        true -> %{status: :ok}
+        false -> %{status: :error, reason: :startup_validation_failed}
+        _ -> Trace.outcome(result)
+      end
 
-      _ ->
-        Trace.emit(
-          :runtime_start_failed,
-          Map.merge(Trace.outcome(result), %{component: :runtime, stage: stage})
-        )
-    end
+    fields =
+      Map.merge(outcome, %{
+        component: :runtime,
+        stage: stage,
+        duration_ms: System.monotonic_time(:millisecond) - started
+      })
 
+    Trace.emit(:runtime_start_phase, fields)
+    if outcome.status != :ok, do: Trace.emit(:runtime_start_failed, fields)
     result
+  rescue
+    error ->
+      Trace.exception(:runtime_start_failed, error, __STACKTRACE__, %{
+        component: :runtime,
+        stage: stage,
+        status: :error
+      })
+
+      reraise error, __STACKTRACE__
   end
 
   defp enabled_capabilities(:all), do: {:ok, MapSet.new(Enum.map(Capability.catalog(), & &1.id))}
