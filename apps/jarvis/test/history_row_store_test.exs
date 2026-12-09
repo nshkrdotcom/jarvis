@@ -87,7 +87,29 @@ defmodule Jarvis.HistoryRowStoreTest do
       assert {:ok, ^original} =
                SQLite.cold_record(db, next["revision"], project, "work", original["id"])
 
+      # Archive movement must not change the public range projection or its
+      # matched count. Exercise both tiers in the same read transaction.
+      from = @now
+      until_ms = @now + 101
+
+      for limit <- [1, 10, 32] do
+        assert {:ok, selection} =
+                 SQLite.work_range(db, next["revision"], project, from, until_ms, limit)
+
+        assert {:ok, expected} = History.project(initial, project, from, until_ms, limit)
+        assert {:ok, ^expected} = History.project(next, project, from, until_ms, limit, selection)
+      end
+
+      # A cold-only interval still returns the original, without promoting it.
+      observed = original["observed_at_ms"]
+
+      assert {:ok, {[^original], 1}} =
+               SQLite.work_range(db, next["revision"], project, observed, observed + 1, 32)
+
       stale = initial["revision"]
+
+      assert {:error, :store_unavailable} =
+               SQLite.work_range(db, stale, project, from, until_ms, 32)
 
       assert {:error, :revision_conflict} =
                SQLite.cold_record(db, stale, project, "work", original["id"])
@@ -115,6 +137,9 @@ defmodule Jarvis.HistoryRowStoreTest do
 
       assert {:row, [0]} =
                one(db, "SELECT COUNT(*) FROM jarvis_archive WHERE project_id=?", [project])
+
+      assert {:ok, {[], 0}} =
+               SQLite.work_range(db, forgotten["revision"], project, from, until_ms, 32)
 
       assert {:ok, ^forgotten} = SQLite.load(db)
     after
@@ -566,6 +591,10 @@ defmodule Jarvis.HistoryRowStoreTest do
       id = hd(data["work_samples"])["id"]
       assert :done = one(db, "DELETE FROM jarvis_history_rows WHERE kind='work' AND id=?", [id])
       assert {:error, :invalid_store} = SQLite.load(db)
+      assert :done = one(db, "DELETE FROM jarvis_ledger WHERE id=1")
+
+      assert {:error, :store_unavailable} =
+               SQLite.work_range(db, data["revision"], "work", @now, @now + 4, 32)
     after
       SQLite.close(db)
     end

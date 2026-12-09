@@ -391,3 +391,13 @@ a complete clean epoch allows a later identical edit to be retained. Cold
 record, commit, base, search and resource-thread reads must match the
 owner's committed revision and return `:revision_conflict` on mismatch.
 Keep the consolidated migration and regression gates enabled.
+
+## D029 strict history-range compilation
+
+`read_header/1` returns a validated success tuple or `:invalid_store`.
+Keep the pinned-revision `with` and its exhaustive mismatch/error clauses
+without an unreachable catch-all. Do not suppress compiler warnings.
+Retain inner query/selection fallbacks and the public store-unavailable
+contract. Hot and cold range results share a revision transaction; the
+combined ordered selection and matched count must equal pre-archive recall.
+Test stale revision, missing header, cold-only read and project forgetting.

@@ -619,7 +619,6 @@ defmodule Jarvis.Store.SQLite do
         else
           {:ok, _, _} -> {:error, :revision_conflict}
           {:error, reason} -> {:error, reason}
-          _ -> {:error, :history_selection_failed}
         end
       end)
 
