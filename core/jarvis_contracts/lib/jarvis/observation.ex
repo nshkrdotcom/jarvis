@@ -21,6 +21,10 @@ defmodule Jarvis.Observation do
           | :project_status
           | :checkout_commit
           | :checkout_backfill
+          | :checkout_older
+          | :checkout_manifest
+          | :checkout_investigation
+          | :checkout_verification
           | :checkout_reconcile
   @type t :: %__MODULE__{
           source_id: String.t(),
@@ -70,6 +74,30 @@ defmodule Jarvis.Observation do
       valid_coverage?(sample["coverage"]) and
       (not Map.has_key?(sample["coverage"], "offset") or
          sample["complete"] == not sample["coverage"]["partial"])
+  end
+
+  defp work_representation?(%{"representation" => "verification"} = sample) do
+    base = Map.drop(sample, ~w(commit check outcome run_id))
+
+    work_representation?(Map.put(base, "representation", "git_status")) and
+      revision?(sample["commit"]) and
+      sample["check"] in ~w(jarvis_release_quality menu_nook_product_qualification) and
+      sample["outcome"] in ~w(passed failed) and Contract.id?(sample["run_id"]) and
+      sample["complete"] == true
+  end
+
+  defp work_representation?(%{"representation" => "git_context"} = sample) do
+    base = Map.drop(sample, ~w(anchor_id request_id commit offset total_bytes))
+
+    work_representation?(Map.put(base, "representation", "git_diff")) and
+      Contract.id?(sample["anchor_id"]) and Contract.id?(sample["request_id"]) and
+      (is_nil(sample["commit"]) or revision?(sample["commit"])) and
+      is_integer(sample["offset"]) and sample["offset"] >= 0 and
+      is_integer(sample["total_bytes"]) and sample["total_bytes"] in 1..262_144 and
+      is_binary(sample["text"]) and byte_size(sample["text"]) > 0 and
+      sample["offset"] + byte_size(sample["text"]) <= sample["total_bytes"] and
+      sample["complete"] ==
+        (sample["offset"] == 0 and byte_size(sample["text"]) == sample["total_bytes"])
   end
 
   defp work_representation?(sample) do
@@ -150,7 +178,7 @@ defmodule Jarvis.Observation do
   defp valid_data?(:work_sample, data) do
     Contract.keys?(data, [:project_id, :sample]) and
       Contract.id?(data.project_id) and work_sample?(data.sample) and
-      data.sample["representation"] != "git_commit"
+      data.sample["representation"] not in ["git_commit", "git_context", "verification"]
   end
 
   defp valid_data?(:checkout_commit, data) do
@@ -168,6 +196,25 @@ defmodule Jarvis.Observation do
       Contract.id?(data.project_id) and work_sample?(data.sample) and
       data.sample["representation"] == "git_commit" and
       Map.has_key?(data.sample["coverage"], "offset") and revision?(data.previous)
+  end
+
+  defp valid_data?(:checkout_verification, data) do
+    Contract.keys?(data, [:project_id, :sample]) and Contract.id?(data.project_id) and
+      work_sample?(data.sample) and data.sample["representation"] == "verification"
+  end
+
+  defp valid_data?(:checkout_investigation, data),
+    do: Jarvis.Core.WorldModel.Investigation.observation?(data)
+
+  defp valid_data?(:checkout_manifest, data),
+    do: Jarvis.Core.WorldModel.CheckoutWorkspace.manifest?(data)
+
+  defp valid_data?(:checkout_older, data) do
+    Contract.keys?(data, [:project_id, :sample, :previous, :child]) and
+      Contract.id?(data.project_id) and work_sample?(data.sample) and
+      data.sample["representation"] == "git_commit" and
+      Map.has_key?(data.sample["coverage"], "offset") and
+      revision?(data.previous) and revision?(data.child) and data.child != data.sample["commit"]
   end
 
   # A trusted checkout producer has independently observed a different

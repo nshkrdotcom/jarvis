@@ -8,19 +8,31 @@ defmodule Jarvis.Core.WorldModel.History do
   @summary_limit 6
   @summary_bytes 24_000
 
-  def project(ledger, project, from, until_ms, limit) do
-    if Contract.utc_ms?(from) and Contract.utc_ms?(until_ms) and from < until_ms do
-      dated = dated_evidence(ledger, project, from, until_ms)
+  def valid_range?(from, until_ms),
+    do: Contract.utc_ms?(from) and Contract.utc_ms?(until_ms) and from < until_ms
 
-      {evidence, truncated} = Temporal.recent(dated, "observed_at_ms", limit)
+  def project(ledger, project, from, until_ms, limit, work_selection \\ :all) do
+    if valid_range?(from, until_ms) do
+      {dated, matched} =
+        case work_selection do
+          :all ->
+            rows = dated_evidence(ledger, project, from, until_ms)
+            {rows, length(rows)}
+
+          {work, count} ->
+            other = dated_evidence(ledger, project, from, until_ms, false)
+            {other ++ work, length(other) + count}
+        end
+
+      {evidence, _} = Temporal.recent(dated, "observed_at_ms", limit)
 
       {:ok,
        %{
          "project_id" => project,
          "from_ms" => from,
          "until_ms" => until_ms,
-         "matched_retained" => length(dated),
-         "truncated" => truncated,
+         "matched_retained" => matched,
+         "truncated" => matched > limit,
          "evidence" => evidence,
          "consolidation" => summarize(evidence)
        }}
@@ -29,7 +41,7 @@ defmodule Jarvis.Core.WorldModel.History do
     end
   end
 
-  defp dated_evidence(ledger, project, from, until_ms) do
+  defp dated_evidence(ledger, project, from, until_ms, include_work \\ true) do
     episodes =
       ledger["episodes"]
       |> Enum.filter(&(&1["project_id"] == project))
@@ -37,8 +49,9 @@ defmodule Jarvis.Core.WorldModel.History do
 
     resources = Resources.rows(ledger, project) |> Enum.flat_map(&Resources.evidence/1)
 
-    (episodes ++
-       ledger["scan_history"] ++ ledger["resource_history"] ++ ledger["work_samples"] ++ resources)
+    work = if include_work, do: ledger["work_samples"], else: []
+
+    (episodes ++ ledger["scan_history"] ++ ledger["resource_history"] ++ work ++ resources)
     |> Enum.filter(fn row ->
       row["project_id"] == project and row["observed_at_ms"] >= from and
         row["observed_at_ms"] < until_ms
@@ -118,10 +131,13 @@ defmodule Jarvis.Core.WorldModel.History do
   end
 
   defp valid_window?(window) do
+    # 256 episodes, 128 scans, 256 resource history and 128 excerpts,
+    # plus the current work capacity. Selection is still capped at six.
     Contract.keys?(window, ~w(from_ms until_ms eligible_at_selection selection)) and
       Contract.utc_ms?(window["from_ms"]) and Contract.utc_ms?(window["until_ms"]) and
       window["from_ms"] < window["until_ms"] and
-      is_integer(window["eligible_at_selection"]) and window["eligible_at_selection"] in 2..768 and
+      is_integer(window["eligible_at_selection"]) and
+      window["eligible_at_selection"] in 2..(768 + Knowledge.work_capacity()) and
       window["selection"] == "newest_fitting_retained_records"
   end
 

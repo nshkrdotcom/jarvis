@@ -1,5 +1,16 @@
 # Jarvis: continuous world-model loop
 
+**Current cross-repository source: D027 consolidated (D026 included).**
+
+[WORK_MEMORY.md](WORK_MEMORY.md) documents the current connected work agent:
+forward and reverse history, cold archive-v3, typed evidence investigation,
+resource memory, local questions/citations/corrections, and verification.
+The earlier portable WM status below is historical. The latest executed
+installed baseline is D025, not D027. D027 is a single cumulative overlay
+against D025; use the Menu Nook integrated qualifier after both commits.
+No separate setup or new grant is required for the existing enrolled profile.
+
+
 Current source contract. Qualification and roadmap: [WORLD_MODEL_STATUS.md](WORLD_MODEL_STATUS.md).
 The world model is maintained knowledge, not a model's conversation or an
 independent database. Native sources remain host-owned; this iteration changes

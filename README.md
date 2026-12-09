@@ -69,6 +69,47 @@ meaningful checkout evidence for its selected background route and recovers
 eligible pending evidence on subsequent authorized operation. Legacy hosts
 that do not configure this source keep their existing activity behavior.
 
+## Longitudinal work memory and assistance
+
+Jarvis maintains a private, evidence-linked history of authorized software
+work. One runtime owns the durable revision, checkout authority, work
+acquisition, investigation receipts, model workers and retained conclusions.
+A cooperating host can supply verified checkout identity, a changed-resource
+manifest, separate staged/unstaged observations, committed pages and executed
+verification receipts. No synthetic activity, idle interval, pin or editor
+selection is needed for checkout learning.
+
+The independent forward frontier is complemented by a restart-safe reverse
+cursor and repair of incomplete retained pages. Missing paths, withheld text,
+rewritten history and explicit forgetting are different states. A bounded
+investigation follows clipped evidence back to its exact authorized resource;
+immutable commits or digest-revalidated working evidence are required. It
+never accepts model-generated commands or paths.
+
+The SQLite store migrates legacy inline, row-v1 and reference-v2 formats
+atomically to archive-v3. Retained originals are indexed independently of
+interpretations; exact frozen references are rehydrated on read. Complete,
+settled historical groups move out of the bounded live ledger without losing
+original IDs, records or ordering. Current and unresolved work remains hot.
+Explicit forgetting removes both hot and cold records and prevents replay of
+forgotten history. Older binaries must not open an archive-v3 profile.
+
+The trusted local host API includes `Jarvis.memory_page/3`,
+`Jarvis.work_evidence/3`, `Jarvis.work_threads/2`, `Jarvis.ask_work/3`,
+`Jarvis.work_answer/3`, and `Jarvis.correct_work/4`, alongside the indexed
+`Jarvis.history/5` API. Questions use bounded retained originals and the
+configured local structured-output route. Answers cite actual originals,
+including historical observations and user corrections, and distinguish
+executed verification from inferred code behavior. A revoked scope or pause
+invalidates access and pending answers. The product host presents questions,
+answers, original evidence, corrections, resource timelines, and unresolved
+investigation receipts.
+
+See [Work memory](docs/WORK_MEMORY.md) for authority, persistence, retrieval,
+limits and the integrated Windows qualification. This consolidated source
+adds the full connected product path; actual runtime, model and Windows gates
+must be established by the qualification run, not inferred from source.
+
 ---
 
 ## License

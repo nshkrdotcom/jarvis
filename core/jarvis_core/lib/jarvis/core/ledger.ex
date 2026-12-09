@@ -34,6 +34,7 @@ defmodule Jarvis.Core.Ledger do
       "checkout_reconciliations" => %{},
       "managed_read_serial" => 0
     })
+    |> Knowledge.normalize()
     |> Intent.normalize()
     |> Resources.normalize()
     |> ResourceHistory.normalize()
@@ -64,7 +65,7 @@ defmodule Jarvis.Core.Ledger do
     Contract.keys?(
       data,
       @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history work_samples checkout_frontiers checkout_progress checkout_reconciliations intent resources resource_history managed_read_serial task_plans acquisition_plans history_schedules)
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history work_samples checkout_frontiers checkout_progress checkout_reconciliations checkout_older checkout_workspace checkout_investigations archive_counts archive_refs memory_corrections intent resources resource_history managed_read_serial task_plans acquisition_plans history_schedules)
     ) and
       data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
       Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and

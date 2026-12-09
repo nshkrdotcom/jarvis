@@ -24,6 +24,10 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> Map.put_new("checkout_frontiers", %{})
     |> Map.put_new("checkout_progress", %{})
     |> Map.put_new("checkout_reconciliations", %{})
+    |> Map.put_new("checkout_older", %{})
+    |> Jarvis.Core.WorldModel.CheckoutWorkspace.normalize()
+    |> Jarvis.Core.WorldModel.Archive.normalize()
+    |> Jarvis.Core.WorldModel.Investigation.normalize()
   end
 
   def valid?(ledger) do
@@ -33,7 +37,11 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     is_map(ledger["checkout_frontiers"]) and
       Enum.all?(ledger["checkout_frontiers"], fn {project, revision} ->
         Map.has_key?(ledger["projects"], project) and Jarvis.Observation.revision?(revision)
-      end) and valid_progress?(ledger) and valid_reconciliations?(ledger) and is_map(rows) and
+      end) and valid_progress?(ledger) and valid_reconciliations?(ledger) and
+      Jarvis.Core.WorldModel.OlderHistory.valid?(ledger) and
+      Jarvis.Core.WorldModel.CheckoutWorkspace.valid?(ledger) and
+      Jarvis.Core.WorldModel.Archive.valid?(ledger) and
+      Jarvis.Core.WorldModel.Investigation.valid?(ledger) and is_map(rows) and
       map_size(rows) <= @limit and
       Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
       is_list(scans) and length(scans) <= @scan_limit and
@@ -72,7 +80,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       end)
   end
 
-  defp valid_record?(id, row) do
+  @doc false
+  def valid_record?(id, row) do
     Contract.keys?(
       if(is_map(row), do: Map.drop(row, ~w(question_answers attempts)), else: row),
       ~w(id project_id context route status created_at_ms settled_at_ms result reason)
@@ -208,7 +217,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     end
   end
 
-  defp valid_evidence?(row, kind) do
+  @doc false
+  def valid_evidence?(row, kind) do
     Contract.keys?(row, ~w(id kind project_id record_id observed_at_ms data)) and
       row["kind"] == kind and Contract.id?(row["project_id"]) and
       Contract.id?(row["record_id"]) and Contract.utc_ms?(row["observed_at_ms"]) and
@@ -341,7 +351,14 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         previous && previous["data"] == sample
       end
 
-    if same_material? do
+    if same_material? and
+         not (source == "checkout" and
+                sample["representation"] != "git_commit" and
+                Jarvis.Core.WorldModel.CheckoutWorkspace.repeat_after_clean?(
+                  ledger,
+                  project,
+                  previous
+                )) do
       ledger
     else
       # Duplicate durable evidence identities are never inserted.
@@ -358,7 +375,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
   def semantic_work?(row) do
     data = row["data"]
 
-    data["representation"] in ~w(git_diff file_excerpt) or
+    data["representation"] in ~w(git_diff file_excerpt git_context) or
       (data["representation"] == "git_commit" and data["coverage"]["included"] > 0)
   end
 
@@ -467,6 +484,37 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       end
 
     {pages, modern, paths, examined, included, withheld}
+  end
+
+  @doc false
+  def complete_commit?(rows) do
+    {_, _, paths, examined, _, _} = path_coverage(rows)
+    is_integer(paths) and examined == paths
+  end
+
+  @doc false
+  def archive_settled?(ledger, anchor) do
+    if semantic_work?(anchor) do
+      {status, _, _} = checkout_decision(ledger, anchor, nil, 0)
+      status in [:accepted, :terminal, :corrected, :ambiguous_context]
+    else
+      true
+    end
+  end
+
+  # An immutable page may be reached again after reconciliation or reverse
+  # traversal. Reuse only a matching position and parent; preserve the original.
+  def record_immutable_page(ledger, project, sample, source, now) do
+    rows = commit_rows(ledger, project, source, sample["commit"])
+    coverage = sample["coverage"]
+
+    exact =
+      Enum.find(rows, fn row ->
+        row["data"]["parent"] == sample["parent"] and
+          row["data"]["coverage"] == coverage
+      end)
+
+    if exact, do: {:ok, ledger}, else: record_checkout_work(ledger, project, sample, source, now)
   end
 
   @doc "Retained gaps only; no authority to discover or replay forgotten commits."
@@ -643,7 +691,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         {:error, :checkout_page_changed}
 
       true ->
-        with {:ok, next} <- record_checkout_work(ledger, project, sample, source, now) do
+        with {:ok, next} <- record_immutable_page(ledger, project, sample, source, now) do
           if Map.get(coverage, "remaining", 0) > 0 do
             page = %{
               "commit" => sample["commit"],
@@ -678,9 +726,18 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         ledger["checkout_frontiers"][project]
 
     cond do
-      data["representation"] != "git_commit" -> 0
-      data["commit"] == target -> 1
-      true -> 2
+      data["representation"] in ["git_diff", "file_excerpt", "git_status"] and
+          latest_work(ledger, project, row["record_id"]) == row ->
+        0
+
+      data["commit"] == target and data["representation"] == "git_commit" ->
+        1
+
+      data["commit"] == target ->
+        2
+
+      true ->
+        3
     end
   end
 
@@ -688,6 +745,19 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     Enum.find(ledger["work_samples"], fn row ->
       row["project_id"] == project and row["record_id"] == resource
     end)
+  end
+
+  def work_context(
+        %{"data" => %{"representation" => "git_context", "anchor_id" => id}} = anchor,
+        ledger
+      ) do
+    original =
+      Enum.find(
+        ledger["work_samples"],
+        &(&1["id"] == id and &1["project_id"] == anchor["project_id"])
+      )
+
+    context("interpret_work", [anchor | List.wrap(original)])
   end
 
   def work_context(anchor, ledger) do
@@ -771,6 +841,16 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   def checkout_context_related?(_), do: false
 
+  defp checkout_related?(
+         %{"data" => %{"representation" => "git_context", "anchor_id" => id}} = anchor,
+         row
+       ),
+       do:
+         row["project_id"] == anchor["project_id"] and row["id"] == id and
+           row["data"]["source_id"] == "checkout"
+
+  defp checkout_related?(_, %{"data" => %{"representation" => "git_context"}}), do: false
+
   defp checkout_related?(anchor, row) do
     a = anchor["data"]
     b = row["data"]
@@ -846,7 +926,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
             Resources.retained?(ledger, e)
 
           "work_sample" ->
-            e in ledger["work_samples"]
+            e in ledger["work_samples"] or
+              get_in(ledger, ["archive_refs", e["id"]]) == e["project_id"]
 
           kind when kind in ~w(resource_focus resource_revision) ->
             e in ledger["resource_history"]
@@ -1146,13 +1227,19 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> update_in(["checkout_frontiers"], &Map.delete(&1, project))
     |> update_in(["checkout_progress"], &Map.delete(&1, project))
     |> update_in(["checkout_reconciliations"], &Map.delete(&1, project))
+    |> update_in(["checkout_older"], &Map.delete(&1, project))
+    |> update_in(["checkout_workspace"], &Map.delete(&1, project))
+    |> Jarvis.Core.WorldModel.Archive.forget(project)
+    |> Jarvis.Core.WorldModel.Investigation.forget(project)
   end
 
   @doc false
   def public_record(ledger, record) do
     case ledger["intent"]["corrections"][record["id"]] do
       nil ->
-        Map.put(record, "basis", "model_interpretation")
+        record
+        |> Map.put("basis", "model_interpretation")
+        |> Map.put("user_correction", ledger["memory_corrections"][record["id"]])
 
       correction ->
         record

@@ -1,5 +1,22 @@
 # Qualification
 
+**Current cross-repository source: D027 consolidated (D026 included).**
+
+[WORK_MEMORY.md](WORK_MEMORY.md) documents the current connected work agent:
+forward and reverse history, cold archive-v3, typed evidence investigation,
+resource memory, local questions/citations/corrections, and verification.
+The earlier portable WM status below is historical. The latest executed
+installed baseline is D025, not D027. D027 is a single cumulative overlay
+against D025; use the Menu Nook integrated qualifier after both commits.
+No separate setup or new grant is required for the existing enrolled profile.
+
+On Windows, from the Menu Nook root, run `scripts/qualify-jarvis-product.ps1
+-Install` after formatting/committing Jarvis and committing Menu Nook. It
+retains the full previous gates and exercises new history, archive,
+investigation and actual local-model recall paths. A private backup precedes
+archive-v3 migration; never use an older executable on the migrated database.
+
+
 WM-04 portable runtime, real Git/SQLite recovery, actual local cognition,
 reviewed synthetic resource acquisition, Hex build and Weld verification
 passed on the user host.

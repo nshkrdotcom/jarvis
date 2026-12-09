@@ -20,7 +20,8 @@ defmodule Jarvis.Diagnostics do
     remaining paths revision previous_revision attempts queue_depth active_count project_count
     chain_count exit_code missing_count evidence_count excluded citation_count min_citation_count unknown_ref_count
     duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count
-    work_count interpretation_count rows_written rows_deleted)a
+    work_count interpretation_count rows_written rows_deleted format_version previous_format reference_count
+    selected_count matched_count cold_work_count cold_interpretation_count archived_count promoted_count)a
   @codes ~w(component operation stage status kind purpose check exception citation_shape comparison_check)a
   @status_codes ~w(running accepted failed cancelled interrupted superseded interpret_work summarize_history
     interpret_episode interpret_resource interpret_scan interpret_intent)

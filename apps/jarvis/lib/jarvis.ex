@@ -25,6 +25,20 @@ defmodule Jarvis do
   @doc "Read the durable committed frontier, in-progress page and retained historical gap projection."
   def checkout_position(server, project), do: call(server, {:checkout_position, project})
 
+  @doc "Read an authorized bounded page of original or interpreted work history. Cursor is an observed time and exact record ID."
+  def memory_page(server, project, opts \\ []), do: call(server, {:memory_page, project, opts})
+  @doc "Read exact original work evidence from the hot or cold store."
+  def work_evidence(server, project, id), do: call(server, {:work_evidence, project, id})
+
+  @doc "Submit an evidence-grounded question across currently granted checkouts. No project pin or arbitrary tools."
+  def ask_work(server, question, owner \\ "local"), do: call(server, {:ask_work, question, owner})
+  def work_answer(server, id, owner \\ "local"), do: call(server, {:work_answer, id, owner})
+  @doc "Retain an explicit user correction without overwriting original model output."
+  def correct_work(server, project, id, text),
+    do: call(server, {:correct_work, project, id, text})
+
+  def work_threads(server, project), do: call(server, {:work_threads, project})
+
   def ingest(server, observation), do: call(server, {:ingest, observation})
   def ingest_batch(server, batch), do: call(server, {:ingest_batch, batch})
   def snapshot(server), do: call(server, :snapshot)

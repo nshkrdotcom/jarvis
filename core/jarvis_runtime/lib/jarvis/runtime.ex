@@ -17,7 +17,8 @@ defmodule Jarvis.Runtime do
     Resumption,
     TaskQuestions,
     TaskSteps,
-    VisualSelection
+    VisualSelection,
+    WorkMemory
   }
 
   alias Jarvis.Cognition.{Request, Route}
@@ -108,6 +109,8 @@ defmodule Jarvis.Runtime do
         active: %{},
         results: %{},
         result_order: [],
+        work_answers: %{},
+        work_answer_order: [],
         review_candidates: %{},
         review_pending: nil,
         background_route: background_route,
@@ -309,13 +312,172 @@ defmodule Jarvis.Runtime do
          %{
            "frontier" => state.ledger["checkout_frontiers"][project],
            "progress" => state.ledger["checkout_progress"][project],
-           "recovery_bases" =>
-             Knowledge.recovery_bases(state.ledger, project, state.world.checkout_source),
+           "older" => Jarvis.Core.WorldModel.OlderHistory.position(state.ledger, project),
+           "workspace" => state.ledger["checkout_workspace"][project],
+           "verification" =>
+             Enum.find(state.ledger["work_samples"], fn row ->
+               row["project_id"] == project and row["data"]["representation"] == "verification" and
+                 row["data"]["commit"] == state.ledger["checkout_frontiers"][project]
+             end),
+           "investigation" => Jarvis.Core.WorldModel.Investigation.next(state.ledger, project),
+           "investigations" => Jarvis.Core.WorldModel.Investigation.status(state.ledger, project),
+           "archive" => Jarvis.Core.WorldModel.Archive.counts(state.ledger, project),
+           "recovery_bases" => recovery_bases(state, project),
            "reconciliation" => state.ledger["checkout_reconciliations"][project],
            "coverage" => checkout_target_coverage(state, project),
            "backfill" =>
              Knowledge.checkout_backfill(state.ledger, project, state.world.checkout_source)
          }}
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:memory_page, project, opts}, _from, state) do
+    reply =
+      with :ok <- memory_scope(state, project),
+           true <-
+             (Keyword.keyword?(opts) and
+                Enum.all?(Keyword.keys(opts), &(&1 in [:kind, :term, :before, :limit]))) ||
+               {:error, :invalid_memory_query},
+           kind = Keyword.get(opts, :kind, "work"),
+           term = Keyword.get(opts, :term, ""),
+           before = Keyword.get(opts, :before),
+           limit = Keyword.get(opts, :limit, 20),
+           true <-
+             (kind in ["work", "interpretation"] and is_binary(term) and byte_size(term) <= 128 and
+                String.valid?(term) and is_integer(limit) and limit in 1..31 and
+                valid_memory_cursor?(before)) || {:error, :invalid_memory_query},
+           {:ok, page} <- memory_page(state, project, kind, term, before, limit) do
+        {:ok, page}
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:work_evidence, project, id}, _from, state) do
+    reply =
+      with :ok <- memory_scope(state, project),
+           true <- Contract.id?(id) || {:error, :invalid_evidence},
+           do: memory_record(state, project, "work", id)
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:work_threads, project}, _from, state) do
+    reply =
+      with :ok <- memory_scope(state, project),
+           {:ok, threads} <- resource_threads(state, project) do
+        {:ok,
+         %{
+           "threads" => threads,
+           "investigations" => WorldModel.Investigation.status(state.ledger, project),
+           "archive" => WorldModel.Archive.counts(state.ledger, project)
+         }}
+      end
+
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:correct_work, project, id, text}, _from, state) do
+    with :ok <- memory_scope(state, project),
+         true <- (Contract.id?(id) and Contract.text?(text, 512)) || {:error, :invalid_correction},
+         {:ok, %{"status" => "accepted"}} <- memory_record(state, project, "interpretation", id) do
+      row = %{"project_id" => project, "text" => text, "at_ms" => state.wall.()}
+      next = put_in(state.ledger, ["memory_corrections", id], row)
+      reply_commit(%{state | work_answers: %{}, work_answer_order: []}, next, :ok)
+    else
+      {:error, _} = error -> {:reply, error, state}
+      _ -> {:reply, {:error, :invalid_correction}, state}
+    end
+  end
+
+  defp dispatch_call({:ask_work, question, owner}, _from, state) do
+    projects = memory_projects(state)
+
+    with :ok <- running(state),
+         true <-
+           (Contract.text?(question, 1024) and Contract.text?(owner, 128)) ||
+             {:error, :invalid_work_question},
+         true <- projects != [] || {:error, :checkout_source_not_authorized},
+         true <-
+           not Enum.any?(state.active, fn {_, entry} -> entry.kind == :work_query end) ||
+             {:error, :work_in_progress},
+         prior =
+           Enum.find_value(state.work_answer_order, fn key ->
+             case state.work_answers[key] do
+               %{
+                 owner: ^owner,
+                 projects: ^projects,
+                 answer: %{"status" => "answered"},
+                 question: previous
+               } ->
+                 previous
+
+               _ ->
+                 nil
+             end
+           end),
+         {:ok, packet} <-
+           memory_packet(state, projects, WorkMemory.retrieval_question(question, prior)) do
+      id = nonce()
+
+      entry = %{
+        kind: :work_query,
+        id: id,
+        project: hd(projects),
+        projects: projects,
+        owner: owner,
+        scope: memory_fence(state),
+        question: question,
+        packet: packet
+      }
+
+      row = %{
+        owner: owner,
+        projects: projects,
+        scope: entry.scope,
+        question: question,
+        answer: %{"status" => "pending"}
+      }
+
+      order = Enum.take([id | state.work_answer_order], 16)
+
+      next = %{
+        state
+        | work_answers: state.work_answers |> Map.put(id, row) |> Map.take(order),
+          work_answer_order: order
+      }
+
+      route = state.routes[state.background_route]
+
+      next =
+        if (packet != [] and route) && route.mode in [:local, :test] && route.structured? &&
+             map_size(state.active) < @max_runs do
+          start_worker(next, entry, @interpret_timeout, fn ->
+            Cognition.answer_work(route, question, packet, prior)
+          end)
+        else
+          settle_worker(next, entry, {:error, :local_answer_unavailable})
+        end
+
+      {:reply, {:ok, id}, next}
+    else
+      {:error, _} = error -> {:reply, error, state}
+      _ -> {:reply, {:error, :work_question_unavailable}, state}
+    end
+  end
+
+  defp dispatch_call({:work_answer, id, owner}, _from, state) do
+    reply =
+      case state.work_answers[id] do
+        %{owner: ^owner, scope: scope, answer: answer} ->
+          if running(state) == :ok and scope == memory_fence(state),
+            do: {:ok, answer},
+            else: {:error, :context_invalidated}
+
+        _ ->
+          {:error, :unknown_work_answer}
       end
 
     {:reply, reply, state}
@@ -650,8 +812,29 @@ defmodule Jarvis.Runtime do
     reply =
       with :ok <- Policy.enrolled(project, state.world.projects),
            true <- state.storage_ok? || {:error, :store_unavailable},
-           {:ok, limit} <- WorldModel.limit(opts) do
-        History.project(state.ledger, project, from, until_ms, limit)
+           {:ok, limit} <- WorldModel.limit(opts),
+           true <- History.valid_range?(from, until_ms) || {:error, :invalid_history_range} do
+        if state.store == Jarvis.Store.SQLite do
+          case Jarvis.Store.SQLite.work_range(
+                 state.store_ref,
+                 state.ledger["revision"],
+                 project,
+                 from,
+                 until_ms,
+                 limit
+               ) do
+            {:ok, :inline} ->
+              History.project(state.ledger, project, from, until_ms, limit)
+
+            {:ok, selection} ->
+              History.project(state.ledger, project, from, until_ms, limit, selection)
+
+            error ->
+              error
+          end
+        else
+          History.project(state.ledger, project, from, until_ms, limit)
+        end
       end
 
     {:reply, reply, state}
@@ -1431,6 +1614,8 @@ defmodule Jarvis.Runtime do
   end
 
   defp dispatch_call({:clear_history, project}, _from, state) do
+    state = %{state | work_answers: %{}, work_answer_order: []}
+
     with :ok <- Policy.enrolled(project, state.world.projects),
          true <- state.world.mode == :paused || {:error, :pause_required} do
       state = invalidate_reviews(state, Map.keys(state.world.streams))
@@ -1450,6 +1635,7 @@ defmodule Jarvis.Runtime do
         |> ResourceHistory.clear(project)
         |> Acquisition.clear(project)
         |> HistorySchedule.clear(project)
+        |> put_in(["checkout_older", project], Jarvis.Core.WorldModel.OlderHistory.forgotten())
 
       # Explicit forgetting also skips the remainder of a partially admitted
       # commit, so already forgotten pages cannot be immediately replayed.
@@ -1478,6 +1664,8 @@ defmodule Jarvis.Runtime do
   end
 
   defp dispatch_call({:forget_project, project}, _from, state) do
+    state = %{state | work_answers: %{}, work_answer_order: []}
+
     with :ok <- Policy.enrolled(project, state.world.projects),
          true <- state.world.mode == :paused || {:error, :pause_required},
          true <-
@@ -1767,6 +1955,186 @@ defmodule Jarvis.Runtime do
   # Admission and confirmation ------------------------------------------------
   defp frame_token(state, project, view),
     do: Contract.digest({:host_frame_v1, state.session, project, view["semantic_revision"]})
+
+  defp resource_threads(state, project) do
+    workspace = state.ledger["checkout_workspace"][project]
+
+    if state.store == Jarvis.Store.SQLite,
+      do:
+        Jarvis.Store.SQLite.resource_threads(
+          state.store_ref,
+          state.ledger["revision"],
+          project,
+          workspace
+        ),
+      else: {:ok, WorkMemory.threads(WorkMemory.hot(state.ledger, project, "work"), workspace)}
+  end
+
+  defp memory_projects(state),
+    do:
+      state.world.checkout_grants
+      |> MapSet.to_list()
+      |> Enum.filter(&MapSet.member?(state.world.projects, &1))
+      |> Enum.sort()
+
+  defp memory_scope(state, project) do
+    with :ok <- running(state),
+         :ok <- Policy.enrolled(project, state.world.projects),
+         true <- project in memory_projects(state) || {:error, :checkout_source_not_authorized},
+         do: :ok
+  end
+
+  defp memory_fence(state),
+    do:
+      {state.session, state.checkout_owner, memory_projects(state), state.background_route,
+       Contract.digest(state.ledger["memory_corrections"]),
+       Contract.digest(
+         state.ledger["checkout_older"]
+         |> Map.filter(fn {_, row} -> row["state"] == "forgotten" end)
+       )}
+
+  defp valid_memory_cursor?(nil), do: true
+  defp valid_memory_cursor?({at, id}), do: Contract.utc_ms?(at) and Contract.id?(id)
+  defp valid_memory_cursor?(_), do: false
+
+  defp memory_record(state, project, kind, id) do
+    case Enum.find(WorkMemory.hot(state.ledger, project, kind), &(&1["id"] == id)) do
+      nil when state.store == Jarvis.Store.SQLite ->
+        case Jarvis.Store.SQLite.cold_record(
+               state.store_ref,
+               state.ledger["revision"],
+               project,
+               kind,
+               id
+             ) do
+          {:ok, row} -> {:ok, row}
+          _ -> {:error, :unknown_evidence}
+        end
+
+      nil ->
+        {:error, :unknown_evidence}
+
+      row ->
+        {:ok, row}
+    end
+  end
+
+  defp memory_page(state, project, kind, term, before, limit) do
+    hot = WorkMemory.hot(state.ledger, project, kind)
+
+    cold =
+      if state.store == Jarvis.Store.SQLite and
+           WorldModel.Archive.counts(state.ledger, project)[kind] > 0 do
+        Jarvis.Store.SQLite.cold_search(
+          state.store_ref,
+          state.ledger["revision"],
+          project,
+          kind,
+          term,
+          before,
+          limit + 1
+        )
+      else
+        {:ok, []}
+      end
+
+    with {:ok, cold} <- cold do
+      page = WorkMemory.page(kind, hot, cold, term, before, limit)
+
+      if kind == "interpretation" do
+        {:ok,
+         Map.update!(page, "records", fn rows ->
+           Enum.map(
+             rows,
+             &Map.put(&1, "user_correction", state.ledger["memory_corrections"][&1["id"]])
+           )
+         end)}
+      else
+        {:ok, page}
+      end
+    end
+  end
+
+  defp memory_packet(state, projects, question) do
+    # A bounded lexical union across every authorized project, then rank by
+    # query terms and observed chronology. Include recent observations as
+    # well as older matches. No arbitrary locator can reach the host.
+    terms = Enum.take(WorkMemory.terms(question), 4)
+
+    result =
+      Enum.reduce_while(projects, {:ok, [], []}, fn project, {:ok, works, interpretations} ->
+        pages =
+          for kind <- ["work", "interpretation"],
+              term <- ["" | terms],
+              do: {kind, memory_page(state, project, kind, term, nil, 8)}
+
+        if Enum.all?(pages, fn {_, result} -> match?({:ok, _}, result) end) do
+          w = for {"work", {:ok, page}} <- pages, row <- page["records"], do: row
+
+          i =
+            for {"interpretation", {:ok, page}} <- pages,
+                row <- page["records"],
+                do: Map.delete(row, "user_correction")
+
+          # Original anchor from a cold accepted context must remain independently
+          # addressable or be explicitly a frozen-only historical observation.
+          originals =
+            i
+            |> Enum.uniq_by(& &1["context"]["anchor_id"])
+            |> Enum.flat_map(fn row ->
+              case WorkMemory.anchor(row) do
+                %{"id" => id} ->
+                  case memory_record(state, project, "work", id) do
+                    {:ok, evidence} -> [evidence]
+                    _ -> []
+                  end
+
+                _ ->
+                  []
+              end
+            end)
+
+          {:cont, {:ok, works ++ w ++ originals, interpretations ++ i}}
+        else
+          {:halt, {:error, :history_recall_unavailable}}
+        end
+      end)
+
+    with {:ok, works, interpretations} <- result do
+      {:ok,
+       WorkMemory.select(
+         WorkMemory.time_filter(works, question, state.wall.()),
+         interpretations,
+         state.ledger["memory_corrections"],
+         question
+       )}
+    end
+  end
+
+  defp cancel_work_queries(state) do
+    fence = memory_fence(state)
+
+    invalid =
+      Enum.filter(state.active, fn {_, entry} ->
+        entry.kind == :work_query and
+          (running(state) != :ok or entry.scope != fence or
+             not Map.has_key?(state.work_answers, entry.id))
+      end)
+
+    Enum.each(invalid, fn {_, entry} -> stop_worker(entry) end)
+
+    answers =
+      Map.filter(state.work_answers, fn {_, row} ->
+        running(state) == :ok and row.scope == fence
+      end)
+
+    %{
+      state
+      | active: Map.drop(state.active, Enum.map(invalid, &elem(&1, 0))),
+        work_answers: answers,
+        work_answer_order: Enum.filter(state.work_answer_order, &Map.has_key?(answers, &1))
+    }
+  end
 
   defp running(%{storage_ok?: false}), do: {:error, :store_unavailable}
   defp running(%{world: %{mode: :paused}}), do: {:error, :paused}
@@ -2552,6 +2920,22 @@ defmodule Jarvis.Runtime do
     end
   end
 
+  defp settle_worker(state, %{kind: :work_query} = entry, result) do
+    if running(state) == :ok and entry.scope == memory_fence(state) and
+         Map.has_key?(state.work_answers, entry.id) do
+      answer =
+        case result do
+          {:ok, answer} -> answer
+          {:error, reason} when is_atom(reason) -> WorkMemory.fallback(entry.packet, reason)
+          _ -> WorkMemory.fallback(entry.packet, :invalid_work_answer)
+        end
+
+      put_in(state, [:work_answers, entry.id, :answer], answer)
+    else
+      state
+    end
+  end
+
   defp settle_worker(state, %{kind: :world_interpretation} = entry, result) do
     {status, value} =
       cond do
@@ -3175,10 +3559,13 @@ defmodule Jarvis.Runtime do
 
   defp ingest_transition(state, batch, now) do
     result =
-      Enum.reduce_while(batch, {:ok, state.world, state.ledger}, fn obs, {:ok, world, ledger} ->
+      Enum.reduce_while(batch, {:ok, state.world, state.ledger, []}, fn obs,
+                                                                        {:ok, world, ledger,
+                                                                         promoted} ->
         with {:ok, next} <- ingest_observation(ledger, world, obs, now),
-             {:ok, updated} <- admit_observation(state, ledger, obs) do
-          {:cont, {:ok, next, updated}}
+             {:ok, restored, moved} <- restore_checkout_group(state, ledger, obs, promoted),
+             {:ok, updated} <- admit_observation(state, restored, obs) do
+          {:cont, {:ok, next, updated, promoted ++ moved}}
         else
           error -> {:halt, error}
         end
@@ -3186,8 +3573,8 @@ defmodule Jarvis.Runtime do
 
     reply =
       case result do
-        {:ok, world, ledger} ->
-          case update_world(state, world, ledger) do
+        {:ok, world, ledger, promoted} ->
+          case update_world(state, world, ledger, promoted) do
             {:ok, next} -> {:reply, :ok, schedule(next)}
             {:error, next} -> {:reply, {:error, :store_write_failed}, next}
           end
@@ -3245,6 +3632,83 @@ defmodule Jarvis.Runtime do
 
     reply
   end
+
+  defp recovery_bases(state, project) do
+    hot = Knowledge.recovery_bases(state.ledger, project, state.world.checkout_source)
+
+    cold =
+      if state.store == Jarvis.Store.SQLite and
+           WorldModel.Archive.counts(state.ledger, project)["work"] > 0 do
+        case Jarvis.Store.SQLite.cold_bases(state.store_ref, state.ledger["revision"], project) do
+          {:ok, rows} -> rows
+          _ -> []
+        end
+      else
+        []
+      end
+
+    Enum.uniq(hot ++ cold)
+  end
+
+  defp restore_checkout_group(
+         state,
+         ledger,
+         %Jarvis.Observation{kind: kind, data: data},
+         promoted
+       )
+       when kind in [:checkout_commit, :checkout_older, :checkout_reconcile] do
+    project = data.project_id
+    commit_id = if kind == :checkout_reconcile, do: data.base, else: data.sample["commit"]
+
+    if state.store == Jarvis.Store.SQLite and
+         WorldModel.Archive.counts(ledger, project)["work"] > 0 and
+         not Enum.any?(promoted, fn {kind, row} ->
+           kind == "work" and row["project_id"] == project and row["data"]["commit"] == commit_id
+         end) do
+      with {:ok, rows} <-
+             Jarvis.Store.SQLite.cold_commit(
+               state.store_ref,
+               state.ledger["revision"],
+               project,
+               commit_id
+             ),
+           true <-
+             length(ledger["work_samples"]) + Enum.count(rows, &(elem(&1, 0) == "work")) <=
+               Knowledge.work_capacity() || {:error, :checkout_history_full},
+           true <-
+             map_size(ledger["world_knowledge"]) +
+               Enum.count(rows, &(elem(&1, 0) == "interpretation")) <=
+               Knowledge.interpretation_capacity() || {:error, :checkout_interpretation_full} do
+        restored = WorldModel.Archive.restore(ledger, rows)
+        # Promoted frozen supporting evidence may still be cold. Check exact
+        # equality before adding a retention reference; old inline-only legacy
+        # copies remain frozen without inventing independently retained rows.
+        refs =
+          Enum.reduce(rows, restored["archive_refs"], fn
+            {"interpretation", row}, refs ->
+              Enum.reduce(row["context"]["evidence"], refs, fn e, acc ->
+                if e["kind"] == "work_sample" and e not in restored["work_samples"] and
+                     Jarvis.Store.SQLite.cold_record(
+                       state.store_ref,
+                       state.ledger["revision"],
+                       project,
+                       "work",
+                       e["id"]
+                     ) == {:ok, e}, do: Map.put(acc, e["id"], project), else: acc
+              end)
+
+            _, refs ->
+              refs
+          end)
+
+        {:ok, Map.put(restored, "archive_refs", refs), rows}
+      end
+    else
+      {:ok, ledger, []}
+    end
+  end
+
+  defp restore_checkout_group(_, ledger, _, _), do: {:ok, ledger, []}
 
   defp admit_observation(state, ledger, %Jarvis.Observation{kind: :work_sample, data: data} = obs) do
     now = state.wall.()
@@ -3312,17 +3776,62 @@ defmodule Jarvis.Runtime do
   defp admit_observation(
          state,
          ledger,
-         %Jarvis.Observation{kind: :checkout_reconcile, data: data} = obs
+         %Jarvis.Observation{kind: :checkout_verification, data: data} = obs
        ) do
-    Knowledge.reconcile_checkout(
+    Knowledge.record_checkout_work(
       ledger,
       data.project_id,
-      data.previous,
-      data.base,
-      data.head,
+      data.sample,
       obs.source_id,
       state.wall.()
     )
+  end
+
+  defp admit_observation(
+         state,
+         ledger,
+         %Jarvis.Observation{kind: :checkout_investigation, data: data} = obs
+       ) do
+    Jarvis.Core.WorldModel.Investigation.admit(ledger, data, obs.source_id, state.wall.())
+  end
+
+  defp admit_observation(state, ledger, %Jarvis.Observation{kind: :checkout_manifest, data: data}) do
+    {:ok, Jarvis.Core.WorldModel.CheckoutWorkspace.admit(ledger, data, state.wall.())}
+  end
+
+  defp admit_observation(
+         state,
+         ledger,
+         %Jarvis.Observation{kind: :checkout_older, data: data} = obs
+       ) do
+    Jarvis.Core.WorldModel.OlderHistory.admit(
+      ledger,
+      data.project_id,
+      data.previous,
+      data.child,
+      data.sample,
+      obs.source_id,
+      state.wall.()
+    )
+  end
+
+  defp admit_observation(
+         state,
+         ledger,
+         %Jarvis.Observation{kind: :checkout_reconcile, data: data} = obs
+       ) do
+    with {:ok, next} <-
+           Knowledge.reconcile_checkout(
+             ledger,
+             data.project_id,
+             data.previous,
+             data.base,
+             data.head,
+             obs.source_id,
+             state.wall.()
+           ) do
+      {:ok, Jarvis.Core.WorldModel.OlderHistory.reconcile(next, data.project_id)}
+    end
   end
 
   defp admit_observation(state, ledger, %Jarvis.Observation{kind: :project_status, data: data}),
@@ -3382,7 +3891,9 @@ defmodule Jarvis.Runtime do
 
   defp update_world(state, world), do: update_world(state, world, state.ledger)
 
-  defp update_world(state, world, base_ledger) do
+  defp update_world(state, world, base_ledger), do: update_world(state, world, base_ledger, [])
+
+  defp update_world(state, world, base_ledger, promoted) do
     new = Enum.take_while(world.episodes, &(&1 not in state.world.episodes))
 
     episodes =
@@ -3429,7 +3940,7 @@ defmodule Jarvis.Runtime do
         Map.put(acc, row["source_id"], row["id"])
       end)
 
-    case commit(%{state | world: world, review_candidates: candidates}, ledger) do
+    case commit(%{state | world: world, review_candidates: candidates}, ledger, promoted) do
       {:ok, next} ->
         next = if broken == [], do: next, else: invalidate_reviews(next, broken)
         if next.storage_ok?, do: {:ok, next}, else: {:error, next}
@@ -3474,10 +3985,11 @@ defmodule Jarvis.Runtime do
     end)
   end
 
-  defp commit(%{storage_ok?: false} = state, _), do: {:error, state}
-  defp commit(%{ledger: current} = state, ledger) when current == ledger, do: {:ok, state}
+  defp commit(state, ledger), do: commit(state, ledger, [])
+  defp commit(%{storage_ok?: false} = state, _, _), do: {:error, state}
+  defp commit(%{ledger: current} = state, ledger, []) when current == ledger, do: {:ok, state}
 
-  defp commit(state, ledger) do
+  defp commit(state, ledger, promoted) do
     ledger = ledger |> Resources.prune() |> ResourceHistory.prune()
 
     ledger =
@@ -3517,13 +4029,32 @@ defmodule Jarvis.Runtime do
         do: HistorySchedule.prune(ledger),
         else: ledger
 
+    {ledger, moved} =
+      if state.store == Jarvis.Store.SQLite do
+        pinned =
+          (state.attention ++ Map.values(state.active))
+          |> Enum.flat_map(fn entry -> get_in(entry, [:context, "evidence"]) || [] end)
+          |> Enum.map(& &1["id"])
+
+        pinned = pinned ++ Enum.map(promoted, fn {_, row} -> row["id"] end)
+        Jarvis.Core.WorldModel.Archive.plan(ledger, pinned)
+      else
+        {ledger, []}
+      end
+
     next = Ledger.bump(ledger)
 
     started = System.monotonic_time(:millisecond)
 
     result =
       if state.store == Jarvis.Store.SQLite do
-        Jarvis.Store.SQLite.save(state.store_ref, state.ledger["revision"], state.ledger, next)
+        Jarvis.Store.SQLite.save(
+          state.store_ref,
+          state.ledger["revision"],
+          state.ledger,
+          next,
+          {moved, promoted}
+        )
       else
         state.store.save(state.store_ref, state.ledger["revision"], next)
       end
@@ -3595,6 +4126,7 @@ defmodule Jarvis.Runtime do
     next =
       next
       |> cancel_attention()
+      |> cancel_work_queries()
       |> settle_pending_work()
       |> collect_attention(before)
       |> collect_checkout_attention()
@@ -3965,9 +4497,7 @@ defmodule Jarvis.Runtime do
           |> Enum.reverse()
           |> Enum.filter(fn row ->
             row["data"]["source_id"] == source and Knowledge.semantic_work?(row) and
-              World.checkout_authorized?(state.world, source, row["project_id"]) and
-              (row["data"]["representation"] == "git_commit" or
-                 Knowledge.latest_work(state.ledger, row["project_id"], row["record_id"]) == row)
+              World.checkout_authorized?(state.world, source, row["project_id"])
           end)
           |> Enum.reject(fn row ->
             Enum.any?(
