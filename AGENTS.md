@@ -238,3 +238,16 @@ report readiness. `report_failed` identifies projection exceptions or exits
 without bodies or messages. `runtime_start_failed` and `store_failure` remain critical
 breadcrumbs. Do not interpret an early HTTP 503 as corruption, silently reset
 the ledger, change grants, or declare readiness from process presence alone.
+
+## D023 — retained checkout evidence pressure
+
+Independent checkout admission is lossless within the existing bounded work-row
+ledger: material admissions at capacity fail with `checkout_history_full`
+rather than evict an older row, including previously interpreted and metadata-only
+rows. Identical observations remain idempotent at capacity. Legacy rolling work
+admission also cannot evict checkout evidence. The limit remains 256 rows;
+retained interpretation records still have their separate existing bounded window.
+Do not increase limits, delete evidence or reset profiles as a substitute for a
+normalized longitudinal archive. Treat capacity exhaustion as explicit storage
+backpressure and preserve the live frontier. The report exposes occupancy;
+`checkout_admission` and `checkout_finished` identify blocked admissions.

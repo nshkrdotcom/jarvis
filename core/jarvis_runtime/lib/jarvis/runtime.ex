@@ -3254,7 +3254,14 @@ defmodule Jarvis.Runtime do
       if obs.source_id == state.world.checkout_source do
         Knowledge.record_checkout_work(ledger, data.project_id, data.sample, obs.source_id, now)
       else
-        {:ok, Knowledge.record_work(ledger, data.project_id, data.sample, obs.source_id, now)}
+        Knowledge.record_legacy_work(
+          ledger,
+          data.project_id,
+          data.sample,
+          obs.source_id,
+          state.world.checkout_source,
+          now
+        )
       end
 
     with {:ok, next} <- result do

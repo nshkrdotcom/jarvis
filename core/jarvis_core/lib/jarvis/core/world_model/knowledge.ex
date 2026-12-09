@@ -320,6 +320,11 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   @doc "Admit a material trusted sample, not every repeated poll."
   def record_work(ledger, project, sample, source, now) do
+    next = append_material_work(ledger, project, sample, source, now)
+    update_in(next, ["work_samples"], &Enum.take(&1, @work_limit))
+  end
+
+  defp append_material_work(ledger, project, sample, source, now) do
     sample = Map.put(sample, "source_id", source)
     previous = latest_work(ledger, project, sample["resource_id"])
 
@@ -339,7 +344,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       if Enum.any?(ledger["work_samples"], &(&1["id"] == evidence["id"])) do
         ledger
       else
-        update_in(ledger, ["work_samples"], &Enum.take([evidence | &1], @work_limit))
+        update_in(ledger, ["work_samples"], &[evidence | &1])
       end
     end
   end
@@ -351,22 +356,26 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       (data["representation"] == "git_commit" and data["coverage"]["included"] > 0)
   end
 
-  # Never advance a frontier by evicting a material commit that has not
-  # reached a terminal interpretation. The host will retry the same page.
+  # Checkout evidence is longitudinal, not a disposable recent-event window.
+  # Stop admission explicitly at the current bounded ledger limit rather than
+  # silently destroying already retained work, even after interpretation.
   def record_checkout_work(ledger, project, sample, source, now) do
+    next = append_material_work(ledger, project, sample, source, now)
+
+    if length(next["work_samples"]) > @work_limit,
+      do: {:error, :checkout_history_full},
+      else: {:ok, next}
+  end
+
+  # Keep the legacy rolling window, but do not let a legacy source evict
+  # independently retained checkout evidence. Reject that admission instead.
+  def record_legacy_work(ledger, project, sample, source, protected_source, now) do
     next = record_work(ledger, project, sample, source, now)
     removed = ledger["work_samples"] -- next["work_samples"]
 
-    blocked =
-      Enum.any?(removed, fn row ->
-        row["data"]["source_id"] == "checkout" and semantic_work?(row) and
-          row["data"]["representation"] == "git_commit" and
-          not Enum.any?(ledger["world_knowledge"], fn {_, entry} ->
-            entry["context"]["anchor_id"] == row["id"] and entry["status"] != "running"
-          end)
-      end)
-
-    if blocked, do: {:error, :checkout_history_full}, else: {:ok, next}
+    if Enum.any?(removed, &(&1["data"]["source_id"] in ["checkout", protected_source])),
+      do: {:error, :checkout_history_full},
+      else: {:ok, next}
   end
 
   @doc "Retained coverage of the in-progress commit, or the completed frontier. Not an ancestry proof."

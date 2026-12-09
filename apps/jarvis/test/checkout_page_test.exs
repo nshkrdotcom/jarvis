@@ -451,4 +451,54 @@ defmodule Jarvis.CheckoutPageTest do
                1_700_000_001_000
              )
   end
+
+  test "full checkout ledger preserves even nonsemantic evidence and accepts duplicates" do
+    alias Jarvis.Core.WorldModel.Knowledge
+    now = 1_700_000_000_000
+    base = Ledger.new()
+
+    oldest =
+      put_in(sample(0, 9, 0), ["coverage"], %{
+        "paths" => 9,
+        "offset" => 0,
+        "examined" => 9,
+        "remaining" => 0,
+        "included" => 0,
+        "withheld" => 9,
+        "partial" => true
+      })
+
+    ledger = Knowledge.record_work(base, "work", oldest, "checkout", now)
+    refute Knowledge.semantic_work?(hd(ledger["work_samples"]))
+    capacity = Knowledge.checkout_backfill(ledger, "work", "checkout")["capacity"]
+
+    ledger =
+      Enum.reduce(1..(capacity - 1), ledger, fn index, acc ->
+        row = sample(0, 9, 0, String.pad_leading(Integer.to_string(index, 16), 40, "0"))
+        {:ok, next} = Knowledge.record_checkout_work(acc, "work", row, "checkout", now + index)
+        next
+      end)
+
+    assert length(ledger["work_samples"]) == capacity
+    assert List.last(ledger["work_samples"])["data"]["commit"] == @commit
+    latest = Map.delete(hd(ledger["work_samples"])["data"], "source_id")
+
+    assert {:ok, ^ledger} =
+             Knowledge.record_checkout_work(ledger, "work", latest, "checkout", now + capacity)
+
+    incoming = sample(0, 9, 0, @next_commit)
+
+    assert {:error, :checkout_history_full} =
+             Knowledge.record_checkout_work(ledger, "work", incoming, "checkout", now + capacity)
+
+    assert {:error, :checkout_history_full} =
+             Knowledge.record_legacy_work(
+               ledger,
+               "work",
+               incoming,
+               "desktop",
+               "checkout",
+               now + capacity
+             )
+  end
 end
