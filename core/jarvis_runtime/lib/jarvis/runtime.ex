@@ -126,7 +126,8 @@ defmodule Jarvis.Runtime do
             component: :runtime,
             revision: next.ledger["revision"],
             project_count: MapSet.size(world.projects),
-            paused: world.mode == :paused
+            status: world.mode,
+            paused: false
           })
 
           {:ok, next |> refresh_models() |> schedule()}
