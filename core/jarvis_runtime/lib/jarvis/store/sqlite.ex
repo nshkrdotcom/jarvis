@@ -1010,17 +1010,26 @@ defmodule Jarvis.Store.SQLite do
     end
   end
 
+  # Never expose a mismatched revision's private header as a read result.
+  defp read_revision(conn, expected) do
+    case read_header(conn) do
+      {:ok, ^expected, _} -> :ok
+      {:ok, _, _} -> {:error, :revision_conflict}
+      {:error, _} = error -> error
+    end
+  end
+
   @doc false
   def cold_record(conn, expected, project, kind, id) when kind in ["work", "interpretation"] do
     transaction(conn, "BEGIN", fn ->
-      with {:ok, ^expected, _} <- read_header(conn), do: archive_lookup(conn, project, kind, id)
+      with :ok <- read_revision(conn, expected), do: archive_lookup(conn, project, kind, id)
     end)
   end
 
   @doc false
   def cold_commit(conn, expected, project, commit) do
     transaction(conn, "BEGIN", fn ->
-      with {:ok, ^expected, _} <- read_header(conn),
+      with :ok <- read_revision(conn, expected),
            {:ok, works} <-
              archive_select(
                conn,
@@ -1048,6 +1057,7 @@ defmodule Jarvis.Store.SQLite do
           end
         end)
       else
+        {:error, :revision_conflict} = error -> error
         _ -> {:error, :archive_invalid}
       end
     end)
@@ -1056,7 +1066,7 @@ defmodule Jarvis.Store.SQLite do
   @doc false
   def cold_bases(conn, expected, project) do
     transaction(conn, "BEGIN", fn ->
-      with {:ok, ^expected, _} <- read_header(conn),
+      with :ok <- read_revision(conn, expected),
            {:ok, stmt} <-
              SQL.prepare(
                conn,
@@ -1087,7 +1097,7 @@ defmodule Jarvis.Store.SQLite do
     {at, id} = before || {253_402_300_799_999, "~"}
 
     transaction(conn, "BEGIN", fn ->
-      with {:ok, ^expected, _} <- read_header(conn) do
+      with :ok <- read_revision(conn, expected) do
         archive_select(
           conn,
           project,
@@ -1188,7 +1198,7 @@ defmodule Jarvis.Store.SQLite do
   @doc false
   def resource_threads(conn, expected, project, workspace) do
     transaction(conn, "BEGIN", fn ->
-      with {:ok, ^expected, _} <- read_header(conn),
+      with :ok <- read_revision(conn, expected),
            {:ok, stmt} <-
              SQL.prepare(
                conn,

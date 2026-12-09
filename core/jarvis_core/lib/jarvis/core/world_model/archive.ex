@@ -18,7 +18,8 @@ defmodule Jarvis.Core.WorldModel.Archive do
       is_map(ledger["memory_corrections"]) and
       Enum.all?(ledger["archive_counts"], fn {project, row} ->
         Map.has_key?(ledger["projects"], project) and Contract.keys?(row, ~w(work interpretation)) and
-          Enum.all?(Map.values(row), &(is_integer(&1) and &1 >= 0)) and Enum.sum(Map.values(row)) > 0
+          Enum.all?(Map.values(row), &(is_integer(&1) and &1 >= 0)) and
+          Enum.sum(Map.values(row)) > 0
       end) and
       map_size(ledger["archive_refs"]) <= Knowledge.interpretation_capacity() * 6 and
       Enum.all?(ledger["archive_refs"], fn {id, project} ->
@@ -31,13 +32,17 @@ defmodule Jarvis.Core.WorldModel.Archive do
       end)
   end
 
-  def counts(ledger, project), do: Map.get(ledger["archive_counts"], project, %{"work" => 0, "interpretation" => 0})
+  def counts(ledger, project),
+    do: Map.get(ledger["archive_counts"], project, %{"work" => 0, "interpretation" => 0})
 
   def forget(ledger, project) do
     ledger
     |> update_in(["archive_counts"], &Map.delete(&1, project))
     |> update_in(["archive_refs"], &Map.reject(&1, fn {_, p} -> p == project end))
-    |> update_in(["memory_corrections"], &Map.reject(&1, fn {_, row} -> row["project_id"] == project end))
+    |> update_in(
+      ["memory_corrections"],
+      &Map.reject(&1, fn {_, row} -> row["project_id"] == project end)
+    )
   end
 
   # Pending and retryable contexts remain hot; cold records are settled.
@@ -45,78 +50,154 @@ defmodule Jarvis.Core.WorldModel.Archive do
   def plan(ledger, pinned \\ [], high \\ @high, low \\ @low) do
     works = ledger["work_samples"]
     records = ledger["world_knowledge"]
+
     if length(works) < high and map_size(records) < high do
       {refresh_refs(ledger), []}
     else
       ledger = OlderHistory.remember(ledger)
       by_anchor = records |> Map.values() |> Enum.group_by(& &1["context"]["anchor_id"])
-      fragment_anchors = for row <- works, row["data"]["representation"] == "git_context", not Knowledge.archive_settled?(ledger, row), do: row["data"]["anchor_id"]
+
+      fragment_anchors =
+        for row <- works,
+            row["data"]["representation"] == "git_context",
+            not Knowledge.archive_settled?(ledger, row),
+            do: row["data"]["anchor_id"]
+
       protected = MapSet.new(pinned ++ fragment_anchors)
       active_plan_ids = JSON.encode!(ledger["acquisition_plans"] || %{})
-      targets = Map.new(ledger["projects"], fn {project, _} ->
-        {project, MapSet.new([ledger["checkout_frontiers"][project], get_in(ledger, ["checkout_progress", project, "commit"])])]}
-      end)
-      latest = works |> Enum.filter(&(&1["data"]["representation"] in ["git_diff", "file_excerpt", "git_status"]))
+
+      targets =
+        Map.new(ledger["projects"], fn {project, _} ->
+          {project,
+           MapSet.new([
+             ledger["checkout_frontiers"][project],
+             get_in(ledger, ["checkout_progress", project, "commit"])
+           ])}
+        end)
+
+      latest =
+        works
+        |> Enum.filter(
+          &(&1["data"]["representation"] in ["git_diff", "file_excerpt", "git_status"])
+        )
         |> Enum.uniq_by(&{&1["project_id"], &1["record_id"]})
-        |> Enum.filter(&CheckoutWorkspace.active?(ledger, &1)) |> Enum.map(& &1["id"]) |> MapSet.new()
-      recent = works |> Enum.group_by(& &1["project_id"]) |> Map.values()
-        |> Enum.flat_map(&Enum.take(&1, 24)) |> Enum.map(& &1["id"]) |> MapSet.new()
+        |> Enum.filter(&CheckoutWorkspace.active?(ledger, &1))
+        |> Enum.map(& &1["id"])
+        |> MapSet.new()
+
+      recent =
+        works
+        |> Enum.group_by(& &1["project_id"])
+        |> Map.values()
+        |> Enum.flat_map(&Enum.take(&1, 24))
+        |> Enum.map(& &1["id"])
+        |> MapSet.new()
+
       wanted = min(@batch, max(length(works) - low, map_size(records) - low))
+
       eligible = fn row ->
         data = row["data"]
         related = Map.get(by_anchor, row["id"], [])
+
         data["source_id"] == "checkout" and not MapSet.member?(protected, row["id"]) and
           not MapSet.member?(latest, row["id"]) and not MapSet.member?(recent, row["id"]) and
-          not (data["representation"] == "git_commit" and MapSet.member?(targets[row["project_id"]], data["commit"])) and
+          not (data["representation"] == "git_commit" and
+                 MapSet.member?(targets[row["project_id"]], data["commit"])) and
           not Jarvis.Core.WorldModel.Investigation.protected?(ledger, row) and
           Knowledge.archive_settled?(ledger, row) and
           Enum.all?(related, fn r ->
             r["context"]["purpose"] == "interpret_work" and r["status"] != "running" and
-              not Map.has_key?(ledger["intent"]["corrections"], r["id"]) and not String.contains?(active_plan_ids, r["id"]) and
+              not Map.has_key?(ledger["intent"]["corrections"], r["id"]) and
+              not String.contains?(active_plan_ids, r["id"]) and
               not Knowledge.checkout_retry_pending?(r)
           end)
       end
+
       # Never strand a prefix or fragment of a retained immutable revision.
       # Move complete commit groups atomically; other observations are individual.
-      groups = Enum.group_by(works, fn row ->
-        if row["data"]["representation"] == "git_commit", do: {row["project_id"], row["data"]["commit"]}, else: row["id"]
-      end)
-      candidates = works |> Enum.reverse() |> Enum.map(fn row ->
-        if row["data"]["representation"] == "git_commit", do: {row["project_id"], row["data"]["commit"]}, else: row["id"]
-      end) |> Enum.uniq() |> Enum.reduce_while([], fn key, acc ->
-        group = Map.fetch!(groups, key)
-        if length(acc) >= wanted do
-          {:halt, acc}
-        else
-          if Enum.all?(group, eligible) and (not is_tuple(key) or Knowledge.complete_commit?(group)), do: {:cont, acc ++ group}, else: {:cont, acc}
-        end
-      end)
+      groups =
+        Enum.group_by(works, fn row ->
+          if row["data"]["representation"] == "git_commit",
+            do: {row["project_id"], row["data"]["commit"]},
+            else: row["id"]
+        end)
+
+      candidates =
+        works
+        |> Enum.reverse()
+        |> Enum.map(fn row ->
+          if row["data"]["representation"] == "git_commit",
+            do: {row["project_id"], row["data"]["commit"]},
+            else: row["id"]
+        end)
+        |> Enum.uniq()
+        |> Enum.reduce_while([], fn key, acc ->
+          group = Map.fetch!(groups, key)
+
+          if length(acc) >= wanted do
+            {:halt, acc}
+          else
+            if Enum.all?(group, eligible) and
+                 (not is_tuple(key) or Knowledge.complete_commit?(group)),
+               do: {:cont, acc ++ group},
+               else: {:cont, acc}
+          end
+        end)
+
       ids = MapSet.new(candidates, & &1["id"])
-      moved = Enum.flat_map(candidates, fn row ->
-        associated = Map.get(by_anchor, row["id"], [])
-        [{"work", row, false} | Enum.map(associated, &{"interpretation", &1, false})]
-      end)
+
+      moved =
+        Enum.flat_map(candidates, fn row ->
+          associated = Map.get(by_anchor, row["id"], [])
+          [{"work", row, false} | Enum.map(associated, &{"interpretation", &1, false})]
+        end)
+
       moved_ids = for {"interpretation", row, _} <- moved, do: row["id"]
-      next = ledger
-        |> update_in(["work_samples"], &Enum.reject(&1, fn row -> MapSet.member?(ids, row["id"]) end))
+
+      next =
+        ledger
+        |> update_in(
+          ["work_samples"],
+          &Enum.reject(&1, fn row -> MapSet.member?(ids, row["id"]) end)
+        )
         |> update_in(["world_knowledge"], &Map.drop(&1, moved_ids))
-      next = Enum.reduce(moved, next, fn {kind, row, _}, acc -> add_count(acc, row["project_id"], kind, 1) end)
-      refs = Enum.reduce(candidates, next["archive_refs"], fn row, acc -> Map.put(acc, row["id"], row["project_id"]) end)
+
+      next =
+        Enum.reduce(moved, next, fn {kind, row, _}, acc ->
+          add_count(acc, row["project_id"], kind, 1)
+        end)
+
+      refs =
+        Enum.reduce(candidates, next["archive_refs"], fn row, acc ->
+          Map.put(acc, row["id"], row["project_id"])
+        end)
+
       next = next |> Map.put("archive_refs", refs) |> refresh_refs()
       {next, moved}
     end
   end
 
   def refresh_refs(ledger) do
-    needed = ledger["world_knowledge"] |> Map.values() |> Enum.flat_map(& &1["context"]["evidence"])
-      |> Enum.map(& &1["id"]) |> MapSet.new()
-    update_in(ledger, ["archive_refs"], &Map.filter(&1, fn {id, _} -> MapSet.member?(needed, id) end))
+    needed =
+      ledger["world_knowledge"]
+      |> Map.values()
+      |> Enum.flat_map(& &1["context"]["evidence"])
+      |> Enum.map(& &1["id"])
+      |> MapSet.new()
+
+    update_in(
+      ledger,
+      ["archive_refs"],
+      &Map.filter(&1, fn {id, _} -> MapSet.member?(needed, id) end)
+    )
   end
 
   def add_count(ledger, project, kind, delta) do
     row = counts(ledger, project)
     row = Map.update!(row, kind, &(&1 + delta))
-    if Enum.sum(Map.values(row)) == 0, do: update_in(ledger, ["archive_counts"], &Map.delete(&1, project)),
+
+    if Enum.sum(Map.values(row)) == 0,
+      do: update_in(ledger, ["archive_counts"], &Map.delete(&1, project)),
       else: put_in(ledger, ["archive_counts", project], row)
   end
 
@@ -125,11 +206,17 @@ defmodule Jarvis.Core.WorldModel.Archive do
     # change of IDs, timestamps, order of frozen citations or attempt budget.
     Enum.reduce(rows, ledger, fn {kind, row}, acc ->
       acc = add_count(acc, row["project_id"], kind, -1)
+
       case kind do
-        "work" -> acc |> update_in(["work_samples"], fn existing ->
-          [row | existing] |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
-        end) |> update_in(["archive_refs"], &Map.delete(&1, row["id"]))
-        "interpretation" -> put_in(acc, ["world_knowledge", row["id"]], row)
+        "work" ->
+          acc
+          |> update_in(["work_samples"], fn existing ->
+            [row | existing] |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
+          end)
+          |> update_in(["archive_refs"], &Map.delete(&1, row["id"]))
+
+        "interpretation" ->
+          put_in(acc, ["world_knowledge", row["id"]], row)
       end
     end)
   end

@@ -382,3 +382,12 @@ execute tools or grant authority. Preserve user corrections separately.
 No source text, raw questions, model outputs or private DB in diagnostics.
 Run the entire integrated Windows qualification with existing strict gates;
 this consolidated source has not yet been executed in the delivery environment.
+
+## Consolidated integration repair
+
+Root `mix format` must succeed before committing; stop on a formatter error.
+Material equality must be boolean even on the first checkout observation;
+a complete clean epoch allows a later identical edit to be retained. Cold
+record, commit, base, search and resource-thread reads must match the
+owner's committed revision and return `:revision_conflict` on mismatch.
+Keep the consolidated migration and regression gates enabled.

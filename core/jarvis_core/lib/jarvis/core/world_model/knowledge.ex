@@ -344,11 +344,19 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     sample = Map.put(sample, "source_id", source)
     previous = latest_work(ledger, project, sample["resource_id"])
 
+    # The first material observation has no previous row. Keep this value
+    # boolean so the clean-epoch predicate never receives nil via strict and.
     same_material? =
-      if is_binary(sample["representation"]) and previous do
-        Map.delete(previous["data"], "scan") == Map.delete(sample, "scan")
-      else
-        previous && previous["data"] == sample
+      case previous do
+        nil ->
+          false
+
+        row ->
+          if is_binary(sample["representation"]) do
+            Map.delete(row["data"], "scan") == Map.delete(sample, "scan")
+          else
+            row["data"] == sample
+          end
       end
 
     if same_material? and

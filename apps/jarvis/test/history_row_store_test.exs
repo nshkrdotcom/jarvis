@@ -87,6 +87,18 @@ defmodule Jarvis.HistoryRowStoreTest do
       assert {:ok, ^original} =
                SQLite.cold_record(db, next["revision"], project, "work", original["id"])
 
+      stale = initial["revision"]
+
+      assert {:error, :revision_conflict} =
+               SQLite.cold_record(db, stale, project, "work", original["id"])
+
+      assert {:error, :revision_conflict} = SQLite.cold_commit(db, stale, project, commit)
+      assert {:error, :revision_conflict} = SQLite.cold_bases(db, stale, project)
+
+      assert {:error, :revision_conflict} =
+               SQLite.cold_search(db, stale, project, "work", "", nil, 10)
+
+      assert {:error, :revision_conflict} = SQLite.resource_threads(db, stale, project, nil)
       assert {:ok, group} = SQLite.cold_commit(db, next["revision"], project, commit)
       assert {"work", original} in group
       assert Enum.any?(group, &(elem(&1, 0) == "interpretation"))

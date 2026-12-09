@@ -140,6 +140,48 @@ defmodule Jarvis.ConsolidatedMemoryTest do
     assert next["checkout_frontiers"]["work"] == @c
   end
 
+  test "first working observation, duplicate polling and clean epoch use boolean deduplication" do
+    ledger = Ledger.new() |> Ledger.enroll("work")
+    text = "+def limit, do: 7\n"
+    digest = hash(text)
+
+    working = %{
+      "application" => nil,
+      "resource_id" => "resource",
+      "label" => "policy.ex",
+      "revision" => digest,
+      "text" => text,
+      "scan" => @facts,
+      "representation" => "git_diff",
+      "complete" => true,
+      "content_sha256" => digest
+    }
+
+    assert {:ok, first} =
+             Knowledge.record_checkout_work(ledger, "work", working, "checkout", @now)
+
+    assert length(first["work_samples"]) == 1
+
+    assert {:ok, ^first} =
+             Knowledge.record_checkout_work(first, "work", working, "checkout", @now + 1)
+
+    clean =
+      CheckoutWorkspace.admit(
+        first,
+        %{project_id: "work", head: @c, resources: [], complete: true},
+        @now + 2
+      )
+
+    assert {:ok, repeated} =
+             Knowledge.record_checkout_work(clean, "work", working, "checkout", @now + 3)
+
+    assert length(repeated["work_samples"]) == 2
+    assert Ledger.valid?(repeated)
+
+    assert {:ok, ^repeated} =
+             Knowledge.record_checkout_work(repeated, "work", working, "checkout", @now + 4)
+  end
+
   test "scope, citations, temporal filtering and clean epoch are explicit" do
     ledger = Ledger.new() |> Ledger.enroll("work")
 

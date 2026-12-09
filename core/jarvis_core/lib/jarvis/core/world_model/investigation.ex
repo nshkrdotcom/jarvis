@@ -201,7 +201,9 @@ defmodule Jarvis.Core.WorldModel.Investigation do
                  :crypto.hash(
                    :sha256,
                    request["id"] <> ":" <> Integer.to_string(request["offset"])
-                 ), case: :lower) and
+                 ),
+                 case: :lower
+               ) and
              (is_nil(request["total"]) or request["total"] == sample["total_bytes"]) and
              (is_nil(request["digest"]) or request["digest"] == sample["content_sha256"]) and
              (is_nil(request["expected_digest"]) or
