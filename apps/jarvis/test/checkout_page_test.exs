@@ -117,7 +117,11 @@ defmodule Jarvis.CheckoutPageTest do
       assert {:ok, %{"frontier" => @commit, "progress" => nil}} =
                Jarvis.checkout_position(server, "work")
 
-      assert {:ok, %{"work_samples" => rows}} = Jarvis.world_model(server, "work")
+      assert {:ok, %{"work_samples" => ids, "evidence" => evidence}} =
+               Jarvis.world_model(server, "work")
+
+      by_id = Map.new(evidence, &{&1["id"], &1})
+      rows = Enum.map(ids, &Map.fetch!(by_id, &1))
       assert Enum.sort(Enum.map(rows, &get_in(&1, ["data", "coverage", "offset"]))) == [0, 4, 8]
       assert :ok = admit(server, gen, 3, sample(0, 4, 5, @next_commit, @commit), @commit)
       assert :ok = Jarvis.configure_checkout(server, [])
