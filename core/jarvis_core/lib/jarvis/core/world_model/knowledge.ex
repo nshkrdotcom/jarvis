@@ -15,6 +15,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> Map.put_new("work_samples", [])
     |> Map.put_new("checkout_frontiers", %{})
     |> Map.put_new("checkout_progress", %{})
+    |> Map.put_new("checkout_reconciliations", %{})
   end
 
   def valid?(ledger) do
@@ -24,7 +25,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     is_map(ledger["checkout_frontiers"]) and
       Enum.all?(ledger["checkout_frontiers"], fn {project, revision} ->
         Map.has_key?(ledger["projects"], project) and Jarvis.Observation.revision?(revision)
-      end) and valid_progress?(ledger) and is_map(rows) and map_size(rows) <= @limit and
+      end) and valid_progress?(ledger) and valid_reconciliations?(ledger) and is_map(rows) and
+      map_size(rows) <= @limit and
       Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
       is_list(scans) and length(scans) <= @scan_limit and
       Enum.all?(scans, &valid_evidence?(&1, "project_scan")) and
@@ -34,6 +36,17 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         valid_evidence?(row, "work_sample") and
           Map.has_key?(ledger["projects"], row["project_id"])
       end) and Enum.uniq_by(ledger["work_samples"], & &1["id"]) == ledger["work_samples"]
+  end
+
+  defp valid_reconciliations?(ledger) do
+    is_map(ledger["checkout_reconciliations"]) and
+      Enum.all?(ledger["checkout_reconciliations"], fn {project, row} ->
+        Map.has_key?(ledger["projects"], project) and
+          Contract.keys?(row, ~w(previous base head at_ms count)) and
+          Enum.all?([row["previous"], row["base"], row["head"]], &Jarvis.Observation.revision?/1) and
+          row["previous"] != row["base"] and row["previous"] != row["head"] and
+          Contract.utc_ms?(row["at_ms"]) and Contract.sequence?(row["count"])
+      end)
   end
 
   defp valid_progress?(ledger) do
@@ -352,6 +365,49 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       end)
 
     if blocked, do: {:error, :checkout_history_full}, else: {:ok, next}
+  end
+
+  @doc "Completed, retained commit identities usable as a verified recovery base."
+  def recovery_bases(ledger, project, source) do
+    ledger["work_samples"]
+    |> Enum.filter(fn row ->
+      data = row["data"]
+
+      row["project_id"] == project and data["source_id"] == source and
+        data["representation"] == "git_commit" and Map.get(data["coverage"], "remaining", 0) == 0
+    end)
+    |> Enum.map(& &1["data"]["commit"])
+    |> Enum.uniq()
+  end
+
+  @doc "Atomically record a trusted chain reconciliation without deleting retained work."
+  def reconcile_checkout(ledger, project, previous, base, head, source, now) do
+    cond do
+      ledger["checkout_frontiers"][project] != previous ->
+        {:error, :checkout_frontier_changed}
+
+      not is_nil(ledger["checkout_progress"][project]) ->
+        {:error, :checkout_page_in_progress}
+
+      base not in recovery_bases(ledger, project, source) ->
+        {:error, :checkout_recovery_base_unretained}
+
+      true ->
+        count = get_in(ledger, ["checkout_reconciliations", project, "count"]) || 0
+
+        row = %{
+          "previous" => previous,
+          "base" => base,
+          "head" => head,
+          "at_ms" => now,
+          "count" => count + 1
+        }
+
+        {:ok,
+         ledger
+         |> put_in(["checkout_reconciliations", project], row)
+         |> put_in(["checkout_frontiers", project], base)}
+    end
   end
 
   @doc "Commit pages and their acquisition position atomically; advance HEAD only on the last page."
@@ -710,6 +766,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> update_in(["work_samples"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
     |> update_in(["checkout_frontiers"], &Map.delete(&1, project))
     |> update_in(["checkout_progress"], &Map.delete(&1, project))
+    |> update_in(["checkout_reconciliations"], &Map.delete(&1, project))
   end
 
   @doc false

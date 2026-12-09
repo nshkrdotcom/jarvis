@@ -34,6 +34,8 @@ defmodule Jarvis.Runtime do
   @attention_cooldown 60_000
   @min_episode_ms 1_000
 
+  alias Jarvis.Diagnostics, as: Trace
+
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   @impl true
@@ -60,8 +62,8 @@ defmodule Jarvis.Runtime do
          background_route = Keyword.get(opts, :background_route),
          :ok <- validate_background_route(routes, background_route),
          {:ok, world} <- World.new(opts),
-         {:ok, store_ref} <- store.open(config),
-         {:ok, ledger} <- store.load(store_ref),
+         {:ok, store_ref} <- startup_step(:store_open, fn -> store.open(config) end),
+         {:ok, ledger} <- startup_step(:store_load, fn -> store.load(store_ref) end),
          true <- Ledger.valid?(ledger),
          ledger = Ledger.normalize(ledger),
          true <- ledger["profile"] in [nil, profile],
@@ -119,12 +121,46 @@ defmodule Jarvis.Runtime do
       }
 
       case commit(state, initial) do
-        {:ok, next} -> {:ok, next |> refresh_models() |> schedule()}
-        {:error, _} -> {:stop, :store_write_failed}
+        {:ok, next} ->
+          Trace.emit(:runtime_started, %{
+            component: :runtime,
+            revision: next.ledger["revision"],
+            project_count: MapSet.size(world.projects),
+            paused: world.mode == :paused
+          })
+
+          {:ok, next |> refresh_models() |> schedule()}
+
+        {:error, _} ->
+          Trace.emit(:runtime_start_failed, %{component: :runtime, reason: :store_write_failed})
+          {:stop, :store_write_failed}
       end
     else
-      _ -> {:stop, :invalid_or_unavailable_configuration}
+      failure ->
+        Trace.emit(
+          :runtime_start_failed,
+          Map.merge(%{component: :runtime}, Trace.outcome(failure))
+        )
+
+        {:stop, :invalid_or_unavailable_configuration}
     end
+  end
+
+  defp startup_step(stage, fun) do
+    result = fun.()
+
+    case result do
+      {:ok, _} ->
+        :ok
+
+      _ ->
+        Trace.emit(
+          :runtime_start_failed,
+          Map.merge(Trace.outcome(result), %{component: :runtime, stage: stage})
+        )
+    end
+
+    result
   end
 
   defp enabled_capabilities(:all), do: {:ok, MapSet.new(Enum.map(Capability.catalog(), & &1.id))}
@@ -163,6 +199,12 @@ defmodule Jarvis.Runtime do
       {:reply, reply, next} = dispatch_call(message, from, state)
       {:reply, reply, after_transition(state, next)}
     else
+      Trace.emit(:checkout_authority, %{
+        component: :runtime,
+        status: :denied,
+        reason: :checkout_owner_required
+      })
+
       {:reply, {:error, :checkout_owner_required}, state}
     end
   end
@@ -201,6 +243,14 @@ defmodule Jarvis.Runtime do
       owner ->
         case World.checkout_grants(state.world, projects, state.clock.()) do
           {:ok, world} ->
+            if world != state.world or is_nil(owner) do
+              Trace.emit(:checkout_authority, %{
+                component: :runtime,
+                status: :configured,
+                project_count: length(projects)
+              })
+            end
+
             owner = owner || {pid, Process.monitor(pid)}
             state = %{state | checkout_owner: owner}
 
@@ -231,7 +281,10 @@ defmodule Jarvis.Runtime do
         {:ok,
          %{
            "frontier" => state.ledger["checkout_frontiers"][project],
-           "progress" => state.ledger["checkout_progress"][project]
+           "progress" => state.ledger["checkout_progress"][project],
+           "recovery_bases" =>
+             Knowledge.recovery_bases(state.ledger, project, state.world.checkout_source),
+           "reconciliation" => state.ledger["checkout_reconciliations"][project]
          }}
       end
 
@@ -1560,11 +1613,22 @@ defmodule Jarvis.Runtime do
         result =
           if state.clock.() >= entry.deadline, do: {:error, :deadline_elapsed}, else: result
 
+        if entry.kind != :world_interpretation do
+          Trace.emit(
+            :worker_finished,
+            Map.merge(
+              worker_trace(entry),
+              Map.merge(Trace.outcome(result), %{stage: :task_return})
+            )
+          )
+        end
+
         {:noreply, defer_work_result(state, entry, result)}
     end
   end
 
   defp dispatch_info({:DOWN, ref, :process, pid, _}, %{checkout_owner: {pid, ref}} = state) do
+    Trace.emit(:checkout_authority, %{component: :runtime, status: :revoked, reason: :owner_down})
     {:ok, world} = World.checkout_grants(state.world, [], state.clock.())
     {_, next} = update_world(%{state | checkout_owner: nil}, world)
     {:noreply, next}
@@ -1644,7 +1708,13 @@ defmodule Jarvis.Runtime do
   end
 
   @impl true
-  def terminate(_, state) do
+  def terminate(reason, state) do
+    Trace.emit(:runtime_stopped, %{
+      component: :runtime,
+      reason: reason,
+      revision: state.ledger["revision"]
+    })
+
     Enum.each(state.active, fn {_, entry} -> Process.exit(entry.task.pid, :kill) end)
     state.store.close(state.store_ref)
     :ok
@@ -2237,24 +2307,97 @@ defmodule Jarvis.Runtime do
 
   # External work: one bounded supervised task per active job ----------------
   defp start_worker(state, entry, timeout, fun) do
+    trace = Trace.trace_id()
+    fields = worker_trace(entry) |> Map.put(:trace, trace)
+    started = System.monotonic_time(:millisecond)
+
+    if entry.kind == :world_interpretation do
+      Trace.emit(
+        :interpretation_started,
+        Map.merge(fields, %{
+          timeout_ms: timeout,
+          attempts: get_in(state.ledger, ["world_knowledge", entry.id, "attempts"]),
+          retry_reason: entry.previous_reason,
+          queue_depth: length(state.attention),
+          active_count: map_size(state.active) + 1
+        })
+      )
+    else
+      Trace.emit(
+        :worker_started,
+        Map.merge(fields, %{timeout_ms: timeout, active_count: map_size(state.active) + 1})
+      )
+    end
+
     task =
       Task.Supervisor.async_nolink(state.workers, fn ->
         Process.flag(:sensitive, true)
 
-        try do
-          fun.()
-        rescue
-          _ -> {:error, :worker_failed}
-        catch
-          _, _ -> {:error, :worker_failed}
-        end
+        Trace.with_context(fields, fn ->
+          try do
+            fun.()
+          rescue
+            error ->
+              Trace.exception(:worker_exception, error, __STACKTRACE__, %{
+                component: :runtime,
+                stage: :task
+              })
+
+              {:error, :worker_failed}
+          catch
+            kind, _ ->
+              Trace.emit(:worker_exception, %{component: :runtime, stage: :task, reason: kind})
+              {:error, :worker_failed}
+          end
+        end)
       end)
 
     timer = Process.send_after(self(), {:deadline, task.ref}, timeout)
-    entry = Map.merge(entry, %{task: task, timer: timer, deadline: state.clock.() + timeout})
+
+    entry =
+      Map.merge(entry, %{
+        task: task,
+        timer: timer,
+        deadline: state.clock.() + timeout,
+        trace: trace,
+        trace_started: started
+      })
+
     %{state | active: Map.put(state.active, task.ref, entry)}
   rescue
-    _ -> settle_worker(state, entry, {:error, :worker_unavailable})
+    error ->
+      Trace.exception(
+        :worker_exception,
+        error,
+        __STACKTRACE__,
+        Map.put(worker_trace(entry), :stage, :launch)
+      )
+
+      settle_worker(state, entry, {:error, :worker_unavailable})
+  end
+
+  defp worker_trace(entry) do
+    context = if entry.kind == :world_interpretation, do: entry.context, else: %{}
+    binding = Map.get(entry, :binding)
+    anchor = Enum.find(context["evidence"] || [], &(&1["id"] == context["anchor_id"])) || %{}
+    data = anchor["data"] || %{}
+
+    %{
+      component: :runtime,
+      commit: data["commit"],
+      resource: data["resource_id"],
+      offset: get_in(data, ["coverage", "offset"]),
+      project: Map.get(entry, :project),
+      kind: Map.get(entry, :kind),
+      context: context["id"],
+      anchor: context["anchor_id"],
+      purpose: context["purpose"],
+      route: Map.get(entry, :route_id),
+      trace: Map.get(entry, :trace),
+      worker_id: Map.get(entry, :id),
+      generation: if(is_tuple(binding) and tuple_size(binding) == 3, do: elem(binding, 1)),
+      evidence_count: length(context["evidence"] || [])
+    }
   end
 
   defp settle_worker(state, %{kind: :scan, id: id, step_id: step_id, project: project}, result) do
@@ -2402,7 +2545,21 @@ defmodule Jarvis.Runtime do
       end
 
     ledger = Knowledge.settle(state.ledger, entry.id, status, value, state.wall.())
-    {_, next} = commit(state, ledger)
+    {persisted, next} = commit(state, ledger)
+
+    Trace.emit(
+      :interpretation_finished,
+      Map.merge(worker_trace(entry), %{
+        status: status,
+        reason: if(status != "accepted", do: value),
+        retained: persisted == :ok,
+        revision: next.ledger["revision"],
+        duration_ms:
+          if(entry[:trace_started], do: System.monotonic_time(:millisecond) - entry.trace_started),
+        attempts: get_in(next.ledger, ["world_knowledge", entry.id, "attempts"])
+      })
+    )
+
     next
   end
 
@@ -2438,6 +2595,11 @@ defmodule Jarvis.Runtime do
         state
 
       {entry, active} ->
+        Trace.emit(
+          :worker_failed,
+          Map.merge(worker_trace(entry), %{reason: reason, status: :failed})
+        )
+
         stop_worker(entry)
         settle_worker(%{state | active: active}, entry, {:error, reason})
     end
@@ -2992,16 +3154,66 @@ defmodule Jarvis.Runtime do
         end
       end)
 
-    case result do
-      {:ok, world, ledger} ->
-        case update_world(state, world, ledger) do
-          {:ok, next} -> {:reply, :ok, schedule(next)}
-          {:error, next} -> {:reply, {:error, :store_write_failed}, next}
+    reply =
+      case result do
+        {:ok, world, ledger} ->
+          case update_world(state, world, ledger) do
+            {:ok, next} -> {:reply, :ok, schedule(next)}
+            {:error, next} -> {:reply, {:error, :store_write_failed}, next}
+          end
+
+        error ->
+          {:reply, error, state}
+      end
+
+    {:reply, outcome, next} = reply
+
+    Enum.each(batch, fn
+      %Jarvis.Observation{source_id: source, kind: kind, data: data} = obs
+      when source == state.world.checkout_source and kind != :heartbeat ->
+        sample = if is_map(data), do: Map.get(data, :sample) || %{}, else: %{}
+        sample = if is_map(sample), do: sample, else: %{}
+        coverage = Map.get(sample, "coverage") || %{}
+        coverage = if is_map(coverage), do: coverage, else: %{}
+
+        Trace.emit(
+          :checkout_admission,
+          Map.merge(Trace.outcome(outcome), %{
+            component: :runtime,
+            kind: kind,
+            project: if(is_map(data), do: Map.get(data, :project_id)),
+            generation: obs.generation,
+            sequence: obs.sequence,
+            commit: Map.get(sample, "commit"),
+            parent: Map.get(sample, "parent"),
+            offset: Map.get(coverage, "offset"),
+            remaining: Map.get(coverage, "remaining"),
+            revision: next.ledger["revision"],
+            frontier: if(is_map(data), do: Map.get(data, :previous)),
+            base: if(is_map(data), do: Map.get(data, :base)),
+            head: if(is_map(data), do: Map.get(data, :head))
+          })
+        )
+
+        if kind == :checkout_reconcile and outcome == :ok do
+          Trace.emit(:history_reconciled, %{
+            component: :runtime,
+            project: data.project_id,
+            frontier: data.previous,
+            base: data.base,
+            head: data.head,
+            generation: obs.generation,
+            sequence: obs.sequence,
+            revision: next.ledger["revision"],
+            retained: true
+          })
         end
 
-      error ->
-        {:reply, error, state}
-    end
+      _ ->
+        :ok
+    end)
+
+    reply
   end
 
   defp admit_observation(state, ledger, %Jarvis.Observation{kind: :work_sample, data: data} = obs) do
@@ -3037,6 +3249,22 @@ defmodule Jarvis.Runtime do
            ) do
       {:ok, admit_project_status(next, data.project_id, data.sample["scan"], now)}
     end
+  end
+
+  defp admit_observation(
+         state,
+         ledger,
+         %Jarvis.Observation{kind: :checkout_reconcile, data: data} = obs
+       ) do
+    Knowledge.reconcile_checkout(
+      ledger,
+      data.project_id,
+      data.previous,
+      data.base,
+      data.head,
+      obs.source_id,
+      state.wall.()
+    )
   end
 
   defp admit_observation(state, ledger, %Jarvis.Observation{kind: :project_status, data: data}),
@@ -3233,15 +3461,42 @@ defmodule Jarvis.Runtime do
 
     next = Ledger.bump(ledger)
 
-    case state.store.save(state.store_ref, state.ledger["revision"], next) do
+    started = System.monotonic_time(:millisecond)
+    result = state.store.save(state.store_ref, state.ledger["revision"], next)
+
+    Trace.emit(
+      :store_save,
+      Map.merge(Trace.outcome(result), %{
+        component: :store,
+        previous_revision: state.ledger["revision"],
+        revision: next["revision"],
+        duration_ms: System.monotonic_time(:millisecond) - started
+      })
+    )
+
+    case result do
       {:ok, store_ref} -> {:ok, %{state | ledger: next, store_ref: store_ref}}
       _ -> storage_failure(state)
     end
   rescue
-    _ -> storage_failure(state)
+    error ->
+      Trace.exception(:store_failure, error, __STACKTRACE__, %{
+        component: :store,
+        revision: state.ledger["revision"]
+      })
+
+      storage_failure(state)
   end
 
   defp storage_failure(state) do
+    Trace.emit(:store_failure, %{
+      component: :store,
+      status: :failed,
+      reason: :store_write_failed,
+      revision: state.ledger["revision"],
+      active_count: map_size(state.active)
+    })
+
     Enum.each(state.active, fn {_, entry} -> stop_worker(entry) end)
 
     {:error,
@@ -3477,7 +3732,20 @@ defmodule Jarvis.Runtime do
           active: Map.drop(state.active, Enum.map(invalid, &elem(&1, 0)))
       }
 
-      {_, next} = commit(next, ledger)
+      {persisted, next} = commit(next, ledger)
+
+      Enum.each(invalid, fn {_, entry} ->
+        Trace.emit(
+          :interpretation_finished,
+          Map.merge(worker_trace(entry), %{
+            status: :cancelled,
+            reason: :context_invalidated,
+            stage: :authority_fence,
+            retained: persisted == :ok
+          })
+        )
+      end)
+
       next
     end
   end
@@ -3603,9 +3871,16 @@ defmodule Jarvis.Runtime do
           |> Enum.uniq_by(& &1.project)
 
         Enum.reduce(candidates, state, fn entry, acc ->
-          if length(acc.attention) < @attention_limit and attention_current?(acc, entry),
-            do: %{acc | attention: acc.attention ++ [entry]},
-            else: acc
+          if length(acc.attention) < @attention_limit and attention_current?(acc, entry) do
+            Trace.emit(
+              :interpretation_queued,
+              Map.put(worker_trace(entry), :queue_depth, length(acc.attention) + 1)
+            )
+
+            %{acc | attention: acc.attention ++ [entry]}
+          else
+            acc
+          end
         end)
       else
         state

@@ -125,6 +125,24 @@ defmodule Jarvis.Cognition do
 
   @doc "Interpret a frozen historical evidence context on an explicit local structured route."
   def interpret(route, context, previous_reason \\ nil) do
+    started = System.monotonic_time(:millisecond)
+    result = interpret_result(route, context, previous_reason)
+
+    Jarvis.Diagnostics.emit(
+      :inference_finished,
+      Map.merge(Jarvis.Diagnostics.outcome(result), %{
+        component: :cognition,
+        context: if(is_map(context), do: Map.get(context, "id")),
+        purpose: if(is_map(context), do: Map.get(context, "purpose")),
+        route: if(is_map(route), do: Map.get(route, :id)),
+        duration_ms: System.monotonic_time(:millisecond) - started
+      })
+    )
+
+    result
+  end
+
+  defp interpret_result(route, context, previous_reason) do
     alias Jarvis.Core.WorldModel.Interpretation
 
     with :ok <- Route.validate(route),
@@ -157,20 +175,23 @@ defmodule Jarvis.Cognition do
              %{role: :user, content: data}
            ]),
          {:ok, response} <-
-           Inference.complete(route.client, messages,
-             max_tokens: 800,
-             temperature: 0,
-             require_local: route.mode == :local,
-             response_format:
-               {:json_schema,
-                %{
-                  name: "jarvis_interpretation",
-                  schema: Interpretation.schema(context),
-                  strict: true
-                }}
-           ),
-         {:ok, value} <- interpretation_data(response),
-         {:ok, result} <- Interpretation.reconcile(context, value) do
+           interpret_step(:provider, fn ->
+             Inference.complete(route.client, messages,
+               max_tokens: 800,
+               temperature: 0,
+               require_local: route.mode == :local,
+               response_format:
+                 {:json_schema,
+                  %{
+                    name: "jarvis_interpretation",
+                    schema: Interpretation.schema(context),
+                    strict: true
+                  }}
+             )
+           end),
+         {:ok, value} <- interpret_step(:decode, fn -> interpretation_data(response) end),
+         {:ok, result} <-
+           interpret_step(:reconcile, fn -> Interpretation.reconcile(context, value) end) do
       {:ok, result}
     else
       {:error, reason} when is_atom(reason) -> {:error, reason}
@@ -178,9 +199,32 @@ defmodule Jarvis.Cognition do
       _ -> {:error, :invalid_interpretation}
     end
   rescue
-    _ -> {:error, :inference_failed}
+    error ->
+      Jarvis.Diagnostics.exception(:worker_exception, error, __STACKTRACE__, %{
+        component: :cognition
+      })
+
+      {:error, :inference_failed}
   catch
-    _, _ -> {:error, :inference_failed}
+    kind, _ ->
+      Jarvis.Diagnostics.emit(:worker_exception, %{component: :cognition, reason: kind})
+      {:error, :inference_failed}
+  end
+
+  defp interpret_step(stage, fun) do
+    started = System.monotonic_time(:millisecond)
+    result = fun.()
+
+    Jarvis.Diagnostics.emit(
+      :inference_finished,
+      Map.merge(Jarvis.Diagnostics.outcome(result), %{
+        component: :cognition,
+        stage: stage,
+        duration_ms: System.monotonic_time(:millisecond) - started
+      })
+    )
+
+    result
   end
 
   defp interpretation_data(%Inference.Response{tool_calls: calls, object: object, text: text})

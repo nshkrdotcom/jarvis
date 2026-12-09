@@ -137,4 +137,71 @@ defmodule Jarvis.CheckoutPageTest do
       GenServer.stop(server)
     end
   end
+
+  test "reconciliation is fenced, retains old work and requires a completed retained base" do
+    replacement = String.duplicate("c", 40)
+    unknown = String.duplicate("d", 40)
+
+    server =
+      start_supervised!(
+        {Jarvis,
+         [sources: ["desktop", "checkout"], checkout_source: "checkout", projects: ["work"]]}
+      )
+
+    gen = connect(server)
+
+    reconcile = fn source, generation, seq, previous, base, head ->
+      Jarvis.ingest(server, %Observation{
+        source_id: source,
+        generation: generation,
+        sequence: seq,
+        kind: :checkout_reconcile,
+        data: %{project_id: "work", previous: previous, base: base, head: head}
+      })
+    end
+
+    assert :ok = admit(server, gen, 1, sample(0, 4, 5))
+    assert :ok = admit(server, gen, 2, sample(4, 4, 1))
+    assert :ok = admit(server, gen, 3, sample(8, 1, 0))
+    assert :ok = admit(server, gen, 4, sample(0, 4, 5, @next_commit, @commit), @commit)
+
+    assert {:error, :checkout_page_in_progress} =
+             reconcile.("checkout", gen, 5, @commit, @next_commit, replacement)
+
+    assert :ok = admit(server, gen, 5, sample(4, 4, 1, @next_commit, @commit), @commit)
+    assert :ok = admit(server, gen, 6, sample(8, 1, 0, @next_commit, @commit), @commit)
+    assert {:ok, %{"work_samples" => before}} = Jarvis.world_model(server, "work")
+
+    assert {:error, :checkout_recovery_base_unretained} =
+             reconcile.("checkout", gen, 7, @next_commit, unknown, replacement)
+
+    assert {:error, :checkout_frontier_changed} =
+             reconcile.("checkout", gen, 7, unknown, @commit, replacement)
+
+    {:ok, desktop} = Jarvis.connect_source(server, "desktop")
+    assert {:error, _} = reconcile.("desktop", desktop, 1, @next_commit, @commit, replacement)
+    assert :ok = reconcile.("checkout", gen, 7, @next_commit, @commit, replacement)
+
+    assert {:ok,
+            %{
+              "frontier" => @commit,
+              "progress" => nil,
+              "reconciliation" => %{
+                "previous" => @next_commit,
+                "base" => @commit,
+                "head" => ^replacement,
+                "count" => 1
+              }
+            }} =
+             Jarvis.checkout_position(server, "work")
+
+    assert {:ok, %{"work_samples" => ^before}} = Jarvis.world_model(server, "work")
+    assert :ok = admit(server, gen, 8, sample(0, 4, 5, replacement, @commit), @commit)
+    assert :ok = admit(server, gen, 9, sample(4, 4, 1, replacement, @commit), @commit)
+    assert :ok = admit(server, gen, 10, sample(8, 1, 0, replacement, @commit), @commit)
+    assert {:ok, ^replacement} = Jarvis.checkout_frontier(server, "work")
+    assert :ok = Jarvis.configure_checkout(server, [])
+    assert {:error, _} = reconcile.("checkout", gen, 11, replacement, @commit, unknown)
+    assert Ledger.valid?(Map.delete(Ledger.new(), "checkout_reconciliations"))
+  end
 end

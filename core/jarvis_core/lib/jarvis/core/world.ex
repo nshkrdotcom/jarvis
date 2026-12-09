@@ -378,6 +378,9 @@ defmodule Jarvis.Core.World do
           %Observation{kind: :heartbeat} ->
             true
 
+          %Observation{kind: :checkout_reconcile, data: data} ->
+            checkout_authorized?(world, source, data.project_id)
+
           %Observation{kind: kind, data: data}
           when kind in [:project_status, :checkout_commit, :work_sample] ->
             checkout_authorized?(world, source, data.project_id) and
@@ -390,7 +393,7 @@ defmodule Jarvis.Core.World do
 
       if contiguous and permitted, do: :ok, else: {:error, :checkout_source_not_authorized}
     else
-      if observation.kind == :checkout_commit,
+      if observation.kind in [:checkout_commit, :checkout_reconcile],
         do: {:error, :checkout_source_not_authorized},
         else: resource_source(stream, observation)
     end

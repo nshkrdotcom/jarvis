@@ -20,6 +20,7 @@ defmodule Jarvis.Observation do
           | :work_sample
           | :project_status
           | :checkout_commit
+          | :checkout_reconcile
   @type t :: %__MODULE__{
           source_id: String.t(),
           generation: String.t(),
@@ -158,6 +159,15 @@ defmodule Jarvis.Observation do
       (is_nil(data.previous) or revision?(data.previous)) and
       (is_nil(data.previous) or data.sample["parent"] == data.previous) and
       data.sample["commit"] != data.previous
+  end
+
+  # A trusted checkout producer has independently observed a different
+  # first-parent chain. This records a retained common base, not new content.
+  defp valid_data?(:checkout_reconcile, data) do
+    Contract.keys?(data, [:project_id, :previous, :base, :head]) and
+      Contract.id?(data.project_id) and
+      Enum.all?([data.previous, data.base, data.head], &revision?/1) and
+      data.previous != data.base and data.previous != data.head
   end
 
   defp valid_data?(:project_status, data) do

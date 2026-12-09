@@ -57,7 +57,7 @@ defmodule Jarvis.Store.SQLite do
   def save(conn, expected, data) do
     payload = JSON.encode!(data)
 
-    with true <- byte_size(payload) <= @max_bytes,
+    with true <- byte_size(payload) <= @max_bytes || {:error, :ledger_size_limit},
          {:ok, :done} <-
            query(
              conn,
@@ -67,7 +67,26 @@ defmodule Jarvis.Store.SQLite do
          {:ok, 1} <- SQL.changes(conn) do
       {:ok, conn}
     else
-      _ -> {:error, :store_write_failed}
+      failure ->
+        {stage, reason} =
+          case failure do
+            {:error, :ledger_size_limit} -> {:encode, :ledger_size_limit}
+            {:ok, n} when is_integer(n) -> {:compare_and_swap, :revision_conflict}
+            {:ok, {:error, _}} -> {:update, :sqlite_step_failed}
+            {:error, _} -> {:update_or_changes, :sqlite_error}
+            _ -> {:update_or_changes, :unexpected_sqlite_result}
+          end
+
+        Jarvis.Diagnostics.emit(:store_failure, %{
+          component: :sqlite,
+          stage: stage,
+          reason: reason,
+          previous_revision: expected,
+          revision: data["revision"],
+          bytes: byte_size(payload)
+        })
+
+        {:error, :store_write_failed}
     end
   end
 
