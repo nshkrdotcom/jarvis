@@ -3520,7 +3520,13 @@ defmodule Jarvis.Runtime do
     next = Ledger.bump(ledger)
 
     started = System.monotonic_time(:millisecond)
-    result = state.store.save(state.store_ref, state.ledger["revision"], next)
+
+    result =
+      if state.store == Jarvis.Store.SQLite do
+        Jarvis.Store.SQLite.save(state.store_ref, state.ledger["revision"], state.ledger, next)
+      else
+        state.store.save(state.store_ref, state.ledger["revision"], next)
+      end
 
     Trace.emit(
       :store_save,

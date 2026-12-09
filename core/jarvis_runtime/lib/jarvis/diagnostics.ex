@@ -9,7 +9,7 @@ defmodule Jarvis.Diagnostics do
 
   @capacity 1024
   @context {__MODULE__, :context}
-  @events ~w(runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure
+  @events ~w(runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure store_history
     checkout_authority checkout_connection checkout_position checkout_started checkout_finished
     checkout_cancelled checkout_admission history_chain history_tip history_policy history_page
     git_command interpretation_queued interpretation_started interpretation_finished interpretation_admission
@@ -19,12 +19,13 @@ defmodule Jarvis.Diagnostics do
   @numbers ~w(duration_ms timeout_ms elapsed_ms sequence count bytes offset examined included withheld
     remaining paths revision previous_revision attempts queue_depth active_count project_count
     chain_count exit_code missing_count evidence_count excluded citation_count min_citation_count unknown_ref_count
-    duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count)a
+    duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count
+    work_count interpretation_count rows_written rows_deleted)a
   @codes ~w(component operation stage status kind purpose check exception citation_shape comparison_check)a
   @status_codes ~w(running accepted failed cancelled interrupted superseded interpret_work summarize_history
     interpret_episode interpret_resource interpret_scan interpret_intent)
   @bools ~w(paused configured complete partial authority retained group_allowed citation_ordered citation_retry
-    comparison_required comparison_present comparison_valid)a
+    comparison_required comparison_present comparison_valid normalized)a
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
 

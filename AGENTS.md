@@ -201,16 +201,16 @@ failures. A missing/orphaned object or policy denial is not a reason to reset
 HEAD. Compare latest forward and repair statuses separately. Repair results
 cannot qualify a stale or blocked live frontier. Never log patches or paths.
 
-The current single-snapshot ledger has interim headroom of 256 work rows
-(previously 64) and the existing 16 MB SQLite payload guard. Optional repair
-is append-only, rejects a full row window and preflights the serialized
-snapshot against 15 MB, reserving 1 MB for live writes/interpretations. These
-are development storage bounds, not the desired lifetime memory contract.
-Ordinary forward retention still has its existing bounded eviction policy;
-older commits not retained, full patch coverage, durable scalable memory,
-and fair long-term semantic retention remain implementation requirements.
-Do not silently discard user data, increase authority, replay forgotten
-history, or declare the product complete on `no_retained_gaps`.
+D025 stores work and interpretation payloads as indexed SQLite rows. The
+remaining metadata snapshot has its own 16 MB bound; optional repair reserves
+1 MB of that budget. Current in-VM ceilings are 1024 work and 1024 interpretation
+records per profile. Checkout material and attempt admission are non-evicting;
+legacy rolling admissions may not evict checkout evidence or attempts. These
+are development bounds, not the desired lifetime memory contract. Older
+never-retained commits, full text, lazy indexed retrieval and fair long-term
+semantic retention remain implementation requirements. Never silently discard
+user data, increase authority, replay forgotten history, or declare the product
+complete on `no_retained_gaps`.
 
 ## Installed startup and report readiness (D022)
 
@@ -256,4 +256,55 @@ backpressure and preserve the live frontier. The report exposes occupancy;
 
 The `checkout_position/2` coverage `page_states` projection is metadata-only and derived from the same durable selection policy as scheduling. An accepted target is counted by exact retained anchor. Outstanding pages report full anchor/candidate/context IDs, page offset, latest per-context durable status, attempt count, allowlisted failure category, start/settle/retry-due timestamps, evidence count, queue/active flags, scheduler availability and cooldown. `ready`, `retry_wait`, `retry_ready`, `recovery_ready`, `running`, `terminal`, `corrected`, `ambiguous_context`, `evidence_expired`, `route_unavailable`, and `interpretation_capacity` are distinct. Attempt rows are not a per-attempt history: retry overwrites the latest outcome of that same context. Do not infer a prior failure from the current category.
 
-A multi-evidence committed page with two exhausted attempts and a last structured validation failure can receive one deterministic anchor-only recovery context, keeping the original context and normal anchor validation. This is a page-local interpretation, not a claim to have understood all supporting history. Never apply this recovery to working comparisons, permanent provider failures, a corrected/running anchor, or ambiguous context sets. Each identity retains its existing two-attempt bound. New checkout interpretation identities block at the current 256-record capacity rather than evict an earlier record; other legacy retention paths and the normalized archive remain separate work. Current working and target-commit pages precede older eligible history within project scheduling. Do not change grants, local model settings or the fixture's semantic requirements. `interpretation_admission` traces safe ledger admission rejections.
+A multi-evidence committed page with two exhausted attempts and a last structured validation failure can receive one deterministic anchor-only recovery context, keeping the original context and normal anchor validation. This is a page-local interpretation, not a claim to have understood all supporting history. Never apply this recovery to working comparisons, permanent provider failures, a corrected/running anchor, or ambiguous context sets. Each identity retains its existing two-attempt bound. New checkout interpretation identities block at the current 1024-record capacity rather than evict an earlier record. D025 also protects those records against unrelated rolling interpretation admissions; lazy archive retrieval remains separate work. Current working and target-commit pages precede older eligible history within project scheduling. Do not change grants, local model settings or the fixture's semantic requirements. `interpretation_admission` traces safe ledger admission rejections.
+
+
+## D025 row-store migration and longitudinal diagnostics
+
+`Jarvis.Store.SQLite` preserves the schema-1 **logical** ledger contract. A new
+physical envelope `jarvis_history_rows_v1` in `jarvis_ledger.payload` holds the
+remaining metadata, the exact newest-first work ID order, and sorted
+interpretation IDs. `jarvis_history_rows` stores each original work row and
+frozen interpretation row by `(kind,id)`, indexed by project. The first
+successful revision write switches an existing inline snapshot to this envelope
+in one `BEGIN IMMEDIATE` transaction. Do not migrate on a read, rebuild IDs,
+re-infer old summaries, or reset the profile. The compare-and-swap revision,
+row inserts/updates/deletes, and envelope update commit or roll back together.
+A legacy snapshot plus nonempty row table, a malformed envelope, missing/extra
+rows or mismatched row identities must fail closed. Opening an empty table alone
+is not a completed migration. `save/4` is the internal single-owner delta path
+using the runtime's last committed logical ledger; `save/3` reconstructs the
+prior state transactionally. No raw SQL errors, row payloads or database paths
+may enter diagnostic output.
+
+`store_history` with `stage=load` records whether the persisted format is
+normalized and both row counts; `stage=migration` establishes the atomic switch;
+`stage=delta` identifies material row updates/deletes. Inspect `revision`,
+`previous_revision`, `work_count`, `interpretation_count`, `rows_written`,
+`rows_deleted`, `bytes` (metadata envelope, not total file size) and `duration_ms`.
+Compare these with the corresponding `store_save` and checkout/interpretation
+settlement. A metadata-only write need not emit `store_history`. Safe failure
+categories distinguish `history_header_invalid`, `history_manifest_mismatch`,
+`history_row_invalid`, `legacy_rows_present`, `ledger_invalid`, row-size and
+row-write/delete failures, revision conflicts, and commit errors. Preserve
+these events in qualification prints. The installed report's work and
+interpretation counts are profile-wide, not per-project totals.
+
+**Rollback boundary:** the old executable must not open a migrated profile;
+the envelope is intentionally invalid to a legacy ledger reader. Qualification
+already makes an ACL-preserving, stopped-provider private backup before
+install. Keep it local. If rollback is necessary, stop both processes and use
+the matching pre-migration executable and pre-migration profile backup as a
+pair; account for newer work before any restore. Do not overwrite the migrated
+profile or request its contents for diagnosis. `secure_delete=ON` and logical
+row deletion are maintained, but WAL, filesystem snapshots and private backups
+are not claimed to be physically erased. Forgetting must delete both kinds of
+rows atomically and retain the existing no-replay frontier semantics.
+
+The current row store is a storage foundation, not a fully lazy archive. It
+still materializes the bounded logical ledger at startup and retains the frozen
+context copies inside interpretation rows. The next storage steps are indexed
+paged retrieval/selection, evidence-reference normalization where lossless,
+and performance and capacity qualification on realistic histories. Never
+substitute a larger limit for those requirements or infer that the current
+history outside retained revisions has been learned.

@@ -3,12 +3,18 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
   alias Jarvis.Contract
   alias Jarvis.Core.WorldModel.{Evidence, History, Intent, Interpretation, Resources}
 
-  @limit 256
+  @limit 1024
   @scan_limit 128
-  # Interim bounded headroom for retained historical page repair. The
-  # single-snapshot store still enforces its independent byte ceiling.
-  @work_limit 256
+  # The row store removes the full-history snapshot byte ceiling. Keep an
+  # explicit bound on the current in-VM projection until indexed paging lands.
+  @work_limit 1024
   @statuses ~w(running accepted failed cancelled interrupted)
+
+  @doc false
+  def work_capacity, do: @work_limit
+
+  @doc false
+  def interpretation_capacity, do: @limit
 
   def normalize(ledger) do
     ledger
@@ -520,6 +526,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       "incomplete_commits" => length(gaps),
       "work_samples" => used,
       "capacity" => @work_limit,
+      "interpretation_count" => map_size(ledger["world_knowledge"]),
+      "interpretation_capacity" => @limit,
       "candidate" => if(status == "pending", do: hd(gaps), else: nil),
       "candidates" => if(status == "pending", do: gaps, else: [])
     }
@@ -1042,26 +1050,23 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       not retained?(ledger, context) ->
         {:error, :evidence_expired}
 
-      not Map.has_key?(rows, id) and map_size(rows) >= @limit and checkout_work_context?(context) ->
-        {:error, :checkout_interpretation_full}
-
       true ->
-        rows = if Map.has_key?(rows, id), do: rows, else: make_room(rows)
+        with {:ok, rows} <- interpretation_room(rows, id, context) do
+          row = %{
+            "id" => id,
+            "project_id" => context["project_id"],
+            "context" => context,
+            "route" => %{"id" => route.id, "model" => route.client.model},
+            "status" => "running",
+            "created_at_ms" => now,
+            "settled_at_ms" => nil,
+            "result" => nil,
+            "reason" => nil,
+            "attempts" => if(rows[id], do: Map.get(rows[id], "attempts", 1) + 1, else: 1)
+          }
 
-        row = %{
-          "id" => id,
-          "project_id" => context["project_id"],
-          "context" => context,
-          "route" => %{"id" => route.id, "model" => route.client.model},
-          "status" => "running",
-          "created_at_ms" => now,
-          "settled_at_ms" => nil,
-          "result" => nil,
-          "reason" => nil,
-          "attempts" => if(rows[id], do: Map.get(rows[id], "attempts", 1) + 1, else: 1)
-        }
-
-        {:ok, Map.put(ledger, "world_knowledge", Map.put(rows, id, row))}
+          {:ok, Map.put(ledger, "world_knowledge", Map.put(rows, id, row))}
+        end
     end
   end
 
@@ -1070,17 +1075,29 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       get_in(context, ["evidence", Access.at(0), "data", "source_id"]) == "checkout"
   end
 
-  # Only one automatic interpretation runs at a time. Evict the oldest
-  # terminal record when the bounded retained knowledge window is full.
-  defp make_room(rows) when map_size(rows) < @limit, do: rows
+  # Checkout attempts, including failed contexts and corrections, cannot be
+  # displaced by unrelated rolling interpretation admissions.
+  defp interpretation_room(rows, id, context) do
+    cond do
+      Map.has_key?(rows, id) or map_size(rows) < @limit ->
+        {:ok, rows}
 
-  defp make_room(rows) do
-    {id, _} =
-      rows
-      |> Enum.reject(fn {_, row} -> row["status"] == "running" end)
-      |> Enum.min_by(fn {id, row} -> {row["created_at_ms"], id} end)
+      checkout_work_context?(context) ->
+        {:error, :checkout_interpretation_full}
 
-    Map.delete(rows, id)
+      true ->
+        candidate =
+          rows
+          |> Enum.reject(fn {_, row} ->
+            row["status"] == "running" or checkout_work_context?(row["context"])
+          end)
+          |> Enum.min_by(fn {key, row} -> {row["created_at_ms"], key} end, fn -> nil end)
+
+        case candidate do
+          {key, _} -> {:ok, Map.delete(rows, key)}
+          nil -> {:error, :checkout_interpretation_full}
+        end
+    end
   end
 
   def settle(ledger, id, status, value, now) do

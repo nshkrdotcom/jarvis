@@ -455,9 +455,10 @@ defmodule Jarvis.CheckoutContextTest do
 
   test "new checkout interpretation refuses capacity rather than evicting earlier attempts" do
     ledger = Ledger.new() |> Ledger.enroll("work")
+    capacity = Knowledge.interpretation_capacity()
 
     ledger =
-      Enum.reduce(1..256, ledger, fn i, acc ->
+      Enum.reduce(1..capacity, ledger, fn i, acc ->
         revision = Base.encode16(:crypto.hash(:sha, Integer.to_string(i)), case: :lower)
         {acc, row} = append(acc, commit(revision, nil, "file_#{i}.ex", "+value #{i}\n"), @now + i)
         context = Knowledge.work_context(row, acc)
@@ -473,7 +474,21 @@ defmodule Jarvis.CheckoutContextTest do
     assert {:error, :checkout_interpretation_full} =
              Knowledge.start(ledger, extra, route(), @now + 300)
 
-    assert map_size(ledger["world_knowledge"]) == 256
+    assert map_size(ledger["world_knowledge"]) == capacity
+    # An unrelated rolling scan cannot evict a protected checkout attempt.
+    scanned =
+      Knowledge.record_scan(
+        ledger,
+        "work",
+        Map.put(@facts, "scanned_at_ms", @now + capacity),
+        nil
+      )
+
+    scan = Knowledge.scan_context(hd(scanned["scan_history"]), scanned["scan_history"])
+
+    assert {:error, :checkout_interpretation_full} =
+             Knowledge.start(scanned, scan, route(), @now + capacity)
+
     assert Ledger.valid?(ledger)
   end
 end

@@ -412,7 +412,7 @@ defmodule Jarvis.CheckoutPageTest do
     end
   end
 
-  test "optional SQLite backfill reserves snapshot headroom" do
+  test "optional SQLite backfill reserves metadata snapshot headroom" do
     assert SQLite.backfill_fits?(%{"sample" => "small"})
     refute SQLite.backfill_fits?(%{"sample" => String.duplicate("x", 15_000_000)})
   end
