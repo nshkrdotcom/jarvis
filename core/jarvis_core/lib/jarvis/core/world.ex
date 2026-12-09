@@ -339,8 +339,8 @@ defmodule Jarvis.Core.World do
     if sequence == s.last_sequence + 1 and s.session == :active and s.engaged == true and
          s.project_id == data.project_id and
          (kind != :work_sample or s.application == data.sample["application"]),
-      do: :ok,
-      else: {:error, :work_source_not_active}
+       do: :ok,
+       else: {:error, :work_source_not_active}
   end
 
   defp resource_source(_, _), do: :ok

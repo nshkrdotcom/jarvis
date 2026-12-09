@@ -10,7 +10,15 @@ defmodule Jarvis.Observation do
   @enforce_keys [:source_id, :generation, :sequence, :kind, :data]
   defstruct @enforce_keys
 
-  @type kind :: :session | :workspace | :activity | :heartbeat | :resource | :application | :work_sample | :project_status
+  @type kind ::
+          :session
+          | :workspace
+          | :activity
+          | :heartbeat
+          | :resource
+          | :application
+          | :work_sample
+          | :project_status
   @type t :: %__MODULE__{
           source_id: String.t(),
           generation: String.t(),
@@ -37,7 +45,10 @@ defmodule Jarvis.Observation do
   def work_sample?(sample) do
     work_representation?(sample) and Contract.id?(sample["resource_id"]) and
       Contract.text?(sample["label"], 128) and
-      Contract.text?(sample["text"], if(Map.has_key?(sample, "representation"), do: 4096, else: 2048)) and
+      Contract.text?(
+        sample["text"],
+        if(Map.has_key?(sample, "representation"), do: 4096, else: 2048)
+      ) and
       sample["revision"] == Base.encode16(:crypto.hash(:sha256, sample["text"]), case: :lower) and
       valid_scan?(sample["scan"])
   end
@@ -47,7 +58,10 @@ defmodule Jarvis.Observation do
   defp work_representation?(sample) do
     (Contract.keys?(sample, ~w(application resource_id label revision text scan)) and
        application?(sample["application"])) or
-      (Contract.keys?(sample, ~w(application resource_id label revision text scan representation complete content_sha256)) and
+      (Contract.keys?(
+         sample,
+         ~w(application resource_id label revision text scan representation complete content_sha256)
+       ) and
          is_nil(sample["application"]) and
          sample["representation"] in ~w(git_diff file_excerpt git_status) and
          is_boolean(sample["complete"]) and
@@ -96,7 +110,8 @@ defmodule Jarvis.Observation do
   end
 
   defp valid_data?(:project_status, data) do
-    Contract.keys?(data, [:project_id, :facts]) and Contract.id?(data.project_id) and valid_scan?(data.facts)
+    Contract.keys?(data, [:project_id, :facts]) and Contract.id?(data.project_id) and
+      valid_scan?(data.facts)
   end
 
   defp valid_data?(:heartbeat, data), do: Contract.keys?(data, [])

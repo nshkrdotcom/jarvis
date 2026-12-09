@@ -346,7 +346,18 @@ defmodule Jarvis.Runtime do
     reply = %{
       "background_route" => state.background_route,
       "pending" => Enum.map(state.attention, &attention_public/1),
-      "active" => active ++ if(state.work_result, do: [Map.put(attention_public(state.work_result.entry), "stage", "awaiting_source_confirmation")], else: []),
+      "active" =>
+        active ++
+          if(state.work_result,
+            do: [
+              Map.put(
+                attention_public(state.work_result.entry),
+                "stage",
+                "awaiting_source_confirmation"
+              )
+            ],
+            else: []
+          ),
       "dropped" => state.attention_dropped,
       "retained_interpretations" => map_size(state.ledger["world_knowledge"]),
       "history_schedules" =>
@@ -1474,13 +1485,26 @@ defmodule Jarvis.Runtime do
 
   defp dispatch_info(_, state), do: {:noreply, state}
 
-  defp defer_work_result(state, %{kind: :world_interpretation,
-         context: %{"purpose" => "interpret_work"}, binding: {source, _, _}} = entry, {:ok, _} = result) do
+  defp defer_work_result(
+         state,
+         %{
+           kind: :world_interpretation,
+           context: %{"purpose" => "interpret_work"},
+           binding: {source, _, _}
+         } = entry,
+         {:ok, _} = result
+       ) do
     if attention_current?(state, entry) do
       # Require an observation admitted AFTER the model returned. A native
       # pause/disconnect before that confirmation cannot accept late output.
-      %{state | work_result: %{entry: entry, result: result,
-        sequence: state.world.streams[source].last_sequence}}
+      %{
+        state
+        | work_result: %{
+            entry: entry,
+            result: result,
+            sequence: state.world.streams[source].last_sequence
+          }
+      }
     else
       settle_worker(state, entry, result)
     end
@@ -1493,6 +1517,7 @@ defmodule Jarvis.Runtime do
   defp settle_pending_work(%{work_result: pending} = state) do
     entry = pending.entry
     {source, _, _} = entry.binding
+
     cond do
       not attention_current?(state, entry) ->
         settle_worker(%{state | work_result: nil}, entry, {:error, :context_invalidated})
@@ -1503,7 +1528,8 @@ defmodule Jarvis.Runtime do
       state.world.streams[source].last_sequence > pending.sequence ->
         settle_worker(%{state | work_result: nil}, entry, pending.result)
 
-      true -> state
+      true ->
+        state
     end
   end
 
@@ -2843,6 +2869,7 @@ defmodule Jarvis.Runtime do
 
   defp admit_project_status(ledger, project, facts, now) do
     scan = get_in(ledger, ["projects", project, "scan"])
+
     if is_nil(scan) or Map.delete(scan, "scanned_at_ms") != facts or
          get_in(ledger, ["projects", project, "scan_stale"]) or
          now - scan["scanned_at_ms"] >= 60_000 do
@@ -2862,8 +2889,22 @@ defmodule Jarvis.Runtime do
               case obs do
                 %Jarvis.Observation{kind: :work_sample, data: data} ->
                   now_wall = state.wall.()
-                  next_ledger = Knowledge.record_work(ledger, data.project_id, data.sample, obs.source_id, now_wall)
-                  admit_project_status(next_ledger, data.project_id, data.sample["scan"], now_wall)
+
+                  next_ledger =
+                    Knowledge.record_work(
+                      ledger,
+                      data.project_id,
+                      data.sample,
+                      obs.source_id,
+                      now_wall
+                    )
+
+                  admit_project_status(
+                    next_ledger,
+                    data.project_id,
+                    data.sample["scan"],
+                    now_wall
+                  )
 
                 %Jarvis.Observation{kind: :project_status, data: data} ->
                   admit_project_status(ledger, data.project_id, data.facts, state.wall.())
@@ -3203,15 +3244,23 @@ defmodule Jarvis.Runtime do
       periodic_current?(state, entry) and work_current?(state, entry)
   end
 
-  defp work_current?(state, %{context: %{"purpose" => "interpret_work", "evidence" => [anchor | _]},
-         binding: {source, _, _}} = entry) do
+  defp work_current?(
+         state,
+         %{
+           context: %{"purpose" => "interpret_work", "evidence" => [anchor | _]},
+           binding: {source, _, _}
+         } = entry
+       ) do
     # Foreground is a sampled historical observation, not ongoing authority.
     # Newer evidence supersedes it; disconnect/pause/route changes are checked
     # separately by the generation, session and background route guards.
     source == anchor["data"]["source_id"] and
       not is_nil(state.world.streams[source]) and
       state.world.streams[source].project_id in [nil, anchor["project_id"]] and
-      not Map.has_key?(state.ledger["intent"]["corrections"], get_in(entry.context, ["prior_interpretation", "id"])) and
+      not Map.has_key?(
+        state.ledger["intent"]["corrections"],
+        get_in(entry.context, ["prior_interpretation", "id"])
+      ) and
       Knowledge.latest_work(state.ledger, anchor["project_id"], anchor["record_id"]) == anchor
   end
 
@@ -3309,9 +3358,13 @@ defmodule Jarvis.Runtime do
             do: attention_entry(state, Knowledge.episode_context(row), binding)
 
       old_work = MapSet.new(before.ledger["work_samples"], & &1["id"])
+
       new_work_projects =
-        for row <- state.ledger["work_samples"], not MapSet.member?(old_work, row["id"]),
-          into: MapSet.new(), do: row["project_id"]
+        for row <- state.ledger["work_samples"],
+            not MapSet.member?(old_work, row["id"]),
+            into: MapSet.new(),
+            do: row["project_id"]
+
       old_scans = MapSet.new(before.ledger["scan_history"], & &1["id"])
 
       scans =
@@ -3339,7 +3392,8 @@ defmodule Jarvis.Runtime do
             source = row["data"]["source_id"],
             stream = state.world.streams[source],
             not is_nil(stream),
-            stream.project_id == row["project_id"] and stream.application == row["data"]["application"],
+            stream.project_id == row["project_id"] and
+              stream.application == row["data"]["application"],
             stream.session == :active and stream.engaged == true,
             binding = {source, stream.generation, stream.missing},
             binding_current?(state, binding),
@@ -3383,16 +3437,21 @@ defmodule Jarvis.Runtime do
 
   defp attention_coalesce_key(
          %{context: %{"purpose" => purpose, "evidence" => [anchor | _]}} = entry
-       ) when purpose in ["interpret_resource", "interpret_work"],
+       )
+       when purpose in ["interpret_resource", "interpret_work"],
        do: {entry.project, purpose, anchor["record_id"]}
 
   defp attention_coalesce_key(entry), do: attention_key(entry)
 
   defp attention_delay(state, entry, now) do
     case state.attention_last[attention_key(entry)] do
-      nil -> 0
+      nil ->
+        0
+
       last ->
-        cooldown = if entry.context["purpose"] == "interpret_work", do: 5_000, else: @attention_cooldown
+        cooldown =
+          if entry.context["purpose"] == "interpret_work", do: 5_000, else: @attention_cooldown
+
         max(0, last + cooldown - now)
     end
   end

@@ -32,7 +32,12 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
 
   @doc "Restrict citations to the evidence actually supplied to this request."
   def schema(context),
-    do: schema_for(Map.keys(reference_map(context)) |> Enum.sort(), summary_min(context), required_refs(context))
+    do:
+      schema_for(
+        Map.keys(reference_map(context)) |> Enum.sort(),
+        summary_min(context),
+        required_refs(context)
+      )
 
   defp summary_min(%{"purpose" => "summarize_history"}), do: 2
   defp summary_min(%{"purpose" => "interpret_work", "evidence" => [_, _ | _]}), do: 2
@@ -41,7 +46,8 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
   defp required_refs(%{"purpose" => "interpret_work", "evidence" => [_, _ | _]}), do: ~w(e1 e2)
   defp required_refs(_), do: ["e1"]
 
-  defp required_ids(context), do: Enum.map(required_refs(context), &Map.fetch!(reference_map(context), &1))
+  defp required_ids(context),
+    do: Enum.map(required_refs(context), &Map.fetch!(reference_map(context), &1))
 
   defp schema_for(refs, minimum, required) do
     item = %{
@@ -142,8 +148,10 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
 
     if prior = context["prior_interpretation"] do
       refs = Map.new(reference_map(context), fn {ref, id} -> {id, ref} end)
+
       Map.put(input, "prior_interpretation", %{
-        "basis" => "model_interpretation", "model" => prior["model"],
+        "basis" => "model_interpretation",
+        "model" => prior["model"],
         "text" => prior["summary"]["text"],
         "evidence_refs" => Enum.map(prior["summary"]["evidence_ids"], &Map.fetch!(refs, &1))
       })
