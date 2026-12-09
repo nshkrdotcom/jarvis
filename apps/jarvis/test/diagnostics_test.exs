@@ -70,4 +70,43 @@ defmodule Jarvis.DiagnosticsTest do
     assert Enum.map(rows, & &1["seq"]) == Enum.to_list(177..1200)
     assert %{"omitted_by_limit" => 1022, "events" => [_, _]} = Trace.snapshot(2)
   end
+
+  test "citation trace records masks and exact retry category without returned text" do
+    start_supervised!(Trace)
+    Trace.emit(:interpretation_started, %{retry_reason: "invalid_interpretation_anchor"})
+
+    Trace.emit(:citation_validation, %{
+      component: :cognition,
+      status: :error,
+      reason: :invalid_interpretation_anchor,
+      citation_shape: :string,
+      required_ref_mask: 3,
+      returned_ref_mask: 5,
+      missing_ref_mask: 2,
+      citation_count: 2,
+      unknown_ref_count: 0,
+      duplicate_ref_count: 0,
+      allowed_group_count: 2,
+      group_allowed: false,
+      citation_ordered: true,
+      citation_retry: false,
+      text: "PRIVATE-MARKER",
+      evidence_refs: "PRIVATE-MARKER"
+    })
+
+    assert %{"events" => [start, validation]} = snapshot = Trace.snapshot()
+    assert start["retry_reason"] == "invalid_interpretation_anchor"
+
+    assert %{
+             "event" => "citation_validation",
+             "required_ref_mask" => 3,
+             "returned_ref_mask" => 5,
+             "missing_ref_mask" => 2,
+             "group_allowed" => false,
+             "citation_shape" => "string",
+             "reason" => "invalid_interpretation_anchor"
+           } = validation
+
+    refute JSON.encode!(snapshot) =~ "PRIVATE-MARKER"
+  end
 end

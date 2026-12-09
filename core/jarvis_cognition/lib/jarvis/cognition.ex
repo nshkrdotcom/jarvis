@@ -158,7 +158,7 @@ defmodule Jarvis.Cognition do
                 :response_format_json_schema
               )) ||
              {:error, :structured_output_unavailable},
-         data = JSON.encode!(Interpretation.model_input(context)),
+         data = JSON.encode!(Interpretation.model_input(context, previous_reason)),
          true <-
            byte_size(data) <=
              if(context["purpose"] in ~w(interpret_work summarize_history),
@@ -184,14 +184,20 @@ defmodule Jarvis.Cognition do
                  {:json_schema,
                   %{
                     name: "jarvis_interpretation",
-                    schema: Interpretation.schema(context),
+                    schema: Interpretation.schema(context, previous_reason),
                     strict: true
                   }}
              )
            end),
          {:ok, value} <- interpret_step(:decode, fn -> interpretation_data(response) end),
          {:ok, result} <-
-           interpret_step(:reconcile, fn -> Interpretation.reconcile(context, value) end) do
+           interpret_step(:reconcile, fn ->
+             result = Interpretation.reconcile(context, value, previous_reason)
+
+             trace_citations(context, value, previous_reason, result)
+
+             result
+           end) do
       {:ok, result}
     else
       {:error, reason} when is_atom(reason) -> {:error, reason}
@@ -209,6 +215,23 @@ defmodule Jarvis.Cognition do
     kind, _ ->
       Jarvis.Diagnostics.emit(:worker_exception, %{component: :cognition, reason: kind})
       {:error, :inference_failed}
+  end
+
+  # Diagnostics must never change a validation result, even if a malformed
+  # completion or an unavailable trace owner prevents metadata collection.
+  defp trace_citations(context, value, previous_reason, result) do
+    alias Jarvis.Core.WorldModel.Interpretation
+
+    Jarvis.Diagnostics.emit(
+      :citation_validation,
+      Interpretation.citation_metadata(context, value, previous_reason)
+      |> Map.merge(Jarvis.Diagnostics.outcome(result))
+      |> Map.put(:component, :cognition)
+    )
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
   end
 
   defp interpret_step(stage, fun) do

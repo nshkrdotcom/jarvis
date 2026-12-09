@@ -13,16 +13,17 @@ defmodule Jarvis.Diagnostics do
     checkout_authority checkout_connection checkout_position checkout_started checkout_finished
     checkout_cancelled checkout_admission history_chain history_tip history_policy history_page
     git_command interpretation_queued interpretation_started interpretation_finished
-    inference_finished worker_started worker_finished worker_exception worker_failed history_reconciled)a
+    inference_finished citation_validation worker_started worker_finished worker_exception worker_failed history_reconciled)a
   @ids ~w(project trace generation context anchor commit parent frontier head first_commit first_parent
     last_commit base route resource worker_id)a
   @numbers ~w(duration_ms timeout_ms elapsed_ms sequence count bytes offset examined included withheld
     remaining paths revision previous_revision attempts queue_depth active_count project_count
-    chain_count exit_code missing_count evidence_count excluded)a
-  @codes ~w(component operation stage status kind purpose check exception)a
+    chain_count exit_code missing_count evidence_count excluded citation_count min_citation_count unknown_ref_count
+    duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count)a
+  @codes ~w(component operation stage status kind purpose check exception citation_shape)a
   @status_codes ~w(running accepted failed cancelled interrupted superseded interpret_work summarize_history
     interpret_episode interpret_resource interpret_scan interpret_intent)
-  @bools ~w(paused configured complete partial authority retained)a
+  @bools ~w(paused configured complete partial authority retained group_allowed citation_ordered citation_retry)a
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
 
@@ -336,7 +337,8 @@ defmodule Jarvis.Diagnostics do
   defp reason(value, _)
        when value in ~w(invalid_interpretation_shape invalid_interpretation_json invalid_interpretation
     invalid_completion unexpected_tool_calls inference_failed interpretation_provider_error worker_failed deadline_elapsed
-    worker_unavailable interrupted invalid_evidence_reference invalid_interpretation_evidence),
+    worker_unavailable interrupted invalid_evidence_reference invalid_interpretation_evidence invalid_interpretation_anchor invalid_interpretation_reference
+    invalid_interpretation_text output_limit),
        do: value
 
   defp reason(nil, _), do: nil

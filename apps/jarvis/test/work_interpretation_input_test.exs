@@ -164,4 +164,111 @@ defmodule Jarvis.WorkInterpretationInputTest do
     permanent = Knowledge.settle(running, id, "failed", :context_limit, now + 1)
     refute Knowledge.checkout_retry_pending?(permanent["world_knowledge"][id])
   end
+
+  test "citation recovery uses the same frozen original evidence and exact retry group" do
+    context = %{
+      "purpose" => "interpret_work",
+      "evidence" =>
+        Enum.map(1..3, fn i ->
+          %{"id" => "id-#{i}", "kind" => "work_sample", "data" => %{"text" => "Observed #{i}"}}
+        end),
+      "prior_interpretation" => %{
+        "model" => "fixture",
+        "summary" => %{"text" => "Earlier comparison", "evidence_ids" => ["id-2", "id-3"]}
+      }
+    }
+
+    response = fn refs ->
+      %{
+        "summary" => %{"text" => "Observed comparison.", "evidence_refs" => refs},
+        "hypotheses" => [],
+        "questions" => []
+      }
+    end
+
+    reason = "invalid_interpretation_anchor"
+    path = ~w(properties summary properties evidence_refs enum)
+    assert get_in(Interpretation.schema(context, nil), path) == ["e1,e2", "e1,e2,e3"]
+    assert get_in(Interpretation.schema(context, reason), path) == ["e1,e2,e3"]
+    assert Interpretation.prompt(context) =~ ~s(["e1,e2","e1,e2,e3"])
+    assert Interpretation.prompt(context, reason) =~ ~s("e1,e2,e3")
+    original = Interpretation.model_input(context)
+    retry = Interpretation.model_input(context, reason)
+    assert retry == Map.delete(original, "prior_interpretation")
+    assert original["prior_interpretation"]["evidence_refs"] == ["e2", "e3"]
+
+    assert {:error, :invalid_interpretation_anchor} =
+             Interpretation.reconcile(context, response.("e1,e3"), nil)
+
+    assert {:error, :invalid_interpretation_anchor} =
+             Interpretation.reconcile(context, response.("e1,e2"), reason)
+
+    assert {:error, :invalid_interpretation_reference} =
+             Interpretation.reconcile(context, response.("e1,e1,e2"), reason)
+
+    assert {:ok, result} = Interpretation.reconcile(context, response.("e1,e2,e3"), reason)
+    assert result["summary"]["evidence_ids"] == ["id-1", "id-2", "id-3"]
+    assert {:ok, _} = Interpretation.validate_result(context, result)
+    # Previously valid persisted citation subsets remain valid.
+    assert {:ok, legacy} = Interpretation.reconcile(context, response.("e1,e2"))
+    assert {:ok, ^legacy} = Interpretation.validate_result(context, legacy)
+
+    for {refs, expected} <- [
+          {"e1,e3", {:error, :invalid_interpretation_anchor}},
+          {"e1,e2,e3", {:ok, result}}
+        ] do
+      route = %Jarvis.Cognition.Route{
+        id: "mock",
+        mode: :test,
+        destination: "fixture",
+        account: "fixture",
+        qualified?: true,
+        structured?: true,
+        client:
+          Inference.Client.new!(
+            adapter: Inference.Adapters.Mock,
+            model: "fixture",
+            adapter_opts: [response_object: response.(refs)]
+          )
+      }
+
+      assert Jarvis.Cognition.interpret(route, context, reason) == expected
+    end
+
+    assert %{
+             required_ref_mask: 3,
+             returned_ref_mask: 5,
+             missing_ref_mask: 2,
+             group_allowed: false,
+             citation_shape: :string
+           } =
+             Interpretation.citation_metadata(context, response.("e1,e3"), nil)
+
+    assert %{
+             required_ref_mask: 7,
+             returned_ref_mask: 3,
+             missing_ref_mask: 4,
+             group_allowed: false,
+             citation_retry: true
+           } =
+             Interpretation.citation_metadata(context, response.("e1,e2"), reason)
+
+    assert %{
+             required_ref_mask: 7,
+             returned_ref_mask: 7,
+             missing_ref_mask: 0,
+             group_allowed: true,
+             allowed_group_count: 1
+           } =
+             Interpretation.citation_metadata(context, response.("e1,e2,e3"), reason)
+
+    assert %{unknown_ref_count: 1, duplicate_ref_count: 1, returned_ref_mask: 1} =
+             metadata =
+             Interpretation.citation_metadata(context, response.("e1,e1,PRIVATE-MARKER"), nil)
+
+    refute JSON.encode!(metadata) =~ "PRIVATE-MARKER"
+
+    assert %{citation_shape: :array, returned_ref_mask: 0} =
+             Interpretation.citation_metadata(context, response.(["e1", "e2"]), nil)
+  end
 end
