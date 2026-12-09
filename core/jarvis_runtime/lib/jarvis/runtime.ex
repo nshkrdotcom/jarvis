@@ -39,6 +39,8 @@ defmodule Jarvis.Runtime do
   @impl true
   def init(opts) do
     Process.flag(:sensitive, true)
+    # Supervisor shutdown must run terminate/2 and close the durable store.
+    Process.flag(:trap_exit, true)
     clock = Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end)
     wall = Keyword.get(opts, :wall_clock, fn -> System.system_time(:millisecond) end)
     ttl = Keyword.get(opts, :source_ttl_ms, 15_000)
@@ -1427,6 +1429,14 @@ defmodule Jarvis.Runtime do
   defp dispatch_call(_, _from, state), do: {:reply, {:error, :unknown_request}, state}
 
   @impl true
+  def handle_info({:EXIT, pid, reason}, %{workers: pid} = state) do
+    # Trapping exits must not leave the runtime alive without its task supervisor.
+    {:stop, reason, state}
+  end
+
+  def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
+  def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
+
   def handle_info(message, state) do
     {:noreply, next} = dispatch_info(message, state)
     {:noreply, after_transition(state, next)}

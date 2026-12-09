@@ -185,6 +185,67 @@ defmodule Jarvis.StorageTest do
     assert [^marker] = recovered["episodes"]
   end
 
+  defmodule ClosingStore do
+    @behaviour Jarvis.Store
+    alias Jarvis.Store.SQLite
+
+    @impl true
+    def open({path, owner}) do
+      with {:ok, db} <- SQLite.open(path), do: {:ok, {db, owner}}
+    end
+
+    @impl true
+    def load({db, _owner}), do: SQLite.load(db)
+
+    @impl true
+    def save({db, owner}, expected, data) do
+      with {:ok, next} <- SQLite.save(db, expected, data), do: {:ok, {next, owner}}
+    end
+
+    @impl true
+    def close({db, owner}) do
+      result = SQLite.close(db)
+      send(owner, {:store_closed, self(), result})
+      result
+    end
+  end
+
+  test "supervisor shutdown closes the actual SQLite store before returning" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "jarvis-close-" <> Integer.to_string(System.unique_integer([:positive]))
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "profile.sqlite3")
+    opts = [projects: ["nook"], store: {ClosingStore, {path, self()}}]
+
+    server = start_supervised!({Jarvis, opts})
+
+    assert {:ok, %{digest: digest}} =
+             Jarvis.prepare(server, "note", "checkpoint.save", 1, %{
+               "project_id" => "nook",
+               "text" => "durable before shutdown"
+             })
+
+    assert {:ok, _} = Jarvis.confirm(server, "note", digest)
+    wait_verified(server, "note", 200)
+    stop_supervised!(Jarvis)
+    assert_receive {:store_closed, ^server, :ok}, 1000
+
+    restarted = start_supervised!({Jarvis, opts})
+
+    assert {:ok, %{"checkpoint" => %{"text" => "durable before shutdown"}}} =
+             Jarvis.recall(restarted, "nook")
+
+    stop_supervised!(Jarvis)
+    assert_receive {:store_closed, ^restarted, :ok}, 1000
+    assert {:ok, _} = File.rm_rf(dir)
+    refute File.exists?(dir)
+  end
+
   defmodule FailingStore do
     @behaviour Jarvis.Store
     @impl true
