@@ -183,4 +183,177 @@ defmodule Jarvis.CheckoutContextTest do
     assert Ledger.valid?(new)
     assert is_nil(Knowledge.checkout_candidate(new, cache, route(), @now + 100_000))
   end
+
+  test "successive checkout diffs require two separately grounded observation accounts" do
+    ledger = Ledger.new() |> Ledger.enroll("work")
+
+    {ledger, base} =
+      append(ledger, commit(@first, nil, "retry_policy.ex", "+def retry_limit, do: 3\n"), @now)
+
+    {ledger, earlier} =
+      append(
+        ledger,
+        sample(
+          "retry",
+          "retry_policy.ex",
+          "-def retry_limit, do: 3\n+def retry_limit, do: 5\n",
+          "git_diff"
+        ),
+        @now + 1
+      )
+
+    prior_context = Knowledge.work_context(earlier, ledger)
+    refute Interpretation.working_comparison?(prior_context)
+    refute "previous_observation" in Interpretation.schema(prior_context)["required"]
+
+    prior_response =
+      put_in(response("e1,e2"), ["summary", "text"], "Retry limit changed from 3 to 5.")
+
+    assert {:ok, running} = Knowledge.start(ledger, prior_context, route(), @now + 2)
+    assert {:ok, prior_result} = Interpretation.reconcile(prior_context, prior_response)
+    ledger = Knowledge.settle(running, prior_context["id"], "accepted", prior_result, @now + 3)
+
+    {ledger, latest} =
+      append(
+        ledger,
+        sample(
+          "retry",
+          "retry_policy.ex",
+          "-def retry_limit, do: 3\n+def retry_limit, do: 7\n",
+          "git_diff"
+        ),
+        @now + 4
+      )
+
+    context = Knowledge.work_context(latest, ledger)
+    assert context["evidence"] == [latest, earlier, base]
+    assert Interpretation.working_comparison?(context)
+    assert is_map(context["prior_interpretation"])
+    input = Interpretation.model_input(context)
+    refute Map.has_key?(input, "prior_interpretation")
+    assert [first, second, third] = input["evidence"]
+    assert first["role"] == "anchor"
+    assert second["role"] == "previous_working_observation"
+    assert third["role"] == "supporting_observation"
+
+    assert Enum.map(input["evidence"], & &1["data"]["text"]) ==
+             Enum.map(context["evidence"], & &1["data"]["text"])
+
+    assert "previous_observation" in Interpretation.schema(context)["required"]
+
+    assert get_in(
+             Interpretation.schema(context),
+             ~w(properties previous_observation properties evidence_refs enum)
+           ) == ["e2"]
+
+    assert Interpretation.prompt(context) =~ "earlier observed AFTER-state"
+    assert Interpretation.prompt(context) =~ "NOT to the other working observation"
+
+    # Correct citations alone must not satisfy the new comparison contract.
+    omitted =
+      put_in(response("e1,e2,e3"), ["summary", "text"], "Retry limit changed from 3 to 7.")
+
+    assert {:error, :invalid_interpretation_comparison} =
+             Interpretation.reconcile(context, omitted)
+
+    assert %{
+             group_allowed: true,
+             missing_ref_mask: 0,
+             comparison_required: true,
+             comparison_present: false,
+             comparison_valid: false,
+             comparison_check: :missing_comparison_fields
+           } =
+             Interpretation.citation_metadata(context, omitted, nil)
+
+    candidate =
+      Map.put(omitted, "previous_observation", %{
+        "text" => "Retry limit was 5.",
+        "evidence_refs" => "e2"
+      })
+
+    for {bad, check} <- [
+          {put_in(candidate, ["previous_observation", "evidence_refs"], "e3"),
+           :invalid_previous_observation_reference},
+          {put_in(candidate, ["previous_observation", "text"], "   "),
+           :invalid_previous_observation_text},
+          {put_in(candidate, ["summary", "text"], String.duplicate("x", 226)),
+           :invalid_current_observation_text},
+          {Map.put(candidate, "previous_observation", []), :invalid_comparison_shape}
+        ] do
+      assert {:error, :invalid_interpretation_comparison} = Interpretation.reconcile(context, bad)
+
+      assert %{comparison_valid: false, comparison_check: ^check} =
+               Interpretation.citation_metadata(context, bad, nil)
+    end
+
+    reason = "invalid_interpretation_comparison"
+    assert Interpretation.model_input(context, reason) == input
+
+    assert get_in(
+             Interpretation.schema(context, reason),
+             ~w(properties summary properties evidence_refs enum)
+           ) == ["e1,e2,e3"]
+
+    assert Interpretation.prompt(context, reason) =~ "separate working-observation contract"
+
+    assert {:error, :invalid_interpretation_anchor} =
+             Interpretation.reconcile(
+               context,
+               put_in(candidate, ["summary", "evidence_refs"], "e1,e2"),
+               reason
+             )
+
+    assert {:ok, result} = Interpretation.reconcile(context, candidate, reason)
+
+    assert result["summary"]["text"] ==
+             "Current working observation: Retry limit changed from 3 to 7. Earlier working observation: Retry limit was 5."
+
+    assert result["summary"]["evidence_ids"] == [latest["id"], earlier["id"], base["id"]]
+    refute Map.has_key?(result, "previous_observation")
+    assert {:ok, ^result} = Interpretation.validate_result(context, result)
+
+    comparison_route = %{
+      route()
+      | client:
+          Inference.Client.new!(
+            adapter: Inference.Adapters.Mock,
+            model: "fixture",
+            adapter_opts: [response_object: candidate]
+          )
+    }
+
+    assert Jarvis.Cognition.interpret(comparison_route, context, reason) == {:ok, result}
+
+    assert %{
+             comparison_required: true,
+             comparison_present: true,
+             comparison_valid: true,
+             comparison_check: :ok
+           } =
+             Interpretation.citation_metadata(context, candidate, reason)
+
+    # The wire-only addition must not invalidate old stored results or change
+    # the context identity and retry limit.
+    old_result = put_in(result, ["summary", "text"], "Retry limit changed from 3 to 7.")
+    assert {:ok, ^old_result} = Interpretation.validate_result(context, old_result)
+    id = context["id"]
+    assert {:ok, running} = Knowledge.start(ledger, context, route(), @now + 5)
+    failed = Knowledge.settle(running, id, "failed", :invalid_interpretation_comparison, @now + 6)
+    assert Knowledge.checkout_retry_pending?(failed["world_knowledge"][id])
+    assert is_nil(Knowledge.checkout_candidate(failed, latest, route(), @now + 10_005))
+    assert Knowledge.checkout_candidate(failed, latest, route(), @now + 10_006) == context
+    assert {:ok, retry} = Knowledge.start(failed, context, route(), @now + 10_006)
+    assert retry["world_knowledge"][id]["attempts"] == 2
+
+    terminal =
+      Knowledge.settle(retry, id, "failed", :invalid_interpretation_comparison, @now + 10_007)
+
+    refute Knowledge.checkout_retry_pending?(terminal["world_knowledge"][id])
+    assert is_nil(Knowledge.checkout_candidate(terminal, latest, route(), @now + 100_000))
+    assert Ledger.valid?(terminal)
+    accepted = Knowledge.settle(retry, id, "accepted", result, @now + 10_007)
+    assert Ledger.valid?(accepted)
+    assert is_nil(Knowledge.checkout_candidate(accepted, latest, route(), @now + 100_000))
+  end
 end

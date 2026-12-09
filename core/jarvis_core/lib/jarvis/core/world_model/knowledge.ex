@@ -741,7 +741,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   @validation_retry_reasons ~w(invalid_interpretation_reference invalid_interpretation_anchor
     invalid_interpretation_text invalid_interpretation_shape invalid_interpretation_json
-    invalid_completion invalid_interpretation output_limit)
+    invalid_completion invalid_interpretation invalid_interpretation_comparison output_limit)
   @transient_retry_reasons ~w(inference_failed interpretation_provider_error deadline_elapsed worker_failed)
 
   @doc false

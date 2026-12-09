@@ -20,10 +20,11 @@ defmodule Jarvis.Diagnostics do
     remaining paths revision previous_revision attempts queue_depth active_count project_count
     chain_count exit_code missing_count evidence_count excluded citation_count min_citation_count unknown_ref_count
     duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count)a
-  @codes ~w(component operation stage status kind purpose check exception citation_shape)a
+  @codes ~w(component operation stage status kind purpose check exception citation_shape comparison_check)a
   @status_codes ~w(running accepted failed cancelled interrupted superseded interpret_work summarize_history
     interpret_episode interpret_resource interpret_scan interpret_intent)
-  @bools ~w(paused configured complete partial authority retained group_allowed citation_ordered citation_retry)a
+  @bools ~w(paused configured complete partial authority retained group_allowed citation_ordered citation_retry
+    comparison_required comparison_present comparison_valid)a
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
 
@@ -338,7 +339,7 @@ defmodule Jarvis.Diagnostics do
        when value in ~w(invalid_interpretation_shape invalid_interpretation_json invalid_interpretation
     invalid_completion unexpected_tool_calls inference_failed interpretation_provider_error worker_failed deadline_elapsed
     worker_unavailable interrupted invalid_evidence_reference invalid_interpretation_evidence invalid_interpretation_anchor invalid_interpretation_reference
-    invalid_interpretation_text output_limit),
+    invalid_interpretation_text invalid_interpretation_comparison output_limit),
        do: value
 
   defp reason(nil, _), do: nil

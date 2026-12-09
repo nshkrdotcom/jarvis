@@ -109,4 +109,34 @@ defmodule Jarvis.DiagnosticsTest do
 
     refute JSON.encode!(snapshot) =~ "PRIVATE-MARKER"
   end
+
+  test "comparison validation reports precise safe failure without model text" do
+    start_supervised!(Trace)
+    Trace.emit(:interpretation_started, %{retry_reason: "invalid_interpretation_comparison"})
+
+    Trace.emit(:citation_validation, %{
+      component: :cognition,
+      status: :error,
+      reason: :invalid_interpretation_comparison,
+      comparison_required: true,
+      comparison_present: true,
+      comparison_valid: false,
+      comparison_check: :invalid_previous_observation_reference,
+      text: "PRIVATE-MARKER",
+      previous_observation: "PRIVATE-MARKER"
+    })
+
+    assert %{"events" => [start, validation]} = snapshot = Trace.snapshot()
+    assert start["retry_reason"] == "invalid_interpretation_comparison"
+
+    assert %{
+             "comparison_required" => true,
+             "comparison_present" => true,
+             "comparison_valid" => false,
+             "comparison_check" => "invalid_previous_observation_reference",
+             "reason" => "invalid_interpretation_comparison"
+           } = validation
+
+    refute JSON.encode!(snapshot) =~ "PRIVATE-MARKER"
+  end
 end
