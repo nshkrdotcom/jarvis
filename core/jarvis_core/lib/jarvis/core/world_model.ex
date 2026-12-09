@@ -141,8 +141,12 @@ defmodule Jarvis.Core.WorldModel do
     {recommended, recommendation_evidence} =
       Acquisition.recommend(ledger, project_id, questions)
 
+    {work_samples, work_truncated} =
+      select(ledger["work_samples"], project_id, "observed_at_ms", limit)
+
     resource_records =
-      resource_evidence ++
+      work_samples ++
+        resource_evidence ++
         resource_history ++ active_resources ++ acquired ++ recommendation_evidence
 
     evidence =
@@ -226,6 +230,7 @@ defmodule Jarvis.Core.WorldModel do
       "resources" => Enum.take(Resources.view(ledger, project_id), limit),
       "active_resources" => Graph.refs(active_resources),
       "resource_history" => Graph.refs(resource_history),
+      "work_samples" => Graph.refs(work_samples),
       "consolidation" =>
         History.summarize(
           Enum.uniq_by(history ++ resource_history ++ resource_evidence, & &1["id"])
@@ -247,6 +252,7 @@ defmodule Jarvis.Core.WorldModel do
         "reminders" => reminders_truncated,
         "receipts" => receipts_truncated,
         "scan_history" => scans_truncated,
+        "work_samples" => work_truncated,
         "resources" => length(Resources.rows(ledger, project_id)) > limit,
         "resource_history" => resource_history_truncated,
         "task_plans" => length(Planning.rows(ledger, project_id, 256)) > limit,
@@ -271,7 +277,7 @@ defmodule Jarvis.Core.WorldModel do
     {world.mode, world.projects, streams, freshness,
      Map.take(
        ledger,
-       ~w(projects episodes review_sessions checkpoints reminders outbox jobs receipts world_knowledge scan_history intent resources resource_history task_plans acquisition_plans)
+       ~w(projects episodes review_sessions checkpoints reminders outbox jobs receipts world_knowledge scan_history work_samples intent resources resource_history task_plans acquisition_plans)
      )}
   end
 
@@ -294,6 +300,7 @@ defmodule Jarvis.Core.WorldModel do
         Map.values(ledger["reminders"]),
         Map.values(ledger["world_knowledge"]),
         ledger["scan_history"],
+        ledger["work_samples"],
         Map.values(ledger["resources"]),
         ledger["resource_history"],
         Map.values(ledger["task_plans"]),
@@ -361,7 +368,8 @@ defmodule Jarvis.Core.WorldModel do
           "source_id" => source,
           "session" => Atom.to_string(s.session),
           "engaged" => s.engaged,
-          "observing_focus" => s.started_at_ms != nil
+          "observing_focus" => s.started_at_ms != nil,
+          "application" => s.application
         }
       )
     end)
@@ -445,7 +453,7 @@ defmodule Jarvis.Core.WorldModel do
             "live_activity" ->
               source
 
-            kind when kind in ~w(resource_focus resource_revision live_resource) ->
+            kind when kind in ~w(resource_focus resource_revision live_resource work_sample) ->
               Graph.entity(kind, scope, e["id"])
 
             kind ->
@@ -568,6 +576,7 @@ defmodule Jarvis.Core.WorldModel do
 
   defp intent_links(_, _), do: {[], []}
 
+  defp predicate("work_sample"), do: "has_work_sample"
   defp predicate("model_question_answer"), do: "has_question_answer"
   defp predicate("resource_metadata"), do: "has_resource"
   defp predicate("resource_excerpt"), do: "has_resource_excerpt"
@@ -605,6 +614,17 @@ defmodule Jarvis.Core.WorldModel do
   defp record_assertion(entity, %{"kind" => kind} = e)
        when kind in ~w(user_goal user_task user_question user_correction task_selection model_question_answer task_plan),
        do: Graph.assertion(entity, "intent." <> kind, e["data"], "user_asserted", "current", [e])
+
+  defp record_assertion(entity, %{"kind" => "work_sample"} = e),
+    do:
+      Graph.assertion(
+        entity,
+        "work.sample",
+        Map.drop(e["data"], ["text"]),
+        "observed",
+        "historical",
+        [e]
+      )
 
   defp record_assertion(entity, %{"kind" => "resource_metadata"} = e),
     do:

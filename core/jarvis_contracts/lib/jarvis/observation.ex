@@ -3,14 +3,15 @@ defmodule Jarvis.Observation do
   A minimized, platform-neutral observation, submitted by an enrolled host adapter.
 
   `generation` is issued by the runtime at connection time. `sequence` starts
-  at one for each generation. Observations contain no raw input or text.
+  at one for each generation. Observations contain no raw input. Explicitly granted work samples may contain bounded resource text.
   """
   alias Jarvis.Contract
 
   @enforce_keys [:source_id, :generation, :sequence, :kind, :data]
   defstruct @enforce_keys
 
-  @type kind :: :session | :workspace | :activity | :heartbeat | :resource
+  @type kind ::
+          :session | :workspace | :activity | :heartbeat | :resource | :application | :work_sample
   @type t :: %__MODULE__{
           source_id: String.t(),
           generation: String.t(),
@@ -32,6 +33,25 @@ defmodule Jarvis.Observation do
 
   def validate(_), do: {:error, :invalid_observation}
 
+  def application?(value), do: value in ~w(code notepad devenv)
+
+  def work_sample?(sample) do
+    Contract.keys?(sample, ~w(application resource_id label revision text scan)) and
+      application?(sample["application"]) and Contract.id?(sample["resource_id"]) and
+      Contract.text?(sample["label"], 128) and
+      Contract.text?(sample["text"], 2048) and
+      sample["revision"] == Base.encode16(:crypto.hash(:sha256, sample["text"]), case: :lower) and
+      valid_scan?(sample["scan"])
+  end
+
+  defp valid_scan?(facts) do
+    Contract.keys?(facts, ~w(branch staged modified untracked conflicted)) and
+      (is_nil(facts["branch"]) or Contract.text?(facts["branch"], 256)) and
+      Enum.all?(~w(staged modified untracked conflicted), fn key ->
+        is_integer(facts[key]) and facts[key] in 0..1_000_000
+      end)
+  end
+
   defp valid_data?(:session, data) do
     Contract.keys?(data, [:state]) and data.state in [:active, :idle, :locked, :unknown]
   end
@@ -50,6 +70,17 @@ defmodule Jarvis.Observation do
       Contract.id?(data.project_id) and
       ((is_nil(data.resource_id) and is_nil(data.revision)) or
          (Contract.id?(data.resource_id) and Contract.sequence?(data.revision)))
+  end
+
+  defp valid_data?(:application, data) do
+    Contract.keys?(data, [:project_id, :application]) and
+      Contract.id?(data.project_id) and
+      (is_nil(data.application) or application?(data.application))
+  end
+
+  defp valid_data?(:work_sample, data) do
+    Contract.keys?(data, [:project_id, :sample]) and
+      Contract.id?(data.project_id) and work_sample?(data.sample)
   end
 
   defp valid_data?(:heartbeat, data), do: Contract.keys?(data, [])

@@ -37,7 +37,8 @@ defmodule Jarvis.Core.WorldModel.History do
 
     resources = Resources.rows(ledger, project) |> Enum.flat_map(&Resources.evidence/1)
 
-    (episodes ++ ledger["scan_history"] ++ ledger["resource_history"] ++ resources)
+    (episodes ++
+       ledger["scan_history"] ++ ledger["resource_history"] ++ ledger["work_samples"] ++ resources)
     |> Enum.filter(fn row ->
       row["project_id"] == project and row["observed_at_ms"] >= from and
         row["observed_at_ms"] < until_ms

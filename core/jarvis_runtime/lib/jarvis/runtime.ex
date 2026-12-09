@@ -103,6 +103,7 @@ defmodule Jarvis.Runtime do
         review_pending: nil,
         background_route: background_route,
         attention: [],
+        work_result: nil,
         attention_last: %{},
         attention_dropped: 0,
         model_key: nil,
@@ -174,7 +175,7 @@ defmodule Jarvis.Runtime do
   defp dispatch_call({:ingest, obs}, _from, state) do
     now = state.clock.()
     state = expire_sources(state, now)
-    world_transition(state, ingest_observation(state.ledger, state.world, obs, now))
+    ingest_transition(state, [obs], now)
   end
 
   defp dispatch_call({:ingest_batch, batch}, _from, state)
@@ -182,15 +183,7 @@ defmodule Jarvis.Runtime do
     now = state.clock.()
     state = expire_sources(state, now)
 
-    result =
-      Enum.reduce_while(batch, {:ok, state.world}, fn obs, {:ok, world} ->
-        case ingest_observation(state.ledger, world, obs, now) do
-          {:ok, next} -> {:cont, {:ok, next}}
-          error -> {:halt, error}
-        end
-      end)
-
-    world_transition(state, result)
+    ingest_transition(state, batch, now)
   end
 
   defp dispatch_call({:ingest_batch, _}, _from, state),
@@ -351,7 +344,18 @@ defmodule Jarvis.Runtime do
     reply = %{
       "background_route" => state.background_route,
       "pending" => Enum.map(state.attention, &attention_public/1),
-      "active" => active,
+      "active" =>
+        active ++
+          if(state.work_result,
+            do: [
+              Map.put(
+                attention_public(state.work_result.entry),
+                "stage",
+                "awaiting_source_confirmation"
+              )
+            ],
+            else: []
+          ),
       "dropped" => state.attention_dropped,
       "retained_interpretations" => map_size(state.ledger["world_knowledge"]),
       "history_schedules" =>
@@ -1459,7 +1463,7 @@ defmodule Jarvis.Runtime do
         result =
           if state.clock.() >= entry.deadline, do: {:error, :deadline_elapsed}, else: result
 
-        {:noreply, settle_worker(state, entry, result)}
+        {:noreply, defer_work_result(state, entry, result)}
     end
   end
 
@@ -1470,6 +1474,54 @@ defmodule Jarvis.Runtime do
     do: {:noreply, fail_worker(state, ref, :deadline_elapsed)}
 
   defp dispatch_info(_, state), do: {:noreply, state}
+
+  defp defer_work_result(
+         state,
+         %{
+           kind: :world_interpretation,
+           context: %{"purpose" => "interpret_work"},
+           binding: {source, _, _}
+         } = entry,
+         {:ok, _} = result
+       ) do
+    if attention_current?(state, entry) do
+      # Require an observation admitted AFTER the model returned. A native
+      # pause/disconnect before that confirmation cannot accept late output.
+      %{
+        state
+        | work_result: %{
+            entry: entry,
+            result: result,
+            sequence: state.world.streams[source].last_sequence
+          }
+      }
+    else
+      settle_worker(state, entry, result)
+    end
+  end
+
+  defp defer_work_result(state, entry, result), do: settle_worker(state, entry, result)
+
+  defp settle_pending_work(%{work_result: nil} = state), do: state
+
+  defp settle_pending_work(%{work_result: pending} = state) do
+    entry = pending.entry
+    {source, _, _} = entry.binding
+
+    cond do
+      not attention_current?(state, entry) ->
+        settle_worker(%{state | work_result: nil}, entry, {:error, :context_invalidated})
+
+      state.clock.() >= entry.deadline ->
+        settle_worker(%{state | work_result: nil}, entry, {:error, :deadline_elapsed})
+
+      state.world.streams[source].last_sequence > pending.sequence ->
+        settle_worker(%{state | work_result: nil}, entry, pending.result)
+
+      true ->
+        state
+    end
+  end
 
   @impl true
   def format_status(status) do
@@ -2805,6 +2857,61 @@ defmodule Jarvis.Runtime do
     resources ++ episodes
   end
 
+  defp ingest_transition(state, batch, now) do
+    result =
+      Enum.reduce_while(batch, {:ok, state.world, state.ledger}, fn obs, {:ok, world, ledger} ->
+        case ingest_observation(ledger, world, obs, now) do
+          {:ok, next} ->
+            ledger =
+              case obs do
+                %Jarvis.Observation{kind: :work_sample, data: data} ->
+                  now_wall = state.wall.()
+
+                  next_ledger =
+                    Knowledge.record_work(
+                      ledger,
+                      data.project_id,
+                      data.sample,
+                      obs.source_id,
+                      now_wall
+                    )
+
+                  scan = get_in(next_ledger, ["projects", data.project_id, "scan"])
+
+                  if next_ledger != ledger or is_nil(scan) or
+                       get_in(ledger, ["projects", data.project_id, "scan_stale"]) or
+                       now_wall - scan["scanned_at_ms"] >= 60_000 do
+                    {:ok, updated} =
+                      Ledger.scan(next_ledger, data.project_id, data.sample["scan"], now_wall)
+
+                    updated
+                  else
+                    next_ledger
+                  end
+
+                _ ->
+                  ledger
+              end
+
+            {:cont, {:ok, next, ledger}}
+
+          error ->
+            {:halt, error}
+        end
+      end)
+
+    case result do
+      {:ok, world, ledger} ->
+        case update_world(state, world, ledger) do
+          {:ok, next} -> {:reply, :ok, schedule(next)}
+          {:error, next} -> {:reply, {:error, :store_write_failed}, next}
+        end
+
+      error ->
+        {:reply, error, state}
+    end
+  end
+
   defp ingest_observation(
          ledger,
          world,
@@ -2948,7 +3055,7 @@ defmodule Jarvis.Runtime do
 
     ledger =
       if Enum.any?(
-           ~w(episodes scan_history projects resources resource_history),
+           ~w(episodes scan_history work_samples projects resources resource_history),
            &(state.ledger[&1] != ledger[&1])
          ),
          do: Knowledge.prune(ledger),
@@ -3010,6 +3117,7 @@ defmodule Jarvis.Runtime do
          review_candidates: %{},
          review_pending: nil,
          attention: [],
+         work_result: nil,
          session: nonce()
      }}
   end
@@ -3027,6 +3135,7 @@ defmodule Jarvis.Runtime do
     next =
       next
       |> cancel_attention()
+      |> settle_pending_work()
       |> collect_attention(before)
       |> start_attention()
       |> start_periodic_history()
@@ -3035,7 +3144,7 @@ defmodule Jarvis.Runtime do
       |> refresh_models()
 
     if next.visual_selections != before.visual_selections or
-         next.attention != before.attention or
+         next.attention != before.attention or next.work_result != before.work_result or
          (next.attention != [] and next.active != before.active) or
          next.ledger["history_schedules"] != before.ledger["history_schedules"] or
          (map_size(next.ledger["history_schedules"]) > 0 and
@@ -3112,8 +3221,31 @@ defmodule Jarvis.Runtime do
       not is_nil(entry.route_id) and entry.epoch == state.session and
       MapSet.member?(state.world.projects, entry.project) and
       Knowledge.retained?(state.ledger, entry.context) and binding_current?(state, entry.binding) and
-      periodic_current?(state, entry)
+      periodic_current?(state, entry) and work_current?(state, entry)
   end
+
+  defp work_current?(
+         state,
+         %{
+           context: %{"purpose" => "interpret_work", "evidence" => [anchor | _]},
+           binding: {source, _, _}
+         } = entry
+       ) do
+    # Foreground is a sampled historical observation, not ongoing authority.
+    # Newer evidence supersedes it; disconnect/pause/route changes are checked
+    # separately by the generation, session and background route guards.
+    source == anchor["data"]["source_id"] and
+      not is_nil(state.world.streams[source]) and
+      state.world.streams[source].project_id in [nil, anchor["project_id"]] and
+      not Map.has_key?(
+        state.ledger["intent"]["corrections"],
+        get_in(entry.context, ["prior_interpretation", "id"])
+      ) and
+      Knowledge.latest_work(state.ledger, anchor["project_id"], anchor["record_id"]) == anchor
+  end
+
+  defp work_current?(_, %{context: %{"purpose" => "interpret_work"}}), do: false
+  defp work_current?(_, _), do: true
 
   defp periodic_current?(state, %{schedule_revision: revision, project: project}) do
     row = state.ledger["history_schedules"][project]
@@ -3191,6 +3323,11 @@ defmodule Jarvis.Runtime do
             not MapSet.member?(old_episodes, row["id"]),
             row["reason"] in ~w(idle session_inactive workspace_changed task_changed),
             row["duration_ms"] >= @min_episode_ms,
+            not Enum.any?(state.ledger["work_samples"], fn sample ->
+              sample["project_id"] == row["project_id"] and
+                sample["observed_at_ms"] >= row["started_at_ms"] and
+                sample["observed_at_ms"] <= row["ended_at_ms"]
+            end),
             source = row["source_id"],
             stream = state.world.streams[source],
             previous = before.world.streams[source],
@@ -3200,11 +3337,20 @@ defmodule Jarvis.Runtime do
             binding_current?(state, binding),
             do: attention_entry(state, Knowledge.episode_context(row), binding)
 
+      old_work = MapSet.new(before.ledger["work_samples"], & &1["id"])
+
+      new_work_projects =
+        for row <- state.ledger["work_samples"],
+            not MapSet.member?(old_work, row["id"]),
+            into: MapSet.new(),
+            do: row["project_id"]
+
       old_scans = MapSet.new(before.ledger["scan_history"], & &1["id"])
 
       scans =
         for row <- Enum.reverse(state.ledger["scan_history"]),
             not MapSet.member?(old_scans, row["id"]),
+            not MapSet.member?(new_work_projects, row["project_id"]),
             do:
               attention_entry(
                 state,
@@ -3219,7 +3365,21 @@ defmodule Jarvis.Runtime do
             get_in(before.ledger, ["resources", id, "excerpt"]) != evidence,
             do: attention_entry(state, Knowledge.resource_context(evidence), nil)
 
-      Enum.reduce(episodes ++ scans ++ resources, state, &enqueue_attention(&2, &1))
+      work =
+        for row <- state.ledger["work_samples"],
+            not MapSet.member?(old_work, row["id"]),
+            row == Knowledge.latest_work(state.ledger, row["project_id"], row["record_id"]),
+            source = row["data"]["source_id"],
+            stream = state.world.streams[source],
+            not is_nil(stream),
+            stream.project_id == row["project_id"] and
+              stream.application == row["data"]["application"],
+            stream.session == :active and stream.engaged == true,
+            binding = {source, stream.generation, stream.missing},
+            binding_current?(state, binding),
+            do: attention_entry(state, Knowledge.work_context(row, state.ledger), binding)
+
+      Enum.reduce(work ++ episodes ++ scans ++ resources, state, &enqueue_attention(&2, &1))
     else
       state
     end
@@ -3264,14 +3424,20 @@ defmodule Jarvis.Runtime do
 
   defp attention_delay(state, entry, now) do
     case state.attention_last[attention_key(entry)] do
-      nil -> 0
-      last -> max(0, last + @attention_cooldown - now)
+      nil ->
+        0
+
+      last ->
+        cooldown =
+          if entry.context["purpose"] == "interpret_work", do: 5_000, else: @attention_cooldown
+
+        max(0, last + cooldown - now)
     end
   end
 
   defp background_slot?(state) do
     running(state) == :ok and map_size(state.active) == 0 and map_size(state.runs) == 0 and
-      is_nil(state.review_pending)
+      is_nil(state.review_pending) and is_nil(state.work_result)
   end
 
   # Explicit host requests are not put in a volatile queue. Admit and commit
@@ -3556,6 +3722,7 @@ defmodule Jarvis.Runtime do
 
       delays =
         [30_000] ++
+          if(state.work_result, do: [max(0, state.work_result.entry.deadline - now)], else: []) ++
           attention_delays ++
           Enum.map(periodic_candidates(state), &elem(&1, 0)) ++
           if(due, do: [max(0, due - state.wall.())], else: []) ++

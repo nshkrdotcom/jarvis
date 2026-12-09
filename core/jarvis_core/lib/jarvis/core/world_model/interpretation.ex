@@ -28,23 +28,35 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
   def hypothesis(_, _), do: {:error, :invalid_hypothesis}
 
   @doc "Generic schema for inspection; real requests use schema/1."
-  def schema, do: schema_for(~w(e1 e2), 1)
+  def schema, do: schema_for(~w(e1 e2), 1, ["e1"])
 
   @doc "Restrict citations to the evidence actually supplied to this request."
   def schema(context),
-    do: schema_for(Map.keys(reference_map(context)) |> Enum.sort(), summary_min(context))
+    do:
+      schema_for(
+        Map.keys(reference_map(context)) |> Enum.sort(),
+        summary_min(context),
+        required_refs(context)
+      )
 
   defp summary_min(%{"purpose" => "summarize_history"}), do: 2
+  defp summary_min(%{"purpose" => "interpret_work", "evidence" => [_, _ | _]}), do: 2
   defp summary_min(_), do: 1
 
-  defp schema_for(refs, minimum) do
+  defp required_refs(%{"purpose" => "interpret_work", "evidence" => [_, _ | _]}), do: ~w(e1 e2)
+  defp required_refs(_), do: ["e1"]
+
+  defp required_ids(context),
+    do: Enum.map(required_refs(context), &Map.fetch!(reference_map(context), &1))
+
+  defp schema_for(refs, minimum, required) do
     item = %{
       "type" => "object",
       "additionalProperties" => false,
       "required" => ~w(text evidence_refs),
       "properties" => %{
         "text" => %{"type" => "string", "minLength" => 1, "maxLength" => 512},
-        "evidence_refs" => citation_schema(refs, 1, false)
+        "evidence_refs" => citation_schema(refs, 1, [])
       }
     }
 
@@ -57,7 +69,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
           put_in(
             item,
             ["properties", "evidence_refs"],
-            citation_schema(refs, minimum, true)
+            citation_schema(refs, minimum, required)
           ),
         "hypotheses" => %{"type" => "array", "maxItems" => 3, "items" => item},
         "questions" => %{"type" => "array", "maxItems" => 3, "items" => item}
@@ -68,13 +80,13 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
   # A scalar enum constrains the entire citation set rather than individual
   # array entries. This avoids relying on provider support for uniqueItems or
   # cross-item grammar constraints. The canonical stored result is unchanged.
-  defp citation_schema(refs, minimum, anchor?) do
+  defp citation_schema(refs, minimum, required) do
     groups =
       Enum.reduce(refs, [[]], fn ref, groups ->
         groups ++ Enum.map(groups, &(&1 ++ [ref]))
       end)
       |> Enum.filter(fn group ->
-        length(group) >= minimum and (not anchor? or "e1" in group)
+        length(group) >= minimum and Enum.all?(required, &(&1 in group))
       end)
       |> Enum.map(&Enum.join(&1, ","))
 
@@ -102,6 +114,16 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
       "Example: {\"summary\":{\"text\":\"Two historical records were observed.\",\"evidence_refs\":\"e1,e2\"},\"hypotheses\":[],\"questions\":[]}"
   end
 
+  defp purpose_prompt(%{"purpose" => "interpret_work"}) do
+    "Describe the specific observed code/document content and likely relevance. e1 is the newest complete permitted small file sample; " <>
+      "if e2 is supplied, compare it to e1 and cite both in the summary. The application was sampled in foreground; " <>
+      "the resource was read separately under an explicit project grant. This does not prove the resource was open in the app, " <>
+      "that the user made the edit, or that any command/test ran. Scan counts are a separate nearby observation, not proof of file status. " <>
+      "State the actual content difference, not just the hash or counts. Qualify inferred purpose as hypothesis. " <>
+      "If prior_interpretation is present, treat it as tentative historical commentary; verify it against original cited evidence, not as a fact. " <>
+      "Identify a specific useful next verification as a question when warranted; do not invent success, intent or other resources."
+  end
+
   defp purpose_prompt(_) do
     "Example: {\"summary\":{\"text\":\"Evidence was recorded.\",\"evidence_refs\":\"e1\"},\"hypotheses\":[],\"questions\":[]}"
   end
@@ -120,7 +142,20 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
         end
       end)
 
-    Map.take(context, ~w(project_id purpose window)) |> Map.put("evidence", evidence)
+    input = Map.take(context, ~w(project_id purpose window)) |> Map.put("evidence", evidence)
+
+    if prior = context["prior_interpretation"] do
+      refs = Map.new(reference_map(context), fn {ref, id} -> {id, ref} end)
+
+      Map.put(input, "prior_interpretation", %{
+        "basis" => "model_interpretation",
+        "model" => prior["model"],
+        "text" => prior["summary"]["text"],
+        "evidence_refs" => Enum.map(prior["summary"]["evidence_ids"], &Map.fetch!(refs, &1))
+      })
+    else
+      input
+    end
   end
 
   defp reference_map(context) do
@@ -136,7 +171,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
     with true <- shape?(value) || {:error, :invalid_interpretation_shape},
          {:ok, summary} <- resolve_item(value["summary"], refs),
          true <-
-           (context["anchor_id"] in summary["evidence_ids"] and
+           (Enum.all?(required_ids(context), &(&1 in summary["evidence_ids"])) and
               length(summary["evidence_ids"]) >= summary_min(context)) ||
              {:error, :invalid_interpretation_anchor},
          {:ok, hypotheses} <- resolve_items(value["hypotheses"], refs),
@@ -201,7 +236,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
 
     valid =
       shape?(value) and valid_item?(value["summary"], ids) and
-        context["anchor_id"] in value["summary"]["evidence_ids"] and
+        Enum.all?(required_ids(context), &(&1 in value["summary"]["evidence_ids"])) and
         length(value["summary"]["evidence_ids"]) >= summary_min(context) and
         Enum.all?(value["hypotheses"], &valid_item?(&1, ids)) and
         Enum.all?(Map.get(value, "questions", []), &valid_item?(&1, ids))

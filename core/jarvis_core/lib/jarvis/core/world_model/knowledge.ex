@@ -5,10 +5,14 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   @limit 256
   @scan_limit 128
+  @work_limit 64
   @statuses ~w(running accepted failed cancelled interrupted)
 
   def normalize(ledger) do
-    ledger |> Map.put_new("world_knowledge", %{}) |> Map.put_new("scan_history", [])
+    ledger
+    |> Map.put_new("world_knowledge", %{})
+    |> Map.put_new("scan_history", [])
+    |> Map.put_new("work_samples", [])
   end
 
   def valid?(ledger) do
@@ -19,7 +23,12 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
       is_list(scans) and length(scans) <= @scan_limit and
       Enum.all?(scans, &valid_evidence?(&1, "project_scan")) and
-      Enum.uniq_by(scans, & &1["id"]) == scans
+      Enum.uniq_by(scans, & &1["id"]) == scans and
+      is_list(ledger["work_samples"]) and length(ledger["work_samples"]) <= @work_limit and
+      Enum.all?(ledger["work_samples"], fn row ->
+        valid_evidence?(row, "work_sample") and
+          Map.has_key?(ledger["projects"], row["project_id"])
+      end) and Enum.uniq_by(ledger["work_samples"], & &1["id"]) == ledger["work_samples"]
   end
 
   defp valid_record?(id, row) do
@@ -162,11 +171,17 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       row["kind"] == kind and Contract.id?(row["project_id"]) and
       Contract.id?(row["record_id"]) and Contract.utc_ms?(row["observed_at_ms"]) and
       valid_data?(kind, row["data"], row["project_id"]) and
+      (kind != "work_sample" or row["record_id"] == row["data"]["resource_id"]) and
       row["id"] == Contract.digest(Map.delete(row, "id"))
   end
 
   defp valid_data?("project_scan", data, _project),
     do: Contract.keys?(data, ["facts"]) and Jarvis.Core.Ledger.valid_scan?(data["facts"])
+
+  defp valid_data?("work_sample", data, _project) do
+    is_map(data) and Contract.id?(data["source_id"]) and
+      Jarvis.Observation.work_sample?(Map.delete(data, "source_id"))
+  end
 
   defp valid_data?("activity_episode", data, project) do
     is_map(data) and
@@ -186,22 +201,52 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     do: History.valid_summary_context?(context)
 
   defp valid_context?(context) do
-    Contract.keys?(context, ~w(id project_id purpose anchor_id evidence)) and
+    is_map(context) and
+      Contract.keys?(
+        Map.delete(context, "prior_interpretation"),
+        ~w(id project_id purpose anchor_id evidence)
+      ) and
       Contract.id?(context["project_id"]) and
-      context["purpose"] in ~w(interpret_episode interpret_scan interpret_resource) and
-      is_list(context["evidence"]) and length(context["evidence"]) in 1..2 and
+      context["purpose"] in ~w(interpret_episode interpret_scan interpret_resource interpret_work) and
+      is_list(context["evidence"]) and length(context["evidence"]) >= 1 and
+      length(context["evidence"]) <= if(context["purpose"] == "interpret_work", do: 3, else: 2) and
       Enum.all?(context["evidence"], fn e ->
         valid =
           case context["purpose"] do
             "interpret_episode" -> valid_evidence?(e, "activity_episode")
             "interpret_scan" -> valid_evidence?(e, "project_scan")
             "interpret_resource" -> Resources.valid_evidence?(e)
+            "interpret_work" -> valid_evidence?(e, "work_sample")
           end
 
         valid and e["project_id"] == context["project_id"]
       end) and Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
       hd(context["evidence"])["id"] == context["anchor_id"] and
-      context["id"] == Contract.digest(Map.delete(context, "id"))
+      (context["purpose"] != "interpret_work" or
+         Enum.all?(
+           context["evidence"],
+           &(&1["record_id"] == hd(context["evidence"])["record_id"])
+         )) and
+      valid_prior?(context) and context["id"] == Contract.digest(Map.delete(context, "id"))
+  end
+
+  defp valid_prior?(context) do
+    case Map.fetch(context, "prior_interpretation") do
+      :error ->
+        true
+
+      {:ok, prior} ->
+        context["purpose"] == "interpret_work" and length(context["evidence"]) >= 2 and
+          Contract.keys?(prior, ~w(id model summary)) and Contract.id?(prior["id"]) and
+          Contract.text?(prior["model"], 256) and
+          Contract.keys?(prior["summary"], ~w(text evidence_ids)) and
+          Contract.text?(prior["summary"]["text"], 512) and
+          is_list(prior["summary"]["evidence_ids"]) and
+          Enum.at(context["evidence"], 1)["id"] in prior["summary"]["evidence_ids"] and
+          Enum.all?(prior["summary"]["evidence_ids"], fn id ->
+            Enum.any?(tl(context["evidence"]), &(&1["id"] == id))
+          end)
+    end
   end
 
   def episode_evidence(row) do
@@ -232,6 +277,78 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       update_in(ledger, ["scan_history"], fn history ->
         Enum.take(Enum.uniq_by([evidence | history], & &1["id"]), @scan_limit)
       end)
+    end
+  end
+
+  @doc "Admit a material trusted sample, not every repeated poll."
+  def record_work(ledger, project, sample, source, now) do
+    sample = Map.put(sample, "source_id", source)
+    previous = latest_work(ledger, project, sample["resource_id"])
+
+    if previous && previous["data"] == sample do
+      ledger
+    else
+      # Duplicate durable evidence identities are never inserted.
+      evidence = Evidence.new("work_sample", project, sample["resource_id"], now, sample)
+
+      if Enum.any?(ledger["work_samples"], &(&1["id"] == evidence["id"])) do
+        ledger
+      else
+        update_in(ledger, ["work_samples"], &Enum.take([evidence | &1], @work_limit))
+      end
+    end
+  end
+
+  def latest_work(ledger, project, resource) do
+    Enum.find(ledger["work_samples"], fn row ->
+      row["project_id"] == project and row["record_id"] == resource
+    end)
+  end
+
+  def work_context(anchor, ledger) do
+    related =
+      ledger["work_samples"]
+      |> Enum.drop_while(&(&1["id"] != anchor["id"]))
+      |> Enum.drop(1)
+      |> Enum.filter(fn row ->
+        row["project_id"] == anchor["project_id"] and row["record_id"] == anchor["record_id"]
+      end)
+
+    previous = List.first(related)
+    base = context("interpret_work", [anchor | List.wrap(previous)])
+
+    prior =
+      if previous do
+        ledger["world_knowledge"]
+        |> Map.values()
+        |> Enum.find(fn row ->
+          row["status"] == "accepted" and row["context"]["purpose"] == "interpret_work" and
+            row["context"]["anchor_id"] == previous["id"] and
+            not Map.has_key?(ledger["intent"]["corrections"], row["id"])
+        end)
+      end
+
+    if prior do
+      summary = prior["result"]["summary"]
+      support = Enum.filter(related, &(&1["id"] in summary["evidence_ids"]))
+
+      if length(support) in 1..2 and length(support) == length(summary["evidence_ids"]) do
+        body =
+          base
+          |> Map.delete("id")
+          |> Map.put("evidence", [anchor | support])
+          |> Map.put("prior_interpretation", %{
+            "id" => prior["id"],
+            "model" => prior["route"]["model"],
+            "summary" => summary
+          })
+
+        Map.put(body, "id", Contract.digest(body))
+      else
+        base
+      end
+    else
+      base
     end
   end
 
@@ -275,6 +392,9 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
           "resource_excerpt" ->
             Resources.retained?(ledger, e)
+
+          "work_sample" ->
+            e in ledger["work_samples"]
 
           kind when kind in ~w(resource_focus resource_revision) ->
             e in ledger["resource_history"]
@@ -370,6 +490,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       &Map.reject(&1, fn {_, row} -> row["project_id"] == project end)
     )
     |> update_in(["scan_history"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
+    |> update_in(["work_samples"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
   end
 
   @doc false

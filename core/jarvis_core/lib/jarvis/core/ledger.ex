@@ -28,6 +28,7 @@ defmodule Jarvis.Core.Ledger do
       "profile" => nil,
       "world_knowledge" => %{},
       "scan_history" => [],
+      "work_samples" => [],
       "managed_read_serial" => 0
     })
     |> Intent.normalize()
@@ -60,7 +61,7 @@ defmodule Jarvis.Core.Ledger do
     Contract.keys?(
       data,
       @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history intent resources resource_history managed_read_serial task_plans acquisition_plans history_schedules)
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history work_samples intent resources resource_history managed_read_serial task_plans acquisition_plans history_schedules)
     ) and
       data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
       Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and

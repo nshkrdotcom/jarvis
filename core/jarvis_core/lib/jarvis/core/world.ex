@@ -200,6 +200,7 @@ defmodule Jarvis.Core.World do
       project_id: nil,
       started_at_ms: nil,
       engaged: nil,
+      application: nil,
       resource: nil,
       resource_at_ms: nil,
       resource_seen_at_ms: nil
@@ -215,6 +216,7 @@ defmodule Jarvis.Core.World do
         :project_id,
         :started_at_ms,
         :engaged,
+        :application,
         :resource,
         :resource_at_ms
       ])
@@ -242,6 +244,7 @@ defmodule Jarvis.Core.World do
            engaged: nil,
            started_at_ms: nil,
            project_id: nil,
+           application: nil,
            resource: nil,
            resource_at_ms: nil,
            resource_seen_at_ms: nil
@@ -263,6 +266,7 @@ defmodule Jarvis.Core.World do
        %{
          s
          | project_id: project,
+           application: nil,
            resource: nil,
            resource_at_ms: nil,
            resource_seen_at_ms: nil,
@@ -291,6 +295,7 @@ defmodule Jarvis.Core.World do
          s
          | engaged: false,
            started_at_ms: nil,
+           application: nil,
            resource: nil,
            resource_at_ms: nil,
            resource_seen_at_ms: nil
@@ -316,6 +321,10 @@ defmodule Jarvis.Core.World do
     end
   end
 
+  defp apply_observation(world, _, s, %Observation{kind: :application, data: data}, _) do
+    {world, %{s | application: data.application}}
+  end
+
   defp apply_observation(world, _, s, _, _), do: {world, s}
 
   defp resource_source(s, %Observation{kind: :resource, sequence: sequence, data: data}) do
@@ -323,6 +332,15 @@ defmodule Jarvis.Core.World do
          (s.session == :active and s.engaged == true and s.project_id == data.project_id),
        do: :ok,
        else: {:error, :resource_source_not_active}
+  end
+
+  defp resource_source(s, %Observation{kind: kind, sequence: sequence, data: data})
+       when kind in [:application, :work_sample] do
+    if sequence == s.last_sequence + 1 and s.session == :active and s.engaged == true and
+         s.project_id == data.project_id and
+         (kind == :application or s.application == data.sample["application"]),
+       do: :ok,
+       else: {:error, :work_source_not_active}
   end
 
   defp resource_source(_, _), do: :ok
