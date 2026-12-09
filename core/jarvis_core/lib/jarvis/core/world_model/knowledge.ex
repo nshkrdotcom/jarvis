@@ -406,7 +406,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       |> Enum.filter(fn row ->
         row["project_id"] == anchor["project_id"] and
           if anchor["data"]["source_id"] == "checkout" do
-            row["data"]["source_id"] == "checkout" and semantic_work?(row)
+            checkout_related?(anchor, row)
           else
             row["record_id"] == anchor["record_id"]
           end
@@ -414,8 +414,18 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
     related =
       if anchor["data"]["source_id"] == "checkout" do
-        {same, others} = Enum.split_with(related, &(&1["record_id"] == anchor["record_id"]))
-        same ++ others
+        # A synthetic checkout-history resource ID is not a file identity.
+        # Prefer complementary pages, then successive observations of one file.
+        {pages, other} = Enum.split_with(related, &same_commit?(anchor, &1))
+
+        {same, others} =
+          Enum.split_with(other, fn row ->
+            anchor["data"]["representation"] != "git_commit" and
+              row["data"]["representation"] != "git_commit" and
+              row["record_id"] == anchor["record_id"]
+          end)
+
+        pages ++ same ++ others
       else
         related
       end
@@ -430,7 +440,10 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         |> Enum.find(fn row ->
           row["status"] == "accepted" and row["context"]["purpose"] == "interpret_work" and
             row["context"]["anchor_id"] == previous["id"] and
-            not Map.has_key?(ledger["intent"]["corrections"], row["id"])
+            not Map.has_key?(ledger["intent"]["corrections"], row["id"]) and
+            (anchor["data"]["source_id"] != "checkout" or
+               (checkout_context_related?(row["context"]) and
+                  Enum.all?(row["context"]["evidence"], &(&1 in related))))
         end)
       end
 
@@ -457,6 +470,47 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       base
     end
   end
+
+  @doc "Check the relevance of a retained checkout context without rewriting its evidence."
+  def checkout_context_related?(%{"purpose" => "interpret_work", "evidence" => [anchor | rest]}) do
+    get_in(anchor, ["data", "source_id"]) == "checkout" and
+      Enum.all?(rest, &checkout_related?(anchor, &1))
+  end
+
+  def checkout_context_related?(_), do: false
+
+  defp checkout_related?(anchor, row) do
+    a = anchor["data"]
+    b = row["data"]
+
+    row["project_id"] == anchor["project_id"] and b["source_id"] == "checkout" and
+      semantic_work?(row) and
+      (same_commit?(anchor, row) or
+         (a["representation"] != "git_commit" and b["representation"] != "git_commit" and
+            row["record_id"] == anchor["record_id"]) or
+         not MapSet.disjoint?(observed_paths(a), observed_paths(b)))
+  end
+
+  defp same_commit?(anchor, row) do
+    a = anchor["data"]
+    b = row["data"]
+
+    a["representation"] == "git_commit" and b["representation"] == "git_commit" and
+      is_binary(a["commit"]) and a["commit"] == b["commit"]
+  end
+
+  # The host writes a Resource header before each included patch. Git hunk
+  # contents start with a space, plus or minus, so an exact header is not a
+  # path mention inside a diff. Missing/clipped headers prove no relationship.
+  defp observed_paths(%{"representation" => "git_commit", "text" => text}) do
+    ~r/^Resource: ([A-Za-z0-9_-][A-Za-z0-9_.\/ -]{0,127})\r?$/m
+    |> Regex.scan(text, capture: :all_but_first)
+    |> List.flatten()
+    |> MapSet.new()
+  end
+
+  defp observed_paths(%{"label" => label}) when is_binary(label), do: MapSet.new([label])
+  defp observed_paths(_), do: MapSet.new()
 
   def episode_context(row), do: context("interpret_episode", [episode_evidence(row)])
 
@@ -519,9 +573,20 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       |> Map.values()
       |> Enum.filter(&(&1["context"]["anchor_id"] == anchor["id"]))
 
-    case records do
+    # Older releases selected unrelated commits solely by a synthetic history
+    # resource ID. Keep those records intact, but allow a new, relevant context
+    # for a retained anchor. Do not replace an explicit user correction or
+    # launch over a running attempt. Once a relevant context exists its normal
+    # retry/terminal policy applies, so migration cannot loop on rejected rows.
+    relevant = Enum.filter(records, &checkout_context_related?(&1["context"]))
+
+    case relevant do
       [] ->
-        work_context(anchor, ledger)
+        if Enum.all?(records, fn row ->
+             row["status"] != "running" and
+               not Map.has_key?(ledger["intent"]["corrections"], row["id"])
+           end),
+           do: work_context(anchor, ledger)
 
       [row] ->
         if checkout_retry?(row, route, now) and retained?(ledger, row["context"]),

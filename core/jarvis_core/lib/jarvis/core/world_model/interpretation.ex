@@ -106,7 +106,9 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
         {"Cite e1 in the summary. ", "e1", "The cache lifetime is 120 seconds."}
       end
 
-    "Explain actual changed behavior or meaning, not the evidence container. " <>
+    "Explain actual changed behavior or meaning in e1, the anchor, not the evidence container. " <>
+      "Only e1 establishes the anchor's changes. Other records are supporting observations; " <>
+      "attribute their changes separately and never present them as changes in e1. " <>
       "Name relevant identifiers and exact material values, conditions and outcomes " <>
       "visible in data.text. Git hunk + and - lines are additions and removals. " <>
       "git_commit is parent-to-commit history; git_diff is relative to HEAD; " <>
@@ -173,8 +175,8 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
   defp page_instruction(%{"evidence" => [%{"data" => %{"coverage" => coverage}} | _]}) do
     if Map.get(coverage, "offset", 0) > 0 or Map.get(coverage, "remaining", 0) > 0 do
       "Each page covers part of a historical commit. Evidence marked same_commit_as_anchor " <>
-        "is from the same commit, not a later revision. Describe the actual sampled changes " <>
-        "and do not infer unsampled content. "
+        "is from the same commit, not a later revision. Describe the anchor page's changes, " <>
+        "identify supporting pages separately and do not infer unsampled content. "
     else
       ""
     end
@@ -203,7 +205,9 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
           if context["purpose"] == "interpret_work" do
             # Original evidence stays intact in the retained context. Opaque
             # identifiers are unnecessary for the model's semantic reading.
-            Map.update!(row, "data", fn data ->
+            row
+            |> Map.put("role", if(n == 1, do: "anchor", else: "supporting_observation"))
+            |> Map.update!("data", fn data ->
               projected =
                 Map.take(data, ~w(label text representation complete coverage application scan))
 
