@@ -236,4 +236,140 @@ defmodule Jarvis.ConsolidatedMemoryTest do
     assert {:error, :paused} = Jarvis.memory_page(server, "work")
     assert Contract.id?(row["id"])
   end
+
+  test "work answer schema enumerates whole citation groups without exposing original IDs" do
+    packet =
+      for i <- 1..7 do
+        %{
+          "ref" => "e#{i}",
+          "id" => "original-#{i}",
+          "interpretation_id" => "comment-#{i}",
+          "observed_at_ms" => @now + 8 - i,
+          "text" => "Observation #{i}",
+          "correction" => "User correction"
+        }
+      end
+
+    schema = WorkMemory.answer_schema(packet)
+    assert %{"type" => "string", "enum" => groups} = get_in(schema, ~w(properties evidence_refs))
+    assert length(groups) == 127
+    assert length(Enum.uniq(groups)) == 127
+    assert "e1,e3,e7" in groups
+    refute "e7,e1" in groups
+    refute "" in groups
+    input = WorkMemory.answer_input("What happened?", packet, "Previous question")
+    assert Enum.map(input["evidence"], & &1["ref"]) == Enum.reverse(Enum.map(packet, & &1["ref"]))
+    refute JSON.encode!(input) =~ "original-"
+    refute JSON.encode!(input) =~ "comment-"
+    assert Enum.all?(input["evidence"], &(&1["correction"] == "User correction"))
+    assert input["previous_question"] == "Previous question"
+    assert WorkMemory.answer_prompt(packet, nil) =~ "not an array"
+    assert WorkMemory.answer_prompt(packet, :invalid_work_answer) =~ "previous response failed"
+
+    for group <- groups do
+      assert {{:ok, answer}, %{check: :ok, group_allowed: true}} =
+               WorkMemory.answer_with_metadata(packet, %{
+                 "answer" => "Grounded observation.",
+                 "evidence_refs" => group
+               })
+
+      assert Enum.map(answer["citations"], & &1["ref"]) == String.split(group, ",")
+
+      assert Enum.all?(
+               answer["citations"],
+               &(&1["id"] in Enum.map(packet, fn row -> row["id"] end))
+             )
+    end
+
+    assert {:ok, %{"citations" => [%{"id" => "original-1"}, %{"id" => "original-7"}]}} =
+             WorkMemory.answer(packet, %{
+               "answer" => "Legacy exact array.",
+               "evidence_refs" => ["e7", "e1"]
+             })
+  end
+
+  test "work answer validation rejects invented and malformed references with metadata only" do
+    packet = [%{"ref" => "e1", "id" => "original-1"}, %{"ref" => "e2", "id" => "original-2"}]
+
+    for {raw, check} <- [
+          {"e1,e99", :unknown_citations},
+          {"e1,e1", :duplicate_citations},
+          {"e2,e1", :invalid_citation_group},
+          {"e1, e2", :unknown_citations},
+          {[], :empty_citations},
+          {nil, :invalid_citation_shape},
+          {["e1", %{"ref" => "e2"}], :unknown_citations},
+          {String.duplicate("e", 129), :invalid_citation_shape}
+        ] do
+      assert {{:error, :invalid_work_answer}, %{check: ^check}} =
+               WorkMemory.answer_with_metadata(packet, %{
+                 "answer" => "PRIVATE-MARKER",
+                 "evidence_refs" => raw
+               })
+    end
+
+    assert {{:error, :invalid_work_answer}, metadata} =
+             WorkMemory.answer_with_metadata(packet, %{
+               "answer" => "PRIVATE-MARKER",
+               "evidence_refs" => "e2,PRIVATE-MARKER"
+             })
+
+    assert %{
+             check: :unknown_citations,
+             returned_ref_mask: 2,
+             unknown_ref_count: 1,
+             group_allowed: false
+           } = metadata
+
+    refute inspect(metadata) =~ "PRIVATE-MARKER"
+
+    for text <- ["", "  ", String.duplicate("a", 3001), <<0>>, 1] do
+      assert {{:error, :invalid_work_answer}, %{check: :invalid_answer_text}} =
+               WorkMemory.answer_with_metadata(packet, %{
+                 "answer" => text,
+                 "evidence_refs" => "e1"
+               })
+    end
+
+    assert {{:error, :invalid_work_answer}, %{check: :invalid_answer_shape}} =
+             WorkMemory.answer_with_metadata(packet, %{
+               "answer" => "Valid text",
+               "evidence_refs" => "e1",
+               "extra" => true
+             })
+  end
+
+  test "work answer recovery is bounded to one validation retry without retrying tool calls" do
+    assert {:ok, :accepted} =
+             WorkMemory.retry_answer(fn
+               1, nil ->
+                 send(self(), :first)
+                 {:error, :invalid_work_answer}
+
+               2, :invalid_work_answer ->
+                 send(self(), :second)
+                 {:ok, :accepted}
+             end)
+
+    assert_received :first
+    assert_received :second
+
+    assert {:error, :invalid_work_answer_json} =
+             WorkMemory.retry_answer(fn attempt, _ ->
+               send(self(), {:attempt, attempt})
+               {:error, :invalid_work_answer_json}
+             end)
+
+    assert_received {:attempt, 1}
+    assert_received {:attempt, 2}
+    refute_received {:attempt, 3}
+
+    for reason <- [
+          :unexpected_tool_calls,
+          :remote_endpoint_disallowed,
+          :work_answer_provider_error
+        ] do
+      assert {:error, ^reason} = WorkMemory.retry_answer(fn 1, nil -> {:error, reason} end)
+    end
+  end
 end

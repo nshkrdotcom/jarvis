@@ -1,13 +1,17 @@
 # Qualification
 
-**Current cross-repository source: D027 consolidated (D026 included).**
+**Current cross-repository source: D027 consolidated, through D031 recall repair.**
 
 [WORK_MEMORY.md](WORK_MEMORY.md) documents the current connected work agent:
 forward and reverse history, cold archive-v3, typed evidence investigation,
 resource memory, local questions/citations/corrections, and verification.
-The earlier portable WM status below is historical. The latest executed
-installed baseline is D025, not D027. D027 is a single cumulative overlay
-against D025; use the Menu Nook integrated qualifier after both commits.
+The earlier portable WM status below is historical. D030 passed strict
+core release quality (131 tests, one excluded), native build/signing, 47
+host tests, actual committed/working interpretation, fixture-aware semantics,
+and v3 restart/indexed recall. It stopped at local-model question validation
+with `invalid_work_answer`; the fallback was correctly not accepted. D025
+remains the last verified installed baseline. Apply the D031 repair overlays
+on committed D030 Jarvis and D028 Menu Nook; do not reapply D026 or D027.
 No separate setup or new grant is required for the existing enrolled profile.
 
 On Windows, from the Menu Nook root, run `scripts/qualify-jarvis-product.ps1

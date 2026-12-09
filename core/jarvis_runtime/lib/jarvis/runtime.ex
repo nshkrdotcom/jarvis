@@ -421,6 +421,7 @@ defmodule Jarvis.Runtime do
          {:ok, packet} <-
            memory_packet(state, projects, WorkMemory.retrieval_question(question, prior)) do
       id = nonce()
+      route = state.routes[state.background_route]
 
       entry = %{
         kind: :work_query,
@@ -430,7 +431,8 @@ defmodule Jarvis.Runtime do
         owner: owner,
         scope: memory_fence(state),
         question: question,
-        packet: packet
+        packet: packet,
+        route_id: if(route, do: route.id)
       }
 
       row = %{
@@ -448,8 +450,6 @@ defmodule Jarvis.Runtime do
         | work_answers: state.work_answers |> Map.put(id, row) |> Map.take(order),
           work_answer_order: order
       }
-
-      route = state.routes[state.background_route]
 
       next =
         if (packet != [] and route) && route.mode in [:local, :test] && route.structured? &&
@@ -2794,7 +2794,11 @@ defmodule Jarvis.Runtime do
       trace: Map.get(entry, :trace),
       worker_id: Map.get(entry, :id),
       generation: if(is_tuple(binding) and tuple_size(binding) == 3, do: elem(binding, 1)),
-      evidence_count: length(context["evidence"] || [])
+      evidence_count:
+        if(entry.kind == :work_query,
+          do: length(entry.packet),
+          else: length(context["evidence"] || [])
+        )
     }
   end
 

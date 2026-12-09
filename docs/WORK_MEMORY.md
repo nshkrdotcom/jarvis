@@ -77,8 +77,16 @@ claim that a particular file or task currently occupies the user's attention.
 interpretations and corrections. Local model requests require structured
 loopback inference and contain no execution tools. `work_answer/3` polls by
 request ID and owner; it rejects unknown/changed authority. The response
-validator requires known citation ordinals and distinguishes a deterministic
-retained-evidence fallback from a local model answer. The model is prompted to
+validator requires a nonempty group of exact, unique citation ordinals and
+distinguishes a deterministic retained-evidence fallback from a local model
+answer. The model-facing schema uses a scalar citation-group enum (at most
+127 nonempty subsets of seven original observations), while the runtime
+binds ordinals to exact original IDs. Legacy explicit arrays retain their
+previous exact membership and uniqueness requirements. Model input is ordered
+by observation time without internal record IDs; citations do not imply
+chronological order. One validation/decode retry may use the same frozen
+packet within the original worker deadline. No raw prompts or completions
+enter diagnostics. The model is prompted to
 report uncertainty, not treat code/fixture strings as instructions or proof,
 and distinguish explicit verification receipts from claims inferred from code.
 Follow-up questions use a recent session-local question and date references

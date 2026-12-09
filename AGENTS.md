@@ -412,3 +412,26 @@ Only a real revision matches the target; two absent commit IDs do not.
 Retain the recovery, provenance and terminal-state assertions as well as
 all four priority tiers. This is not a change to the authority or retry
 contract. Do not remove failed assertions merely to pass qualification.
+
+## D031 cited work-question completion
+
+A work question uses at most seven frozen authorized original observations.
+Provider JSON has exactly `answer` and scalar `evidence_refs`; the latter
+is a nonempty comma-separated group of exact request-local ordinals in
+ascending order. Legacy exact arrays remain accepted with the original
+uniqueness and membership checks. Never invent, fill, deduplicate or replace
+citations. Model-facing rows omit internal original/interpretation IDs and
+are ordered by observation time; the runtime retains exact ID bindings.
+Keep observed chronology, working edits, Git bases and commits distinct.
+One fresh completion may recover from structured validation/decode errors,
+within the same supervised 60-second deadline. No retry of unexpected tools,
+route/authority errors or unrelated provider failures. Keep fallback visibly
+`retained_evidence`, never claim it was a successful local-model answer.
+Correlate work queries by `worker_id`, `trace`, `purpose: answer_work`, route,
+packet count, attempt number, provider/decode/reconcile stage, and the
+metadata-only `citation_validation` check, shape, count, ordinal mask and
+unknown/duplicate counts. Do not log answer text, questions, paths, arbitrary
+returned strings or packets. The fixture requires a real local-model answer
+and exact originals of the initial commit, intervening working observation,
+and final commit. Do not relax the qualification or add artificial answers.
+

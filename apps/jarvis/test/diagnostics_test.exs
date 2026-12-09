@@ -161,4 +161,65 @@ defmodule Jarvis.DiagnosticsTest do
     assert [ready] = Enum.filter(events, &(&1["event"] == "runtime_started"))
     assert ready["seq"] > List.last(phases)["seq"]
   end
+
+  test "real cognition boundary traces work answer validation attempts without model prose" do
+    start_supervised!(Trace)
+
+    packet = [
+      %{"ref" => "e1", "id" => "id-1", "observed_at_ms" => 1, "text" => "Original observation"},
+      %{"ref" => "e2", "id" => "id-2", "observed_at_ms" => 2, "text" => "Later observation"}
+    ]
+
+    route = fn refs ->
+      %Jarvis.Cognition.Route{
+        id: "mock",
+        mode: :test,
+        destination: "fixture",
+        account: "fixture",
+        qualified?: true,
+        structured?: true,
+        client:
+          Inference.Client.new!(
+            adapter: Inference.Adapters.Mock,
+            model: "fixture",
+            adapter_opts: [
+              response_object: %{"answer" => "PRIVATE-MARKER", "evidence_refs" => refs}
+            ]
+          )
+      }
+    end
+
+    assert {:error, :invalid_work_answer} =
+             Jarvis.Cognition.answer_work(route.("e1,e99"), "Question", packet)
+
+    assert {:ok, %{"citations" => [%{"id" => "id-1"}, %{"id" => "id-2"}]}} =
+             Jarvis.Cognition.answer_work(route.("e1,e2"), "Question", packet)
+
+    snapshot = Trace.snapshot()
+    rows = Enum.filter(snapshot["events"], &(&1["event"] == "citation_validation"))
+    assert [first, retry, accepted] = rows
+
+    assert %{
+             "purpose" => "answer_work",
+             "attempts" => 1,
+             "evidence_count" => 2,
+             "check" => "unknown_citations",
+             "returned_ref_mask" => 1,
+             "unknown_ref_count" => 1,
+             "citation_retry" => false,
+             "status" => "error"
+           } = first
+
+    assert %{
+             "attempts" => 2,
+             "citation_retry" => true,
+             "retry_reason" => "invalid_work_answer",
+             "check" => "unknown_citations"
+           } = retry
+
+    assert %{"attempts" => 1, "check" => "ok", "returned_ref_mask" => 3, "status" => "ok"} =
+             accepted
+
+    refute JSON.encode!(snapshot) =~ "PRIVATE-MARKER"
+  end
 end
