@@ -367,6 +367,92 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     if blocked, do: {:error, :checkout_history_full}, else: {:ok, next}
   end
 
+  @doc "Retained coverage of the in-progress commit, or the completed frontier. Not an ancestry proof."
+  def checkout_coverage(ledger, project, source) do
+    target =
+      get_in(ledger, ["checkout_progress", project, "commit"]) ||
+        ledger["checkout_frontiers"][project]
+
+    rows =
+      Enum.filter(ledger["work_samples"], fn row ->
+        data = row["data"]
+
+        is_binary(target) and is_binary(source) and row["project_id"] == project and
+          data["source_id"] == source and data["representation"] == "git_commit" and
+          data["commit"] == target
+      end)
+
+    # Replays can leave multiple observations of one offset. Count the newest
+    # retained version only. Never add legacy sampled-path totals to page totals.
+    modern = Enum.filter(rows, &is_integer(get_in(&1, ["data", "coverage", "offset"])))
+
+    pages =
+      if modern == [] do
+        Enum.take(rows, 1)
+      else
+        modern
+        |> Enum.uniq_by(&get_in(&1, ["data", "coverage", "offset"]))
+        |> Enum.sort_by(&get_in(&1, ["data", "coverage", "offset"]))
+      end
+
+    counts = Enum.map(pages, & &1["data"]["coverage"])
+
+    paths =
+      case counts do
+        [first | _] -> first["paths"]
+        [] -> nil
+      end
+
+    # Count only a contiguous prefix. Eviction, inconsistent totals or legacy
+    # sampling cannot be mistaken for complete retained path coverage.
+    {examined, included, withheld} =
+      if modern == [] do
+        case pages do
+          [%{"data" => %{"complete" => true, "coverage" => %{"included" => n, "paths" => n}}}] ->
+            {n, n, 0}
+
+          _ ->
+            {nil, nil, nil}
+        end
+      else
+        Enum.reduce_while(counts, {0, 0, 0}, fn c, {offset, included, withheld} = totals ->
+          if c["paths"] == paths and c["offset"] == offset do
+            {:cont, {offset + c["examined"], included + c["included"], withheld + c["withheld"]}}
+          else
+            {:halt, totals}
+          end
+        end)
+      end
+
+    semantic = Enum.filter(pages, &semantic_work?/1)
+    anchors = MapSet.new(semantic, & &1["id"])
+
+    accepted =
+      ledger["world_knowledge"]
+      |> Map.values()
+      |> Enum.filter(fn row ->
+        row["project_id"] == project and row["status"] == "accepted" and
+          MapSet.member?(anchors, row["context"]["anchor_id"]) and
+          checkout_context_related?(row["context"])
+      end)
+      |> MapSet.new(& &1["context"]["anchor_id"])
+      |> MapSet.size()
+
+    %{
+      "target" => target,
+      "retained_pages" => length(pages),
+      "paths" => paths,
+      "contiguous_examined" => examined,
+      "included_in_prefix" => included,
+      "withheld_in_prefix" => withheld,
+      "legacy_sampling" => rows != [] and modern == [],
+      "path_coverage_complete" => is_integer(paths) and examined == paths,
+      "semantic_pages" => length(semantic),
+      "accepted_pages" => accepted,
+      "complete_text" => match?([%{"data" => %{"complete" => true}}], pages)
+    }
+  end
+
   @doc "Completed, retained commit identities usable as a verified recovery base."
   def recovery_bases(ledger, project, source) do
     ledger["work_samples"]

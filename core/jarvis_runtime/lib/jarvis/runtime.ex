@@ -285,7 +285,9 @@ defmodule Jarvis.Runtime do
            "progress" => state.ledger["checkout_progress"][project],
            "recovery_bases" =>
              Knowledge.recovery_bases(state.ledger, project, state.world.checkout_source),
-           "reconciliation" => state.ledger["checkout_reconciliations"][project]
+           "reconciliation" => state.ledger["checkout_reconciliations"][project],
+           "coverage" =>
+             Knowledge.checkout_coverage(state.ledger, project, state.world.checkout_source)
          }}
       end
 

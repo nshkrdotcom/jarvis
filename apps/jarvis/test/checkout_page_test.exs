@@ -89,7 +89,19 @@ defmodule Jarvis.CheckoutPageTest do
       assert :ok = admit(server, gen, 1, sample(0, 4, 5))
       assert {:ok, nil} = Jarvis.checkout_frontier(server, "work")
 
-      assert {:ok, %{"frontier" => nil, "progress" => %{"commit" => @commit, "next" => 4}}} =
+      assert {:ok,
+              %{
+                "frontier" => nil,
+                "progress" => %{"commit" => @commit, "next" => 4},
+                "coverage" => %{
+                  "target" => @commit,
+                  "retained_pages" => 1,
+                  "contiguous_examined" => 4,
+                  "path_coverage_complete" => false,
+                  "semantic_pages" => 1,
+                  "accepted_pages" => 0
+                }
+              }} =
                Jarvis.checkout_position(server, "work")
 
       assert {:error, :checkout_page_changed} = admit(server, gen, 2, sample(0, 4, 5))
@@ -106,7 +118,19 @@ defmodule Jarvis.CheckoutPageTest do
     {:ok, server} = Jarvis.start_link(opts)
 
     try do
-      assert {:ok, %{"frontier" => nil, "progress" => %{"commit" => @commit, "next" => 4}}} =
+      assert {:ok,
+              %{
+                "frontier" => nil,
+                "progress" => %{"commit" => @commit, "next" => 4},
+                "coverage" => %{
+                  "target" => @commit,
+                  "retained_pages" => 1,
+                  "contiguous_examined" => 4,
+                  "path_coverage_complete" => false,
+                  "semantic_pages" => 1,
+                  "accepted_pages" => 0
+                }
+              }} =
                Jarvis.checkout_position(server, "work")
 
       gen = connect(server)
@@ -114,8 +138,21 @@ defmodule Jarvis.CheckoutPageTest do
       assert {:ok, nil} = Jarvis.checkout_frontier(server, "work")
       assert :ok = admit(server, gen, 2, sample(8, 1, 0))
 
-      assert {:ok, %{"frontier" => @commit, "progress" => nil}} =
-               Jarvis.checkout_position(server, "work")
+      assert {:ok,
+              %{
+                "frontier" => @commit,
+                "progress" => nil,
+                "coverage" => %{
+                  "target" => @commit,
+                  "retained_pages" => 3,
+                  "paths" => 9,
+                  "contiguous_examined" => 9,
+                  "path_coverage_complete" => true,
+                  "semantic_pages" => 3,
+                  "accepted_pages" => 0,
+                  "complete_text" => false
+                }
+              }} = Jarvis.checkout_position(server, "work")
 
       assert {:ok, %{"work_samples" => ids, "evidence" => evidence}} =
                Jarvis.world_model(server, "work")
@@ -129,13 +166,56 @@ defmodule Jarvis.CheckoutPageTest do
       assert :ok = Jarvis.pause(server)
       assert :ok = Jarvis.clear_history(server, "work")
 
-      assert {:ok, %{"frontier" => @next_commit, "progress" => nil}} =
+      assert {:ok,
+              %{
+                "frontier" => @next_commit,
+                "progress" => nil,
+                "coverage" => %{
+                  "target" => @next_commit,
+                  "retained_pages" => 0,
+                  "paths" => nil,
+                  "contiguous_examined" => nil,
+                  "path_coverage_complete" => false
+                }
+              }} =
                Jarvis.checkout_position(server, "work")
 
       assert {:ok, %{"work_samples" => []}} = Jarvis.world_model(server, "work")
     after
       GenServer.stop(server)
     end
+  end
+
+  test "legacy sampling and missing prefix never imply complete retained coverage" do
+    alias Jarvis.Core.WorldModel.Knowledge
+    base = put_in(Ledger.new(), ["checkout_frontiers", "work"], @commit)
+    legacy = sample(0, 4, 5)
+
+    legacy =
+      put_in(legacy["coverage"], %{
+        "paths" => 9,
+        "included" => 4,
+        "withheld" => 5,
+        "partial" => true
+      })
+
+    ledger = Knowledge.record_work(base, "work", legacy, "checkout", 1_700_000_000_000)
+
+    assert %{
+             "legacy_sampling" => true,
+             "contiguous_examined" => nil,
+             "path_coverage_complete" => false
+           } =
+             Knowledge.checkout_coverage(ledger, "work", "checkout")
+
+    ledger = Knowledge.record_work(ledger, "work", sample(8, 1, 0), "checkout", 1_700_000_000_001)
+
+    assert %{
+             "legacy_sampling" => false,
+             "contiguous_examined" => 0,
+             "retained_pages" => 1,
+             "path_coverage_complete" => false
+           } = Knowledge.checkout_coverage(ledger, "work", "checkout")
   end
 
   test "reconciliation is fenced, retains old work and requires a completed retained base" do
