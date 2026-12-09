@@ -16,6 +16,12 @@ defmodule Jarvis do
   def disconnect_source(server, source_id, generation),
     do: call(server, {:disconnect, source_id, generation})
 
+  @doc "Replace trusted checkout scope authority; a changed set invalidates its source generation."
+  def configure_checkout(server, projects), do: call(server, {:configure_checkout, projects})
+
+  @doc "Durably admitted committed revision, not a volatile host cursor."
+  def checkout_frontier(server, project), do: call(server, {:checkout_frontier, project})
+
   def ingest(server, observation), do: call(server, {:ingest, observation})
   def ingest_batch(server, batch), do: call(server, {:ingest_batch, batch})
   def snapshot(server), do: call(server, :snapshot)

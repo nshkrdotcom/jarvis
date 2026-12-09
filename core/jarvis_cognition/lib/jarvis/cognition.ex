@@ -142,7 +142,11 @@ defmodule Jarvis.Cognition do
              {:error, :structured_output_unavailable},
          data = JSON.encode!(Interpretation.model_input(context)),
          true <-
-           byte_size(data) <= if(context["purpose"] == "interpret_work", do: 24_000, else: 6_000) ||
+           byte_size(data) <=
+             if(context["purpose"] in ~w(interpret_work summarize_history),
+               do: 24_000,
+               else: 6_000
+             ) ||
              {:error, :context_limit},
          {:ok, messages} <-
            normalize_messages([

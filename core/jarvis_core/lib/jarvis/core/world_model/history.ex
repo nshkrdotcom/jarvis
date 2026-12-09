@@ -4,9 +4,9 @@ defmodule Jarvis.Core.WorldModel.History do
   alias Jarvis.Core.WorldModel.{Interpretation, Knowledge, Resources, Temporal}
 
   @complete_boundaries ~w(idle session_inactive workspace_changed task_changed)
-  @summary_kinds ~w(activity_episode project_scan resource_focus resource_revision resource_excerpt)
+  @summary_kinds ~w(activity_episode project_scan resource_focus resource_revision resource_excerpt work_sample)
   @summary_limit 6
-  @summary_bytes 6_000
+  @summary_bytes 24_000
 
   def project(ledger, project, from, until_ms, limit) do
     if Contract.utc_ms?(from) and Contract.utc_ms?(until_ms) and from < until_ms do

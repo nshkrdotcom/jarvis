@@ -13,13 +13,17 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> Map.put_new("world_knowledge", %{})
     |> Map.put_new("scan_history", [])
     |> Map.put_new("work_samples", [])
+    |> Map.put_new("checkout_frontiers", %{})
   end
 
   def valid?(ledger) do
     rows = ledger["world_knowledge"]
     scans = ledger["scan_history"]
 
-    is_map(rows) and map_size(rows) <= @limit and
+    is_map(ledger["checkout_frontiers"]) and
+      Enum.all?(ledger["checkout_frontiers"], fn {project, revision} ->
+        Map.has_key?(ledger["projects"], project) and Jarvis.Observation.revision?(revision)
+      end) and is_map(rows) and map_size(rows) <= @limit and
       Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
       is_list(scans) and length(scans) <= @scan_limit and
       Enum.all?(scans, &valid_evidence?(&1, "project_scan")) and
@@ -33,9 +37,10 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   defp valid_record?(id, row) do
     Contract.keys?(
-      if(is_map(row), do: Map.delete(row, "question_answers"), else: row),
+      if(is_map(row), do: Map.drop(row, ~w(question_answers attempts)), else: row),
       ~w(id project_id context route status created_at_ms settled_at_ms result reason)
     ) and
+      Map.get(row, "attempts", 1) in 1..2 and
       id == row["id"] and Contract.id?(id) and valid_context?(row["context"]) and
       id == row["context"]["id"] and row["project_id"] == row["context"]["project_id"] and
       Contract.keys?(row["route"], ~w(id model)) and Contract.id?(row["route"]["id"]) and
@@ -223,6 +228,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       end) and Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
       hd(context["evidence"])["id"] == context["anchor_id"] and
       (context["purpose"] != "interpret_work" or
+         (hd(context["evidence"])["data"]["source_id"] == "checkout" and
+            Enum.all?(context["evidence"], &(&1["data"]["source_id"] == "checkout"))) or
          Enum.all?(
            context["evidence"],
            &(&1["record_id"] == hd(context["evidence"])["record_id"])
@@ -306,6 +313,42 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     end
   end
 
+  def semantic_work?(row) do
+    data = row["data"]
+
+    data["representation"] in ~w(git_diff file_excerpt) or
+      (data["representation"] == "git_commit" and data["coverage"]["included"] > 0)
+  end
+
+  # Never advance a frontier by evicting a material commit that has not
+  # reached a terminal interpretation. The host will retry the same page.
+  def record_checkout_work(ledger, project, sample, source, now) do
+    next = record_work(ledger, project, sample, source, now)
+    removed = ledger["work_samples"] -- next["work_samples"]
+
+    blocked =
+      Enum.any?(removed, fn row ->
+        row["data"]["source_id"] == "checkout" and semantic_work?(row) and
+          row["data"]["representation"] == "git_commit" and
+          not Enum.any?(ledger["world_knowledge"], fn {_, entry} ->
+            entry["context"]["anchor_id"] == row["id"] and entry["status"] != "running"
+          end)
+      end)
+
+    if blocked, do: {:error, :checkout_history_full}, else: {:ok, next}
+  end
+
+  @doc "Admission and committed frontier are one ledger transition, never host-local progress."
+  def record_commit(ledger, project, sample, source, previous, now) do
+    if ledger["checkout_frontiers"][project] == previous do
+      with {:ok, next} <- record_checkout_work(ledger, project, sample, source, now) do
+        {:ok, put_in(next, ["checkout_frontiers", project], sample["commit"])}
+      end
+    else
+      {:error, :checkout_frontier_changed}
+    end
+  end
+
   def latest_work(ledger, project, resource) do
     Enum.find(ledger["work_samples"], fn row ->
       row["project_id"] == project and row["record_id"] == resource
@@ -318,8 +361,21 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       |> Enum.drop_while(&(&1["id"] != anchor["id"]))
       |> Enum.drop(1)
       |> Enum.filter(fn row ->
-        row["project_id"] == anchor["project_id"] and row["record_id"] == anchor["record_id"]
+        row["project_id"] == anchor["project_id"] and
+          if anchor["data"]["source_id"] == "checkout" do
+            row["data"]["source_id"] == "checkout" and semantic_work?(row)
+          else
+            row["record_id"] == anchor["record_id"]
+          end
       end)
+
+    related =
+      if anchor["data"]["source_id"] == "checkout" do
+        {same, others} = Enum.split_with(related, &(&1["record_id"] == anchor["record_id"]))
+        same ++ others
+      else
+        related
+      end
 
     previous = List.first(related)
     base = context("interpret_work", [anchor | List.wrap(previous)])
@@ -412,19 +468,52 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       end)
   end
 
+  # Retries are for durable checkout evidence only. Do not create another
+  # semantic identity merely because earlier context was interpreted meanwhile.
+  def checkout_candidate(ledger, anchor, route, now) do
+    records =
+      ledger["world_knowledge"]
+      |> Map.values()
+      |> Enum.filter(&(&1["context"]["anchor_id"] == anchor["id"]))
+
+    case records do
+      [] ->
+        work_context(anchor, ledger)
+
+      [row] ->
+        if checkout_retry?(row, route, now) and retained?(ledger, row["context"]),
+          do: row["context"]
+
+      _ ->
+        nil
+    end
+  end
+
+  defp checkout_retry?(row, route, now) do
+    row["context"]["purpose"] == "interpret_work" and
+      get_in(row, ["context", "evidence", Access.at(0), "data", "source_id"]) == "checkout" and
+      Map.get(row, "attempts", 1) < 2 and
+      row["status"] in ~w(interrupted cancelled failed) and
+      (row["status"] != "failed" or
+         row["reason"] in ~w(inference_failed interpretation_provider_error deadline_elapsed worker_failed)) and
+      is_integer(row["settled_at_ms"]) and
+      (row["status"] == "interrupted" or row["settled_at_ms"] + 60_000 <= now or
+         row["route"]["model"] != route.client.model)
+  end
+
   def start(ledger, context, route, now) do
     id = context["id"]
     rows = ledger["world_knowledge"]
 
     cond do
-      Map.has_key?(rows, id) ->
+      Map.has_key?(rows, id) and not checkout_retry?(rows[id], route, now) ->
         {:error, :already_attempted}
 
       not retained?(ledger, context) ->
         {:error, :evidence_expired}
 
       true ->
-        rows = make_room(rows)
+        rows = if Map.has_key?(rows, id), do: rows, else: make_room(rows)
 
         row = %{
           "id" => id,
@@ -435,7 +524,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
           "created_at_ms" => now,
           "settled_at_ms" => nil,
           "result" => nil,
-          "reason" => nil
+          "reason" => nil,
+          "attempts" => if(rows[id], do: Map.get(rows[id], "attempts", 1) + 1, else: 1)
         }
 
         {:ok, Map.put(ledger, "world_knowledge", Map.put(rows, id, row))}
@@ -498,6 +588,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     )
     |> update_in(["scan_history"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
     |> update_in(["work_samples"], &Enum.reject(&1, fn row -> row["project_id"] == project end))
+    |> update_in(["checkout_frontiers"], &Map.delete(&1, project))
   end
 
   @doc false

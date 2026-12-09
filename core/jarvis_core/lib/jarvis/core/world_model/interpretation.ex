@@ -115,15 +115,16 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
   end
 
   defp purpose_prompt(%{"purpose" => "interpret_work"}) do
-    "Describe the specific observed code/document content and likely relevance. e1 is the newest permitted work evidence; " <>
+    "Describe the specific observed code/document content and likely relevance. e1 is the material work evidence being interpreted; " <>
       "if e2 is supplied, compare it to e1 and cite both in the summary. A git_diff is a checkout change relative to HEAD; " <>
+      "git_commit is historical parent-to-commit change evidence; its scan is a separate current observation. Coverage reports included and withheld paths, not proof of complete history. " <>
       "file_excerpt contains sampled file text, not necessarily the full document. git_status describes metadata only. If complete is false, some content was omitted. " <>
       "Legacy samples without representation contain the complete small file. A null application means application identity is unknown. " <>
       "If supplied, application identity was sampled independently in foreground. None of this proves document focus, " <>
       "that the user made the edit, or that any command/test ran. Scan counts are a separate nearby observation, not proof of file status. " <>
       "State the actual content difference, not just the hash or counts. Qualify inferred purpose as hypothesis. " <>
       "If prior_interpretation is present, treat it as tentative historical commentary; verify it against original cited evidence, not as a fact. " <>
-      "Identify a specific useful next verification as a question when warranted; do not invent success, intent or other resources."
+      "Only ask a specific material question whose resolution would improve the interpretation. Return no questions for routine unknown intent, elapsed time, or missing proof unrelated to the change. Do not invent success, intent or other resources."
   end
 
   defp purpose_prompt(_) do

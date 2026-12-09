@@ -19,6 +19,7 @@ defmodule Jarvis.Observation do
           | :application
           | :work_sample
           | :project_status
+          | :checkout_commit
   @type t :: %__MODULE__{
           source_id: String.t(),
           generation: String.t(),
@@ -55,6 +56,18 @@ defmodule Jarvis.Observation do
 
   # Legacy exact-file records remain valid. Checkout evidence has no measured
   # application identity; it explicitly describes the acquired representation.
+  def revision?(value),
+    do: is_binary(value) and Regex.match?(~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/, value)
+
+  defp work_representation?(%{"representation" => "git_commit"} = sample) do
+    base = Map.drop(sample, ~w(commit parent coverage))
+
+    work_representation?(Map.put(base, "representation", "git_diff")) and
+      revision?(sample["commit"]) and
+      (is_nil(sample["parent"]) or revision?(sample["parent"])) and
+      valid_coverage?(sample["coverage"])
+  end
+
   defp work_representation?(sample) do
     (Contract.keys?(sample, ~w(application resource_id label revision text scan)) and
        application?(sample["application"])) or
@@ -68,6 +81,14 @@ defmodule Jarvis.Observation do
          is_binary(sample["content_sha256"]) and
          Regex.match?(~r/\A[0-9a-f]{64}\z/, sample["content_sha256"]) and
          (not sample["complete"] or sample["content_sha256"] == sample["revision"]))
+  end
+
+  defp valid_coverage?(coverage) do
+    Contract.keys?(coverage, ~w(paths included withheld partial)) and
+      Enum.all?(~w(paths included withheld), fn key ->
+        is_integer(coverage[key]) and coverage[key] in 0..1_000_000
+      end) and coverage["included"] + coverage["withheld"] == coverage["paths"] and
+      is_boolean(coverage["partial"])
   end
 
   defp valid_scan?(facts) do
@@ -106,7 +127,17 @@ defmodule Jarvis.Observation do
 
   defp valid_data?(:work_sample, data) do
     Contract.keys?(data, [:project_id, :sample]) and
-      Contract.id?(data.project_id) and work_sample?(data.sample)
+      Contract.id?(data.project_id) and work_sample?(data.sample) and
+      data.sample["representation"] != "git_commit"
+  end
+
+  defp valid_data?(:checkout_commit, data) do
+    Contract.keys?(data, [:project_id, :sample, :previous]) and
+      Contract.id?(data.project_id) and work_sample?(data.sample) and
+      data.sample["representation"] == "git_commit" and
+      (is_nil(data.previous) or revision?(data.previous)) and
+      (is_nil(data.previous) or data.sample["parent"] == data.previous) and
+      data.sample["commit"] != data.previous
   end
 
   defp valid_data?(:project_status, data) do

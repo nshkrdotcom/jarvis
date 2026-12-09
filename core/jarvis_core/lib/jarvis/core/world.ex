@@ -3,20 +3,30 @@ defmodule Jarvis.Core.World do
   alias Jarvis.{Contract, Episode, Observation, Proposal}
   alias Jarvis.Core.Policy
 
-  defstruct mode: :running, projects: MapSet.new(), streams: %{}, episodes: [], episode_limit: 64
+  defstruct mode: :running,
+            projects: MapSet.new(),
+            streams: %{},
+            episodes: [],
+            episode_limit: 64,
+            checkout_source: nil,
+            checkout_grants: MapSet.new()
+
   @type t :: %__MODULE__{}
 
   def new(opts) when is_list(opts) do
     sources = Keyword.get(opts, :sources, [])
     projects = Keyword.get(opts, :projects, [])
     limit = Keyword.get(opts, :episode_limit, 64)
+    checkout = Keyword.get(opts, :checkout_source)
 
-    if valid_ids?(sources, 32) and valid_ids?(projects, 256) and limit in 0..256 do
+    if valid_ids?(sources, 32) and valid_ids?(projects, 256) and limit in 0..256 and
+         (is_nil(checkout) or (checkout == "checkout" and checkout in sources)) do
       {:ok,
        %__MODULE__{
          projects: MapSet.new(projects),
          streams: Map.new(sources, &{&1, stream()}),
-         episode_limit: limit
+         episode_limit: limit,
+         checkout_source: checkout
        }}
     else
       {:error, :invalid_configuration}
@@ -24,6 +34,38 @@ defmodule Jarvis.Core.World do
   end
 
   def new(_), do: {:error, :invalid_configuration}
+
+  @doc "Trusted host replaces checkout authority; changed scopes invalidate the old generation."
+  def checkout_grants(world, projects, now) do
+    if not is_nil(world.checkout_source) and valid_ids?(projects, 256) and
+         MapSet.subset?(MapSet.new(projects), world.projects) do
+      grants = MapSet.new(projects)
+
+      if grants == world.checkout_grants do
+        {:ok, world}
+      else
+        source = world.checkout_source
+        generation = world.streams[source].generation
+
+        world =
+          if generation do
+            {:ok, next} = disconnect(world, source, generation, now)
+            next
+          else
+            world
+          end
+
+        {:ok, %{world | checkout_grants: grants}}
+      end
+    else
+      {:error, :invalid_checkout_authority}
+    end
+  end
+
+  def checkout_authorized?(world, source, project) do
+    source == world.checkout_source and not is_nil(source) and
+      MapSet.member?(world.checkout_grants, project) and MapSet.member?(world.projects, project)
+  end
 
   def connect(%{mode: :paused}, _, _, _), do: {:error, :paused}
 
@@ -57,7 +99,7 @@ defmodule Jarvis.Core.World do
          {:ok, s} <- fetch(world, observation.source_id),
          :ok <- generation(s, observation.generation),
          true <- observation.sequence > s.last_sequence || {:error, :stale_sequence},
-         :ok <- resource_source(s, observation) do
+         :ok <- source_policy(world, s, observation) do
       id = observation.source_id
       missing = observation.sequence - s.last_sequence - 1
 
@@ -326,6 +368,33 @@ defmodule Jarvis.Core.World do
   end
 
   defp apply_observation(world, _, s, _, _), do: {world, s}
+
+  defp source_policy(world, stream, %Observation{source_id: source} = observation) do
+    if source == world.checkout_source do
+      contiguous = observation.sequence == stream.last_sequence + 1
+
+      permitted =
+        case observation do
+          %Observation{kind: :heartbeat} ->
+            true
+
+          %Observation{kind: kind, data: data}
+          when kind in [:project_status, :checkout_commit, :work_sample] ->
+            checkout_authorized?(world, source, data.project_id) and
+              (kind == :project_status or
+                 (is_nil(data.sample["application"]) and is_binary(data.sample["representation"])))
+
+          _ ->
+            false
+        end
+
+      if contiguous and permitted, do: :ok, else: {:error, :checkout_source_not_authorized}
+    else
+      if observation.kind == :checkout_commit,
+        do: {:error, :checkout_source_not_authorized},
+        else: resource_source(stream, observation)
+    end
+  end
 
   defp resource_source(s, %Observation{kind: :resource, sequence: sequence, data: data}) do
     if sequence > s.last_sequence + 1 or
