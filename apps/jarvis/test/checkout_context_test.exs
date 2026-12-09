@@ -356,4 +356,124 @@ defmodule Jarvis.CheckoutContextTest do
     assert Ledger.valid?(accepted)
     assert is_nil(Knowledge.checkout_candidate(accepted, latest, route(), @now + 100_000))
   end
+
+  test "committed page recovery preserves failed context and reports exact durable status" do
+    ledger = Ledger.new() |> Ledger.enroll("work")
+    {ledger, first} = append(ledger, page(@first, "one.ex", 0), @now)
+    {ledger, second} = append(ledger, page(@first, "two.ex", 1), @now + 1)
+    ledger = put_in(ledger, ["checkout_frontiers", "work"], @first)
+    context = Knowledge.work_context(second, ledger)
+    id = context["id"]
+    assert context["evidence"] == [second, first]
+
+    assert %{"page_states" => [_, %{"status" => "ready", "attempts" => []}]} =
+             Knowledge.checkout_coverage(ledger, "work", "checkout", route(), @now + 1)
+
+    assert {:ok, running} = Knowledge.start(ledger, context, route(), @now + 2)
+    failed = Knowledge.settle(running, id, "failed", :invalid_interpretation_anchor, @now + 3)
+
+    assert %{
+             "page_states" => [
+               _,
+               %{
+                 "status" => "retry_wait",
+                 "retry_due_at_ms" => due,
+                 "attempts" => [
+                   %{
+                     "context" => ^id,
+                     "attempts" => 1,
+                     "reason" => "invalid_interpretation_anchor"
+                   }
+                 ]
+               }
+             ]
+           } =
+             Knowledge.checkout_coverage(failed, "work", "checkout", route(), @now + 4)
+
+    assert due == @now + 10_003
+    assert Knowledge.checkout_candidate(failed, second, route(), due) == context
+    assert {:ok, retry} = Knowledge.start(failed, context, route(), due)
+    exhausted = Knowledge.settle(retry, id, "failed", :invalid_interpretation_anchor, due + 1)
+    fallback = Knowledge.checkout_candidate(exhausted, second, route(), due + 2)
+    fallback_id = fallback["id"]
+    assert fallback_id != id
+    assert fallback["evidence"] == [second]
+    refute Map.has_key?(fallback, "prior_interpretation")
+
+    assert %{"page_states" => [_, %{"status" => "recovery_ready", "candidate" => ^fallback_id}]} =
+             Knowledge.checkout_coverage(exhausted, "work", "checkout", route(), due + 2)
+
+    assert {:ok, recovering} = Knowledge.start(exhausted, fallback, route(), due + 2)
+    assert is_nil(Knowledge.checkout_candidate(recovering, second, route(), due + 3))
+    assert {:ok, result} = Interpretation.reconcile(fallback, response("e1"))
+    accepted = Knowledge.settle(recovering, fallback_id, "accepted", result, due + 3)
+    assert accepted["world_knowledge"][id] == exhausted["world_knowledge"][id]
+    assert Ledger.valid?(accepted)
+    assert is_nil(Knowledge.checkout_candidate(accepted, second, route(), due + 100_000))
+
+    assert %{
+             "accepted_pages" => 1,
+             "page_states" => [_, %{"status" => "accepted", "recovered" => true}]
+           } =
+             Knowledge.checkout_coverage(accepted, "work", "checkout", route(), due + 4)
+
+    recovery_failed =
+      Knowledge.settle(recovering, fallback_id, "failed", :invalid_interpretation_shape, due + 3)
+
+    assert Knowledge.checkout_candidate(recovery_failed, second, route(), due + 10_003) ==
+             fallback
+
+    assert {:ok, retry} = Knowledge.start(recovery_failed, fallback, route(), due + 10_003)
+
+    terminal =
+      Knowledge.settle(retry, fallback_id, "failed", :invalid_interpretation_shape, due + 10_004)
+
+    assert is_nil(Knowledge.checkout_candidate(terminal, second, route(), due + 100_000))
+
+    assert %{
+             "accepted_pages" => 0,
+             "page_states" => [_, %{"status" => "terminal", "attempts" => attempts}]
+           } =
+             Knowledge.checkout_coverage(terminal, "work", "checkout", route(), due + 100_000)
+
+    assert Enum.map(attempts, & &1["attempts"]) == [2, 2]
+    assert Ledger.valid?(terminal)
+    # A user correction blocks creating any further recovery identity.
+    corrected = put_in(exhausted, ["intent", "corrections", id], %{})
+    assert is_nil(Knowledge.checkout_candidate(corrected, second, route(), due + 2))
+    # A non-validation provider failure does not authorize a simplified context.
+    assert {:ok, provider_retry} = Knowledge.start(failed, context, route(), due)
+    provider_failed = Knowledge.settle(provider_retry, id, "failed", :inference_failed, due + 1)
+    assert is_nil(Knowledge.checkout_candidate(provider_failed, second, route(), due + 100_000))
+    assert Knowledge.checkout_attention_priority(ledger, first) == 1
+
+    assert Knowledge.checkout_attention_priority(
+             put_in(ledger, ["checkout_frontiers", "work"], @second),
+             first
+           ) == 2
+  end
+
+  test "new checkout interpretation refuses capacity rather than evicting earlier attempts" do
+    ledger = Ledger.new() |> Ledger.enroll("work")
+
+    ledger =
+      Enum.reduce(1..256, ledger, fn i, acc ->
+        revision = Base.encode16(:crypto.hash(:sha, Integer.to_string(i)), case: :lower)
+        {acc, row} = append(acc, commit(revision, nil, "file_#{i}.ex", "+value #{i}\n"), @now + i)
+        context = Knowledge.work_context(row, acc)
+        assert {:ok, running} = Knowledge.start(acc, context, route(), @now + i)
+        Knowledge.settle(running, context["id"], "failed", :context_limit, @now + i)
+      end)
+
+    [latest, previous | _] = ledger["work_samples"]
+    context = Knowledge.work_context(latest, ledger)
+    body = context |> Map.delete("id") |> Map.put("evidence", [latest, previous])
+    extra = Map.put(body, "id", Contract.digest(body))
+
+    assert {:error, :checkout_interpretation_full} =
+             Knowledge.start(ledger, extra, route(), @now + 300)
+
+    assert map_size(ledger["world_knowledge"]) == 256
+    assert Ledger.valid?(ledger)
+  end
 end

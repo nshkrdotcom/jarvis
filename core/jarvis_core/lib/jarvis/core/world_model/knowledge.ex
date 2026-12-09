@@ -379,7 +379,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
   end
 
   @doc "Retained coverage of the in-progress commit, or the completed frontier. Not an ancestry proof."
-  def checkout_coverage(ledger, project, source) do
+  def checkout_coverage(ledger, project, source, route \\ nil, now \\ 0) do
     target =
       get_in(ledger, ["checkout_progress", project, "commit"]) ||
         ledger["checkout_frontiers"][project]
@@ -388,18 +388,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     {pages, modern, paths, examined, included, withheld} = path_coverage(rows)
 
     semantic = Enum.filter(pages, &semantic_work?/1)
-    anchors = MapSet.new(semantic, & &1["id"])
-
-    accepted =
-      ledger["world_knowledge"]
-      |> Map.values()
-      |> Enum.filter(fn row ->
-        row["project_id"] == project and row["status"] == "accepted" and
-          MapSet.member?(anchors, row["context"]["anchor_id"]) and
-          checkout_context_related?(row["context"])
-      end)
-      |> MapSet.new(& &1["context"]["anchor_id"])
-      |> MapSet.size()
+    states = Enum.map(semantic, &checkout_page_state(ledger, &1, route, now))
+    accepted = Enum.count(states, &(&1["status"] == "accepted"))
 
     %{
       "target" => target,
@@ -412,6 +402,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       "path_coverage_complete" => is_integer(paths) and examined == paths,
       "semantic_pages" => length(semantic),
       "accepted_pages" => accepted,
+      "page_states" => states,
       "complete_text" => match?([%{"data" => %{"complete" => true}}], pages)
     }
   end
@@ -669,6 +660,22 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       progress["paths"] == coverage["paths"] and progress["next"] == coverage["offset"]
   end
 
+  @doc false
+  def checkout_attention_priority(ledger, row) do
+    data = row["data"]
+    project = row["project_id"]
+
+    target =
+      get_in(ledger, ["checkout_progress", project, "commit"]) ||
+        ledger["checkout_frontiers"][project]
+
+    cond do
+      data["representation"] != "git_commit" -> 0
+      data["commit"] == target -> 1
+      true -> 2
+    end
+  end
+
   def latest_work(ledger, project, resource) do
     Enum.find(ledger["work_samples"], fn row ->
       row["project_id"] == project and row["record_id"] == resource
@@ -842,42 +849,165 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       end)
   end
 
-  # Retries are for durable checkout evidence only. Do not create another
-  # semantic identity merely because earlier context was interpreted meanwhile.
-  def checkout_candidate(ledger, anchor, route, now) do
-    records =
-      ledger["world_knowledge"]
-      |> Map.values()
-      |> Enum.filter(&(&1["context"]["anchor_id"] == anchor["id"]))
-
-    # Older releases selected unrelated commits solely by a synthetic history
-    # resource ID. Keep those records intact, but allow a new, relevant context
-    # for a retained anchor. Do not replace an explicit user correction or
-    # launch over a running attempt. Once a relevant context exists its normal
-    # retry/terminal policy applies, so migration cannot loop on rejected rows.
-    relevant = Enum.filter(records, &checkout_context_related?(&1["context"]))
-
-    case relevant do
-      [] ->
-        if Enum.all?(records, fn row ->
-             row["status"] != "running" and
-               not Map.has_key?(ledger["intent"]["corrections"], row["id"])
-           end),
-           do: work_context(anchor, ledger)
-
-      [row] ->
-        if checkout_retry?(row, route, now) and retained?(ledger, row["context"]),
-          do: row["context"]
-
-      _ ->
-        nil
-    end
-  end
-
   @validation_retry_reasons ~w(invalid_interpretation_reference invalid_interpretation_anchor
     invalid_interpretation_text invalid_interpretation_shape invalid_interpretation_json
     invalid_completion invalid_interpretation invalid_interpretation_comparison output_limit)
   @transient_retry_reasons ~w(inference_failed interpretation_provider_error deadline_elapsed worker_failed)
+  @safe_attempt_reasons @validation_retry_reasons ++
+                          @transient_retry_reasons ++
+                          ~w(runtime_restarted context_invalidated worker_unavailable context_limit
+                            invalid_evidence_reference invalid_interpretation_evidence unexpected_tool_calls
+                            structured_output_unavailable store_write_failed paused scope_changed
+                            local_route_required remote_endpoint_disallowed unqualified_route checkout_interpretation_full)
+
+  # The same selection policy drives both scheduling and durable diagnostics.
+  # Never regenerate a context merely because earlier commentary changed.
+  def checkout_candidate(ledger, anchor, route, now) do
+    {_, context, _} = checkout_decision(ledger, anchor, route, now)
+    context
+  end
+
+  defp checkout_page_state(ledger, anchor, route, now) do
+    {status, candidate, records} = checkout_decision(ledger, anchor, route, now)
+
+    retry_due_at =
+      if status == :retry_wait do
+        records
+        |> Enum.filter(fn row ->
+          checkout_context_related?(row["context"]) and checkout_retry_pending?(row)
+        end)
+        |> Enum.map(&retry_due/1)
+        |> Enum.min(fn -> nil end)
+      end
+
+    %{
+      "anchor" => anchor["id"],
+      "offset" => get_in(anchor, ["data", "coverage", "offset"]),
+      "status" => Atom.to_string(status),
+      "recovered" =>
+        status == :accepted and
+          Enum.any?(records, fn row ->
+            checkout_context_related?(row["context"]) and standalone_recovery?(anchor, row)
+          end) and
+          Enum.any?(records, fn row ->
+            row["status"] == "accepted" and row["context"]["evidence"] == [anchor]
+          end),
+      "candidate" => if(candidate, do: candidate["id"]),
+      "retry_due_at_ms" => retry_due_at,
+      "attempts" =>
+        Enum.map(records, fn row ->
+          %{
+            "context" => row["id"],
+            "status" => row["status"],
+            "attempts" => Map.get(row, "attempts", 1),
+            "reason" => safe_attempt_reason(row["reason"]),
+            "created_at_ms" => row["created_at_ms"],
+            "settled_at_ms" => row["settled_at_ms"],
+            "evidence_count" => length(row["context"]["evidence"]),
+            "related" => checkout_context_related?(row["context"])
+          }
+        end)
+    }
+  end
+
+  defp safe_attempt_reason(nil), do: nil
+  defp safe_attempt_reason(reason) when reason in @safe_attempt_reasons, do: reason
+  defp safe_attempt_reason(_), do: "unclassified"
+
+  defp checkout_decision(ledger, anchor, route, now) do
+    records =
+      ledger["world_knowledge"]
+      |> Map.values()
+      |> Enum.filter(&(&1["context"]["anchor_id"] == anchor["id"]))
+      |> Enum.sort_by(&{&1["created_at_ms"], &1["id"]})
+
+    relevant = Enum.filter(records, &checkout_context_related?(&1["context"]))
+
+    {status, candidate} =
+      cond do
+        Enum.any?(relevant, &(&1["status"] == "accepted")) ->
+          {:accepted, nil}
+
+        Enum.any?(records, &(&1["status"] == "running")) ->
+          {:running, nil}
+
+        Enum.any?(records, &Map.has_key?(ledger["intent"]["corrections"], &1["id"])) or
+            Enum.any?(relevant, fn row ->
+              Map.has_key?(
+                ledger["intent"]["corrections"],
+                get_in(row, ["context", "prior_interpretation", "id"])
+              )
+            end) ->
+          {:corrected, nil}
+
+        relevant == [] ->
+          candidate_decision(ledger, work_context(anchor, ledger), route, :ready)
+
+        length(relevant) == 1 ->
+          [row] = relevant
+
+          if standalone_recovery?(anchor, row) do
+            candidate_decision(
+              ledger,
+              context("interpret_work", [anchor]),
+              route,
+              :recovery_ready
+            )
+          else
+            retry_decision(ledger, row, route, now)
+          end
+
+        length(relevant) == 2 ->
+          # Only this exact two-context shape permits a retry of the fallback.
+          # Multiple unrelated historical versions are not an open retry budget.
+          standalone = context("interpret_work", [anchor])
+
+          case Enum.split_with(relevant, &(&1["id"] == standalone["id"])) do
+            {[fallback], [original]} ->
+              if standalone_recovery?(anchor, original),
+                do: retry_decision(ledger, fallback, route, now),
+                else: {:ambiguous_context, nil}
+
+            _ ->
+              {:ambiguous_context, nil}
+          end
+
+        true ->
+          {:ambiguous_context, nil}
+      end
+
+    {status, candidate, records}
+  end
+
+  # A single bounded recovery identity for a committed page only: interpret its
+  # original anchor without optional supporting observations after two failed
+  # structured attempts. Never simplify a successive working comparison. Keep
+  # both durable outcomes and require normal anchor validation for the fallback.
+  defp standalone_recovery?(anchor, row) do
+    anchor["data"]["representation"] == "git_commit" and
+      length(row["context"]["evidence"]) > 1 and
+      row["status"] == "failed" and Map.get(row, "attempts", 1) == 2 and
+      row["reason"] in @validation_retry_reasons
+  end
+
+  defp candidate_decision(ledger, context, route, ready) do
+    cond do
+      not retained?(ledger, context) -> {:evidence_expired, nil}
+      is_nil(route) -> {:route_unavailable, nil}
+      map_size(ledger["world_knowledge"]) >= @limit -> {:interpretation_capacity, nil}
+      true -> {ready, context}
+    end
+  end
+
+  defp retry_decision(ledger, row, route, now) do
+    cond do
+      not retained?(ledger, row["context"]) -> {:evidence_expired, nil}
+      not checkout_retry_pending?(row) -> {:terminal, nil}
+      is_nil(route) -> {:route_unavailable, nil}
+      checkout_retry?(row, route, now) -> {:retry_ready, row["context"]}
+      true -> {:retry_wait, nil}
+    end
+  end
 
   @doc false
   def checkout_retry_pending?(row) do
@@ -890,11 +1020,14 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       is_integer(row["settled_at_ms"])
   end
 
-  defp checkout_retry?(row, route, now) do
+  defp retry_due(row) do
     delay = if row["reason"] in @validation_retry_reasons, do: 10_000, else: 60_000
+    row["settled_at_ms"] + delay
+  end
 
+  defp checkout_retry?(row, route, now) do
     checkout_retry_pending?(row) and
-      (row["status"] == "interrupted" or row["settled_at_ms"] + delay <= now or
+      (row["status"] == "interrupted" or retry_due(row) <= now or
          row["route"]["model"] != route.client.model)
   end
 
@@ -908,6 +1041,9 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
       not retained?(ledger, context) ->
         {:error, :evidence_expired}
+
+      not Map.has_key?(rows, id) and map_size(rows) >= @limit and checkout_work_context?(context) ->
+        {:error, :checkout_interpretation_full}
 
       true ->
         rows = if Map.has_key?(rows, id), do: rows, else: make_room(rows)
@@ -927,6 +1063,11 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
         {:ok, Map.put(ledger, "world_knowledge", Map.put(rows, id, row))}
     end
+  end
+
+  defp checkout_work_context?(context) do
+    context["purpose"] == "interpret_work" and
+      get_in(context, ["evidence", Access.at(0), "data", "source_id"]) == "checkout"
   end
 
   # Only one automatic interpretation runs at a time. Evict the oldest

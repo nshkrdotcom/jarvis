@@ -12,7 +12,7 @@ defmodule Jarvis.Diagnostics do
   @events ~w(runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure
     checkout_authority checkout_connection checkout_position checkout_started checkout_finished
     checkout_cancelled checkout_admission history_chain history_tip history_policy history_page
-    git_command interpretation_queued interpretation_started interpretation_finished
+    git_command interpretation_queued interpretation_started interpretation_finished interpretation_admission
     inference_finished citation_validation worker_started worker_finished worker_exception worker_failed history_reconciled report_failed)a
   @ids ~w(project trace generation context anchor commit parent frontier head first_commit first_parent
     last_commit base route resource worker_id)a

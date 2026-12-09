@@ -312,8 +312,7 @@ defmodule Jarvis.Runtime do
            "recovery_bases" =>
              Knowledge.recovery_bases(state.ledger, project, state.world.checkout_source),
            "reconciliation" => state.ledger["checkout_reconciliations"][project],
-           "coverage" =>
-             Knowledge.checkout_coverage(state.ledger, project, state.world.checkout_source),
+           "coverage" => checkout_target_coverage(state, project),
            "backfill" =>
              Knowledge.checkout_backfill(state.ledger, project, state.world.checkout_source)
          }}
@@ -3892,6 +3891,55 @@ defmodule Jarvis.Runtime do
     end
   end
 
+  # Metadata-only target status is read from the durable ledger, not the
+  # bounded event ring or the newest three commentary records.
+  defp checkout_target_coverage(state, project) do
+    source = state.world.checkout_source
+    route = state.routes[state.background_route]
+    coverage = Knowledge.checkout_coverage(state.ledger, project, source, route, state.wall.())
+    stream = state.world.streams[source]
+
+    scheduler =
+      cond do
+        not state.storage_ok? -> :store_unavailable
+        state.world.mode == :paused -> :paused
+        is_nil(route) -> :route_unavailable
+        is_nil(stream) -> :source_disconnected
+        not World.checkout_authorized?(state.world, source, project) -> :not_authorized
+        not binding_current?(state, {source, stream.generation, stream.missing}) -> :source_stale
+        not background_slot?(state) -> :busy
+        true -> :available
+      end
+
+    queued = MapSet.new(state.attention, & &1.context["anchor_id"])
+
+    active =
+      state.active
+      |> Map.values()
+      |> Enum.filter(&(&1.kind == :world_interpretation))
+      |> MapSet.new(& &1.context["anchor_id"])
+
+    pages =
+      Enum.map(coverage["page_states"], fn page ->
+        page
+        |> Map.put("queued", MapSet.member?(queued, page["anchor"]))
+        |> Map.put("active", MapSet.member?(active, page["anchor"]))
+      end)
+
+    cooldown =
+      case state.attention_last[{project, "interpret_work"}] do
+        nil -> 0
+        last -> max(0, last + 5_000 - state.clock.())
+      end
+
+    coverage
+    |> Map.put("scheduler", Atom.to_string(scheduler))
+    |> Map.put("cooldown_ms", cooldown)
+    |> Map.put("queue_depth", length(state.attention))
+    |> Map.put("active_count", map_size(state.active))
+    |> Map.put("page_states", pages)
+  end
+
   # Recover semantic eligibility from durable evidence even when no new row
   # was inserted (route recovery, process restart, or a previously full queue).
   # Build one context per project at a time so it can include settled history.
@@ -3921,13 +3969,25 @@ defmodule Jarvis.Runtime do
               &(&1.kind == :world_interpretation and &1.project == row["project_id"])
             )
           end)
-          |> Enum.flat_map(fn row ->
-            case Knowledge.checkout_candidate(state.ledger, row, route, state.wall.()) do
-              nil -> []
-              context -> [attention_entry(state, context, binding)]
+          |> Enum.sort_by(&Knowledge.checkout_attention_priority(state.ledger, &1))
+          |> Enum.reduce({MapSet.new(), []}, fn row, {chosen, entries} = acc ->
+            project = row["project_id"]
+
+            if MapSet.member?(chosen, project) do
+              acc
+            else
+              case Knowledge.checkout_candidate(state.ledger, row, route, state.wall.()) do
+                nil ->
+                  acc
+
+                context ->
+                  {MapSet.put(chosen, project),
+                   [attention_entry(state, context, binding) | entries]}
+              end
             end
           end)
-          |> Enum.uniq_by(& &1.project)
+          |> elem(1)
+          |> Enum.reverse()
 
         Enum.reduce(candidates, state, fn entry, acc ->
           if length(acc.attention) < @attention_limit and attention_current?(acc, entry) do
@@ -4062,7 +4122,16 @@ defmodule Jarvis.Runtime do
                 next
             end
 
-          {:error, _} ->
+          {:error, reason} ->
+            Trace.emit(
+              :interpretation_admission,
+              Map.merge(worker_trace(entry), %{
+                status: :error,
+                reason: reason,
+                stage: :ledger_admission
+              })
+            )
+
             start_attention(%{state | attention_dropped: state.attention_dropped + 1})
         end
       else
