@@ -174,20 +174,12 @@ defmodule Jarvis.Runtime do
 
     checkout? =
       case message do
-        {:connect, ^source} ->
-          true
-
-        {:disconnect, ^source, _} ->
-          true
-
-        {:ingest, %Jarvis.Observation{source_id: ^source}} ->
-          true
-
+        {:connect, ^source} -> true
+        {:disconnect, ^source, _} -> true
+        {:ingest, %Jarvis.Observation{source_id: ^source}} -> true
         {:ingest_batch, rows} when is_list(rows) ->
           Enum.any?(rows, &match?(%Jarvis.Observation{source_id: ^source}, &1))
-
-        _ ->
-          false
+        _ -> false
       end
 
     not checkout? or match?({^pid, _}, state.checkout_owner)
@@ -203,10 +195,7 @@ defmodule Jarvis.Runtime do
           {:ok, world} ->
             owner = owner || {pid, Process.monitor(pid)}
             state = %{state | checkout_owner: owner}
-
-            if world == state.world,
-              do: {:reply, :ok, state},
-              else: world_reply(state, world, :ok)
+            if world == state.world, do: {:reply, :ok, state}, else: world_reply(state, world, :ok)
 
           error ->
             {:reply, error, state}
@@ -1355,11 +1344,10 @@ defmodule Jarvis.Runtime do
         |> HistorySchedule.clear(project)
 
       # Forget retained history without immediately replaying the same commits.
-      ledger =
-        case state.ledger["checkout_frontiers"][project] do
-          nil -> ledger
-          revision -> put_in(ledger, ["checkout_frontiers", project], revision)
-        end
+      ledger = case state.ledger["checkout_frontiers"][project] do
+        nil -> ledger
+        revision -> put_in(ledger, ["checkout_frontiers", project], revision)
+      end
 
       world = %{
         state.world
@@ -2988,7 +2976,6 @@ defmodule Jarvis.Runtime do
 
   defp admit_observation(state, ledger, %Jarvis.Observation{kind: :work_sample, data: data} = obs) do
     now = state.wall.()
-
     result =
       if obs.source_id == state.world.checkout_source do
         Knowledge.record_checkout_work(ledger, data.project_id, data.sample, obs.source_id, now)
@@ -3001,22 +2988,9 @@ defmodule Jarvis.Runtime do
     end
   end
 
-  defp admit_observation(
-         state,
-         ledger,
-         %Jarvis.Observation{kind: :checkout_commit, data: data} = obs
-       ) do
+  defp admit_observation(state, ledger, %Jarvis.Observation{kind: :checkout_commit, data: data} = obs) do
     now = state.wall.()
-
-    with {:ok, next} <-
-           Knowledge.record_commit(
-             ledger,
-             data.project_id,
-             data.sample,
-             obs.source_id,
-             data.previous,
-             now
-           ) do
+    with {:ok, next} <- Knowledge.record_commit(ledger, data.project_id, data.sample, obs.source_id, data.previous, now) do
       {:ok, admit_project_status(next, data.project_id, data.sample["scan"], now)}
     end
   end
@@ -3045,9 +3019,8 @@ defmodule Jarvis.Runtime do
 
   defp ingest_observation(ledger, world, %Jarvis.Observation{kind: :checkout_commit} = obs, now) do
     with :ok <- Jarvis.Observation.validate(obs),
-         true <-
-           ledger["checkout_frontiers"][obs.data.project_id] == obs.data.previous ||
-             {:error, :checkout_frontier_changed} do
+         true <- ledger["checkout_frontiers"][obs.data.project_id] == obs.data.previous ||
+                   {:error, :checkout_frontier_changed} do
       World.ingest(world, obs, now)
     end
   end
@@ -3336,7 +3309,8 @@ defmodule Jarvis.Runtime do
       context: context,
       binding: binding,
       epoch: state.session,
-      route_id: state.background_route
+      route_id: state.background_route,
+      previous_reason: nil
     }
   end
 
@@ -3398,10 +3372,7 @@ defmodule Jarvis.Runtime do
 
   defp binding_current?(_, nil), do: true
 
-  defp binding_current?(
-         %{world: %{checkout_source: source}} = state,
-         {source, generation, missing}
-       )
+  defp binding_current?(%{world: %{checkout_source: source}} = state, {source, generation, missing})
        when not is_nil(source) do
     case state.world.streams[source] do
       %{generation: ^generation, missing: ^missing, last_seen_at_ms: seen}
@@ -3570,10 +3541,7 @@ defmodule Jarvis.Runtime do
                  Knowledge.latest_work(state.ledger, row["project_id"], row["record_id"]) == row)
           end)
           |> Enum.reject(fn row ->
-            Enum.any?(
-              busy,
-              &(&1.kind == :world_interpretation and &1.project == row["project_id"])
-            )
+            Enum.any?(busy, &(&1.kind == :world_interpretation and &1.project == row["project_id"]))
           end)
           |> Enum.flat_map(fn row ->
             case Knowledge.checkout_candidate(state.ledger, row, route, state.wall.()) do
