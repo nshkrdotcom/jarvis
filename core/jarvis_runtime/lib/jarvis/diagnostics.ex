@@ -9,7 +9,7 @@ defmodule Jarvis.Diagnostics do
 
   @capacity 1024
   @context {__MODULE__, :context}
-  @events ~w(runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure store_history
+  @events ~w(profile_gate journal_admission runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure store_history
     checkout_authority checkout_connection checkout_position checkout_started checkout_finished
     checkout_cancelled checkout_admission history_chain history_tip history_policy history_page
     git_command interpretation_queued interpretation_started interpretation_finished interpretation_admission

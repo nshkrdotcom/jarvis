@@ -2,6 +2,28 @@ defmodule Jarvis do
   @moduledoc "Platform-neutral, explicitly hosted cognitive runtime. This trusted in-VM API is not a wire protocol or security sandbox."
   @type server :: GenServer.server()
 
+  def register_host(i, cap, sessions, sources, native),
+    do: GenServer.call(i, {:register, cap, sessions, sources, native})
+
+  def native_state(i, frame), do: GenServer.call(i, {:native, frame})
+  def gate_health(i), do: GenServer.call(i, :health)
+
+  def delegate_source(i, pid, scope, source, stream),
+    do: GenServer.call(i, {:delegate, pid, {scope, source, stream}})
+
+  def open_source(i, token), do: GenServer.call(i, {:open, token})
+  def reserve_page(i, lease, spec), do: GenServer.call(i, {:reserve, lease, spec})
+  def begin_read(i, ticket), do: GenServer.call(i, {:begin_read, ticket})
+  def release_page(i, ticket), do: GenServer.call(i, {:release, ticket})
+  def apply_live(i, ticket, packet), do: GenServer.call(i, {:apply_live, ticket, packet})
+
+  def retain_editor(i, ticket, seq, previous, following, item),
+    do: GenServer.call(i, {:retain, ticket, seq, previous, following, item})
+
+  def current_activity(i), do: GenServer.call(i, :current_activity)
+  def editor_history(i, query \\ nil), do: GenServer.call(i, {:editor_history, query})
+  def live_view(i, handle), do: GenServer.call(i, {:view, handle})
+
   def child_spec(opts) do
     %{
       id: Keyword.get(opts, :id, Keyword.get(opts, :name, __MODULE__)),

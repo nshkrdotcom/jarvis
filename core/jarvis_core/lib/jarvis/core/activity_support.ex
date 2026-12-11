@@ -47,19 +47,20 @@ defmodule Jarvis.Core.ActivitySupport do
 
   def check(_, _, _, _), do: {:error, :insufficient_evidence}
 
-  defp valid_event?(%Event{
-         ref: ref,
-         occurrence: occurrence,
-         role: role,
-         target: target,
-         basis: basis
-       }) do
+  @doc false
+  def valid_event?(%Event{
+        ref: ref,
+        occurrence: occurrence,
+        role: role,
+        target: target,
+        basis: basis
+      }) do
     Contract.id?(ref) and Contract.id?(occurrence) and (is_nil(target) or Contract.id?(target)) and
       role in [:invoke, :blocker, :queue_ack, :frame, :gap, :interaction] and
       (basis == :observed or match?({:vision, _}, basis))
   end
 
-  defp valid_event?(_), do: false
+  def valid_event?(_), do: false
 
   defp matches?(:retry, [
          %Event{role: :invoke, basis: :observed},

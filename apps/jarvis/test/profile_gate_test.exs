@@ -1,0 +1,142 @@
+defmodule Jarvis.ProfileGateTest do
+  use ExUnit.Case, async: true
+  alias Jarvis.Core.ActivitySupport.Event
+  alias Jarvis.Cognition.Route
+
+  @boot String.duplicate("a", 32)
+  @stream {"scope", "desktop", "events"}
+  @specification %{wire: 4096, decoded: 8192, representation: "activity.events", locator: "win"}
+
+  defp principal do
+    start_supervised!(Supervisor.child_spec({Agent, fn -> nil end}, id: make_ref()))
+  end
+
+  defp as_pid(pid, fun), do: Agent.get(pid, fn _ -> fun.() end)
+
+  defp event(id, role, target) do
+    %Event{
+      ref: id,
+      occurrence: id,
+      context: {"scope", "win", 7},
+      role: role,
+      target: target,
+      basis: :observed
+    }
+  end
+
+  defp setup_gate(grant) do
+    cap = :crypto.strong_rand_bytes(32)
+
+    gate =
+      start_supervised!(
+        {Jarvis.ProfileGate,
+         %{
+           owner: self(),
+           capability: cap,
+           grants: %{
+             @stream =>
+               Map.merge(%{capture: @specification, live_apply: true, owner_display: true}, grant)
+           }
+         }}
+      )
+
+    session = principal()
+    manager = principal()
+    native = principal()
+    assert :ok = Jarvis.register_host(gate, cap, session, manager, native)
+    assert {:error, :denied} = Jarvis.register_host(gate, cap, session, manager, native)
+    reader = self()
+
+    open = fn ->
+      as_pid(manager, fn -> Jarvis.delegate_source(gate, reader, "scope", "desktop", "events") end)
+    end
+
+    assert :confirm_arm = as_pid(native, fn -> Jarvis.native_state(gate, {:arming, @boot, 7}) end)
+    assert {:error, _} = open.()
+    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, {:confirmed, @boot, 7}) end)
+    {gate, session, native, open}
+  end
+
+  test "replacement fences the old reader and charges a held page until release" do
+    {gate, session, native, offer} = setup_gate(%{})
+    assert {:ok, token} = offer.()
+    assert {:error, _} = as_pid(session, fn -> Jarvis.open_source(gate, token) end)
+    assert {:ok, lease, _} = Jarvis.open_source(gate, token)
+    assert {:error, _} = Jarvis.open_source(gate, token)
+    assert {:ok, ticket} = Jarvis.reserve_page(gate, lease, @specification)
+    assert :ok = Jarvis.begin_read(gate, ticket)
+    assert {:ok, other} = offer.()
+    assert {:ok, _, _} = Jarvis.open_source(gate, other)
+    assert %{usage: %{pages: 1}} = Jarvis.gate_health(gate)
+    assert {:error, _} = Jarvis.apply_live(gate, ticket, %{})
+    assert :ok = Jarvis.release_page(gate, ticket)
+    assert %{usage: %{pages: 0}} = Jarvis.gate_health(gate)
+    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
+
+    assert {:error, _} =
+             as_pid(native, fn -> Jarvis.native_state(gate, {:confirmed, @boot, 7}) end)
+  end
+
+  for {name, roles, target, proposal, expected} <- [
+        {:retry, [:invoke, :blocker, :invoke], "export", "retry", :retry},
+        {:queued, [:invoke, :queue_ack], "export", "queued", :queued},
+        {:unidentified, [:interaction, :interaction, :interaction], nil, "retry", :unresolved}
+      ] do
+    test "automatic local completion with #{name} evidence" do
+      events =
+        for {role, n} <- Enum.with_index(unquote(roles)),
+            do: event("e#{n}", role, unquote(target))
+
+      answer = %{"relation" => unquote(proposal), "refs" => Enum.map(events, & &1.ref)}
+
+      client =
+        Inference.Client.new!(
+          adapter: Inference.Adapters.Mock,
+          model: "fixture",
+          adapter_opts: [response_object: answer]
+        )
+
+      route = %Route{
+        id: "fixture",
+        account: "local",
+        mode: :test,
+        client: client,
+        destination: "fixture",
+        qualified?: true,
+        structured?: true
+      }
+
+      {gate, session, native, offer} =
+        setup_gate(%{interpret: %{route: route, destination: "fixture", model: "fixture"}})
+
+      {:ok, token} = offer.()
+      {:ok, lease, _} = Jarvis.open_source(gate, token)
+      {:ok, ticket} = Jarvis.reserve_page(gate, lease, @specification)
+      :ok = Jarvis.begin_read(gate, ticket)
+      packet = %{events: events, relation: :unresolved, refs: []}
+      assert {:ok, handle} = Jarvis.apply_live(gate, ticket, packet)
+      :ok = Jarvis.release_page(gate, ticket)
+      view = fn -> as_pid(session, fn -> Jarvis.live_view(gate, handle) end) end
+
+      assert {:ok, %{relation: unquote(expected), completion: :unknown, model: status}} =
+               await(view, 150)
+
+      assert status == if(unquote(expected) == :unresolved, do: :unsupported, else: :accepted)
+      assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
+      assert {:error, :denied} = view.()
+    end
+  end
+
+  defp await(_, 0), do: flunk("live interpretation did not settle")
+
+  defp await(view, n) do
+    case view.() do
+      {:ok, %{model: :pending}} ->
+        Process.sleep(5)
+        await(view, n - 1)
+
+      value ->
+        value
+    end
+  end
+end
