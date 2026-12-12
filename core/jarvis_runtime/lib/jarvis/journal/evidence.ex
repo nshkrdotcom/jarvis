@@ -62,7 +62,7 @@ defmodule Jarvis.Journal.Evidence do
 
       if s == scope and src == source and
            SourceItem.resource_allowed?(representation, d.locator, resource) and
-           Map.get(d, :representation, "editor.text") == representation and
+           d.representation == representation and
            Jarvis.Journal.Retention.visible?(p, scope, Enum.at(row, 1)) and
            SourceItem.allowed?(d, purpose) and match?(%{retain: true}, g) and
            grant?(g, purpose) and

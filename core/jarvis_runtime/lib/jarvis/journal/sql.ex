@@ -59,7 +59,7 @@ defmodule Jarvis.Journal.SQL do
 
   defp execute(db, name, args) do
     Repo.on(db, fn ->
-      case Ecto.Adapters.SQL.query(Repo, Map.fetch!(@queries, name), args,
+      case Repo.query(Map.fetch!(@queries, name), args,
              log: false,
              timeout: 10_000
            ) do

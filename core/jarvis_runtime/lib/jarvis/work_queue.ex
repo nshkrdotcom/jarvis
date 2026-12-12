@@ -245,6 +245,7 @@ defmodule Jarvis.WorkQueue do
 end
 
 defmodule Jarvis.WorkQueue.Discover do
+  @moduledoc false
   use Oban.Worker,
     queue: :discovery,
     max_attempts: 10,
@@ -255,6 +256,7 @@ defmodule Jarvis.WorkQueue.Discover do
 end
 
 defmodule Jarvis.WorkQueue.Interpret do
+  @moduledoc false
   use Oban.Worker,
     queue: :cognition,
     max_attempts: 10,
@@ -265,6 +267,7 @@ defmodule Jarvis.WorkQueue.Interpret do
 end
 
 defmodule Jarvis.WorkQueue.Project do
+  @moduledoc false
   use Oban.Worker,
     queue: :projection,
     max_attempts: 10,
@@ -275,6 +278,7 @@ defmodule Jarvis.WorkQueue.Project do
 end
 
 defmodule Jarvis.WorkQueue.Repair do
+  @moduledoc false
   use Oban.Worker, queue: :discovery, max_attempts: 3, unique: [period: 60, states: :incomplete]
   @impl true
   def perform(job), do: Jarvis.WorkQueue.repair(job)

@@ -347,9 +347,9 @@ defmodule Jarvis.ProfileGate do
          _
        )
        when map_size(readers) == 0 and map_size(discoveries) == 0 do
-    if not active_capacity?(s),
-      do: {:reply, :ok, %{s | maintenance: true, saved_binding: nil, saved_deadline: nil}},
-      else: deny(s)
+    if active_capacity?(s),
+      do: deny(s),
+      else: {:reply, :ok, %{s | maintenance: true, saved_binding: nil, saved_deadline: nil}}
   end
 
   defp dispatch(:maintenance_leave, owner, %{owner: owner, maintenance: true} = s, _),
@@ -472,7 +472,7 @@ defmodule Jarvis.ProfileGate do
            s.grants[stream],
          true <- authorized?(s.grants[stream], s, stream),
          %{events: [%{context: {^scope, ^window, _}} | _] = events} <- packet,
-         true <- is_list(events) and length(events) in 1..128,
+         true <- length(events) <= 128,
          true <- length(events) <= Map.get(spec, :items, 128),
          true <-
            is_integer(first) and first > 0 and first <= 9_223_372_036_854_775_807 - length(events),
@@ -571,7 +571,7 @@ defmodule Jarvis.ProfileGate do
     sources =
       if key do
         Enum.filter(Journal.streams(p), fn {stream, p} ->
-          Map.get(p, :representation, "editor.text") == "editor.text" and
+          p.representation == "editor.text" and
             match?(%{owner_display: true, retain: true}, grants[stream]) and
             SourceItem.allowed?(p, "owner_display")
         end)
@@ -988,7 +988,8 @@ defmodule Jarvis.ProfileGate do
     s = close(s)
 
     cond do
-      not newer or s.maintenance or s.persistence_pending or s.db_job or active_capacity?(s) or
+      not newer or s.maintenance or s.persistence_pending or not is_nil(s.db_job) or
+        active_capacity?(s) or
         map_size(s.discoveries) > 0 or map_size(s.readers) > 0 ->
         deny(s)
 
@@ -1165,7 +1166,7 @@ defmodule Jarvis.ProfileGate do
   defp authorized_retained?(%{capture: %{representation: rep, locator: locator}, retain: true}, p)
        when locator == p.locator,
        do:
-         rep == Map.get(p, :representation, "editor.text") and
+         rep == p.representation and
            SourceItem.allowed?(p, "capture") and SourceItem.allowed?(p, "retain")
 
   defp authorized_retained?(_, _), do: false

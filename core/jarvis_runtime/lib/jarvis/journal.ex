@@ -3,7 +3,7 @@ defmodule Jarvis.Journal do
   Transactional journal services on the profile-local Ecto repository.
   Creation is separate from ordinary open; Gate owns boot and writer fences.
   """
-  alias Jarvis.Contracts.{Canonical, EvidenceIdentity}
+  alias Jarvis.Contracts.{Canonical, EvidenceIdentity, RetainedReceipt}
   alias Jarvis.Contracts.EvidenceIdentity.Gap
   alias Jarvis.Core.SourceItem
 
@@ -18,25 +18,33 @@ defmodule Jarvis.Journal do
       for scope <- streams |> Enum.map(&elem(&1.stream, 0)) |> Enum.uniq(),
           do: write(db, "scope", [scope])
 
-      for {{scope, source}, descriptors} <-
-            Enum.group_by(streams, fn x -> {elem(x.stream, 0), elem(x.stream, 1)} end) do
-        [first | _] = descriptors
-        adapter = Map.get(first, :adapter, "editor")
-
-        unless Enum.all?(descriptors, fn x ->
-                 x.locator == first.locator and x.rules == first.rules and
-                   Map.get(x, :adapter, "editor") == adapter
-               end),
-               do: fail(:binding_conflict)
-
-        write(db, "binding", [scope, source, adapter, first.locator, first.rules])
-      end
+      streams
+      |> Enum.group_by(fn %{stream: {scope, source, _}} -> {scope, source} end)
+      |> Enum.each(&install_binding(db, &1))
 
       for descriptor <- streams, do: write(db, "stream", Tuple.to_list(descriptor.stream))
       Jarvis.Journal.Retention.install(db, streams)
       :created
     end)
   end
+
+  defp install_binding(db, {{scope, source}, [first | _] = streams}) do
+    unless Enum.all?(streams, &valid_binding?(&1, first)), do: fail(:binding_conflict)
+    write(db, "binding", [scope, source, first.adapter, first.locator, first.rules])
+  end
+
+  defp valid_binding?(
+         %{adapter: adapter, locator: locator, rules: rules, representation: rep, policy_rev: 1},
+         %{adapter: adapter, locator: locator, rules: rules}
+       ) do
+    with {:ok, decoded} <- JSON.decode(rules) do
+      SourceItem.representation?(adapter, rep) and SourceItem.rules?(decoded, locator, adapter)
+    else
+      _ -> false
+    end
+  end
+
+  defp valid_binding?(_, _), do: false
 
   @doc "One connection and boot fence, distinct configured stream descriptors."
   def streams(p) do
@@ -162,7 +170,7 @@ defmodule Jarvis.Journal do
     args =
       Tuple.to_list(p.stream) ++
         [
-          Map.get(p, :adapter, "editor"),
+          p.adapter,
           p.locator,
           p.rules,
           p.policy_rev,
@@ -186,6 +194,10 @@ defmodule Jarvis.Journal do
         {scope, source, stream} = p.stream
         [current, next, cursor, retired] = assert_stream!(p)
         if generation != current, do: fail(:stale_writer)
+
+        unless SourceItem.allowed?(p, "capture") and SourceItem.allowed?(p, "retain"),
+          do: fail(:denied)
+
         check_deadline(deadline)
         validate_batch(first, previous, following, items)
         {plan, last} = plan_batch(p, first, items)
@@ -238,8 +250,7 @@ defmodule Jarvis.Journal do
                 previous
               ])
 
-              batch_result(first, last, last + 1, dispositions)
-              |> Map.put(:frontier_checkpoint, following)
+              batch_result(first, last, last + 1, following, dispositions)
           end
 
         check_deadline(deadline)
@@ -328,8 +339,9 @@ defmodule Jarvis.Journal do
     if status == :duplicate, do: write(db, "duplicate", key)
   end
 
-  defp batch_result(first, last, next, dispositions) do
-    %{
+  defp batch_result(first, last, next, checkpoint, dispositions) do
+    %RetainedReceipt{
+      frontier_checkpoint: checkpoint,
       status: :committed,
       first_seq: first,
       end_seq: last,
@@ -339,7 +351,7 @@ defmodule Jarvis.Journal do
   end
 
   defp retired_result(first, last, next, checkpoint, reason) do
-    %{
+    %RetainedReceipt{
       status: :retired,
       first_seq: first,
       end_seq: last,
@@ -362,7 +374,7 @@ defmodule Jarvis.Journal do
         rows = query(db, "replay_positions", [scope, source, stream, first, last])
         {dispositions, following} = Enum.map_reduce(rows, first, &replay_position/2)
         if following != last + 1, do: fail(:integrity)
-        batch_result(first, last, next, dispositions) |> Map.put(:frontier_checkpoint, checkpoint)
+        batch_result(first, last, next, checkpoint, dispositions)
 
       [] ->
         if query(db, "restore_loss_cover", key ++ [last]) == [[1]],
@@ -521,6 +533,7 @@ defmodule Jarvis.Journal do
   defp originals(p, name, args) do
     snapshot(p.db, fn ->
       assert_read_stream!(p)
+      unless SourceItem.allowed?(p, "owner_display"), do: fail(:denied)
       {scope, source, _} = p.stream
 
       query(p.db, name, args ++ [scope, p.locator, source])

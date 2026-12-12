@@ -27,16 +27,18 @@ defmodule Jarvis.Core.SourceItem do
 
   def rules?(_, _, _), do: false
 
-  def allowed?(p, purpose) do
-    adapter = Map.get(p, :adapter, "editor")
-    representation = Map.get(p, :representation, "editor.text")
-
+  def allowed?(
+        %{adapter: adapter, representation: representation, locator: _, rules: _} = p,
+        purpose
+      ) do
     with {:ok, rules} <- JSON.decode(p.rules), true <- rules?(rules, p.locator, adapter) do
       %{"purpose" => purpose, "locator" => p.locator, "representation" => representation} in rules
     else
       _ -> false
     end
   end
+
+  def allowed?(_, _), do: false
 
   # Export resources are opaque identities scoped to an explicitly enrolled
   # locator. The host resolves them; the identity is not an executable path.
@@ -60,12 +62,14 @@ defmodule Jarvis.Core.SourceItem do
 
   def resource_allowed?(_, _, _), do: false
 
-  def valid?(%EvidenceIdentity{schema: 1} = item, p) do
-    representation = Map.get(p, :representation, "editor.text")
-
-    resource_allowed?(representation, p.locator, item.resource) and
+  def valid?(%EvidenceIdentity{schema: 1} = item, %{
+        adapter: adapter,
+        representation: representation,
+        locator: locator
+      }) do
+    resource_allowed?(representation, locator, item.resource) and
       item.representation == representation and
-      representation?(Map.get(p, :adapter, "editor"), representation) and
+      representation?(adapter, representation) and
       valid_time?(item) and valid_representation?(item)
   end
 

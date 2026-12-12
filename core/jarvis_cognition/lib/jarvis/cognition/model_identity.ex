@@ -13,7 +13,7 @@ defmodule Jarvis.Cognition.ModelIdentity do
       when is_binary(digest) do
     with true <- Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
          {:ok, socket} <-
-           :gen_tcp.connect({127, 0, 0, 1}, 11434, [:binary, active: false, packet: :raw], 500) do
+           :gen_tcp.connect({127, 0, 0, 1}, 11_434, [:binary, active: false, packet: :raw], 500) do
       try do
         with :ok <-
                :gen_tcp.send(

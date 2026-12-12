@@ -3,7 +3,13 @@ defmodule Jarvis.Journal.Database do
   alias Exqlite.Sqlite3, as: Native
   alias Jarvis.Journal
   alias Jarvis.Journal.Repo
-  @versions [20_261_211_000_100, 20_261_211_000_200]
+  alias Jarvis.Journal.Migrations
+
+  @migrations [
+    {20_261_211_000_100, Migrations.CreateJournal},
+    {20_261_211_000_200, Migrations.CreateWorkQueue}
+  ]
+  @versions Enum.map(@migrations, &elem(&1, 0))
 
   # Hosts hold their profile lock before calling these functions. Only explicit
   # creation creates files; an ordinary open can never initialize a missing DB.
@@ -16,7 +22,7 @@ defmodule Jarvis.Journal.Database do
       result =
         try do
           versions =
-            Ecto.Migrator.run(Repo, migrations(), :up,
+            Ecto.Migrator.run(Repo, @migrations, :up,
               all: true,
               dynamic_repo: repo,
               log: false,
@@ -25,9 +31,9 @@ defmodule Jarvis.Journal.Database do
             )
 
           with true <- Enum.sort(versions) == @versions,
-               {:ok, :created} <- Journal.initialize(Map.put(parameters, :db, repo)),
-               :ok <- verify_repo(repo),
-               do: :ok
+               {:ok, :created} <- Journal.initialize(Map.put(parameters, :db, repo)) do
+            verify_repo(repo)
+          end
         rescue
           _ -> {:error, :storage}
         after
@@ -42,6 +48,8 @@ defmodule Jarvis.Journal.Database do
 
   def open(path) do
     with {:ok, %{type: :regular, links: 1}} <- File.lstat(path),
+         {:ok, db} <- Native.open(path, mode: :readwrite),
+         :ok <- bootstrap_wal(db),
          {:ok, repo} <- start_repo(path, 4) do
       case verify_repo(repo) do
         :ok ->
@@ -117,7 +125,7 @@ defmodule Jarvis.Journal.Database do
     with {:error, :enoent} <- File.lstat(path),
          {:ok, _} <-
            Repo.on(repo, fn ->
-             Ecto.Adapters.SQL.query(Repo, "VACUUM INTO ?", [path], log: false, timeout: 180_000)
+             Repo.query("VACUUM INTO ?", [path], log: false, timeout: 180_000)
            end),
          :ok <- protect(path),
          {:ok, file} <- File.open(path, [:read, :write, :binary]) do
@@ -137,7 +145,7 @@ defmodule Jarvis.Journal.Database do
   # opportunities; domain work and accepted results remain in the journal.
   def reset_jobs(repo) do
     case Repo.on(repo, fn ->
-           Ecto.Adapters.SQL.query(Repo, "DELETE FROM oban_jobs", [], log: false)
+           Repo.query("DELETE FROM oban_jobs", [], log: false)
          end) do
       {:ok, _} -> :ok
       _ -> {:error, :restore_failed}
@@ -183,11 +191,32 @@ defmodule Jarvis.Journal.Database do
     end
   end
 
-  def seal(path) do
+  def seal(path), do: seal(path, System.monotonic_time(:millisecond) + 2_000)
+
+  defp seal(path, deadline) do
+    case checkpoint(path) do
+      :ok ->
+        :ok
+
+      {:error, "Database busy"} ->
+        if System.monotonic_time(:millisecond) < deadline do
+          Process.sleep(10)
+          seal(path, deadline)
+        else
+          {:error, :busy}
+        end
+
+      _ ->
+        {:error, :recovery_required}
+    end
+  end
+
+  defp checkpoint(path) do
     with {:ok, db} <- Native.open(path, mode: :readwrite) do
       try do
         # Staging publication moves a single complete database, not a live WAL.
-        with {:ok, [[0, _, _]]} <- rows(db, "PRAGMA wal_checkpoint(TRUNCATE)", []),
+        with :ok <- Native.set_busy_timeout(db, 2_000),
+             {:ok, [[0, _, _]]} <- rows(db, "PRAGMA wal_checkpoint(TRUNCATE)", []),
              {:ok, [["delete"]]} <- rows(db, "PRAGMA journal_mode=DELETE", []),
              do: :ok
       after
@@ -203,12 +232,13 @@ defmodule Jarvis.Journal.Database do
             {"PRAGMA synchronous", [[2]]},
             {"PRAGMA journal_mode", [["wal"]]},
             {"PRAGMA secure_delete", [[1]]},
-            {"PRAGMA busy_timeout", [[2000]]},
+            # Exqlite installs a cancellable busy handler. SQLite reports zero
+            # for PRAGMA busy_timeout with this handler. Test actual contention.
             {"PRAGMA integrity_check", [["ok"]]},
             {"PRAGMA foreign_key_check", []},
             {"SELECT version FROM schema_migrations ORDER BY version", Enum.map(@versions, &[&1])}
           ] do
-        {:ok, %{rows: ^expected}} = Ecto.Adapters.SQL.query(Repo, sql, [], log: false)
+        {:ok, %{rows: ^expected}} = Repo.query(sql, [], log: false)
       end
 
       :ok
@@ -227,6 +257,4 @@ defmodule Jarvis.Journal.Database do
       end
     end
   end
-
-  defp migrations, do: Application.app_dir(:jarvis, "priv/repo/migrations")
 end

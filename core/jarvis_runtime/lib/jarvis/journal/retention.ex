@@ -14,7 +14,7 @@ defmodule Jarvis.Journal.Retention do
   def install(db, descriptors) do
     descriptors
     |> Enum.map(fn d ->
-      {elem(d.stream, 0), policy(Map.get(d, :representation, "editor.text"))}
+      {elem(d.stream, 0), policy(d.representation)}
     end)
     |> Enum.uniq()
     |> Enum.each(fn {scope, {class, ttl, cap}} ->
@@ -23,7 +23,7 @@ defmodule Jarvis.Journal.Retention do
   end
 
   def record(p, scope, id, recorded_us) do
-    {class, _, _} = policy(Map.get(p, :representation, "editor.text"))
+    {class, _, _} = policy(p.representation)
     [[rev, ttl, cap, used]] = query(p.db, "retention_capacity", [scope, class])
     [[size]] = query(p.db, "artifact_bytes", [scope, id])
     if used + size > cap, do: fail(:capacity)

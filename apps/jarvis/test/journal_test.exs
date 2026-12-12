@@ -3,6 +3,7 @@ defmodule Jarvis.JournalTest do
   alias Exqlite.Sqlite3, as: SQL
   alias Jarvis.{Contracts.EvidenceIdentity, Journal}
   alias Jarvis.Contracts.EvidenceIdentity.Gap
+  alias Jarvis.Contracts.RetainedReceipt
 
   defp edit(rev, pos, text) do
     %EvidenceIdentity{
@@ -59,12 +60,8 @@ defmodule Jarvis.JournalTest do
     {next, writer}
   end
 
-  @tag :tmp_dir
-  test "lost ACK, handoff, identity conflict, restart, purge and reappearance", %{tmp_dir: dir} do
-    file = Path.join(dir, "journal.db")
-    on_exit(fn -> File.rm_rf!(dir) end)
-
-    p = %{
+  defp parameters do
+    %{
       profile: "p",
       store: "s",
       digest: :crypto.strong_rand_bytes(32),
@@ -74,12 +71,59 @@ defmodule Jarvis.JournalTest do
       stream: {"A", "editor", "main"},
       locator: "file",
       secret: :crypto.strong_rand_bytes(32),
-      rules: "[]",
+      adapter: "editor",
+      representation: "editor.text",
+      rules:
+        JSON.encode!(
+          for purpose <- ~w(capture retain owner_display index extract) do
+            %{"purpose" => purpose, "locator" => "file", "representation" => "editor.text"}
+          end
+        ),
       scope_epoch: 1,
       expiry_clock: fn _ -> {:ok, 0} end,
       policy_rev: 1
     }
+  end
 
+  @tag :tmp_dir
+  test "concurrent migrations and nested Repo selections isolate profiles", %{tmp_dir: dir} do
+    alias Jarvis.Journal.{Database, Repo}
+
+    on_exit(fn -> File.rm_rf!(dir) end)
+    profiles = for id <- ~w(first second), do: {Path.join(dir, id), %{parameters() | profile: id}}
+
+    profiles
+    |> Task.async_stream(fn {path, p} -> Database.create(path, p) end, timeout: 10_000)
+    |> Enum.each(&assert({:ok, :ok} == &1))
+
+    [{left, a}, {right, b}] = profiles
+    assert {:ok, db1} = Database.open(left)
+    assert {:ok, db2} = Database.open(right)
+
+    try do
+      Repo.on(db1, fn ->
+        assert {:ok, %{rows: [["first"]]}} = Repo.query("SELECT profile_id FROM profile")
+        assert {:ok, %{digest: digest}} = Journal.selection(%{b | db: db2})
+        assert digest == b.digest
+        assert {:error, :recovery_required} = Journal.selection(%{a | db: db2})
+        assert Repo.get_dynamic_repo() == db1
+      end)
+
+      assert Repo.get_dynamic_repo() == Repo
+    after
+      Database.close(db1)
+      Database.close(db2)
+      :ok = Database.seal(left)
+      :ok = Database.seal(right)
+    end
+  end
+
+  @tag :tmp_dir
+  test "lost ACK, handoff, identity conflict, restart, purge and reappearance", %{tmp_dir: dir} do
+    on_exit(fn -> File.rm_rf!(dir) end)
+    file = Path.join(dir, "journal.db")
+
+    p = parameters()
     assert :ok = Jarvis.Journal.Database.create(file, p)
     assert {:ok, db} = Jarvis.Journal.Database.open(file)
     p = %{p | db: db}
@@ -160,8 +204,15 @@ defmodule Jarvis.JournalTest do
     assert length(Enum.uniq_by(rows, & &1.id)) == 3
     {b, latest} = restrict_and_rearm(b, latest, id)
 
-    assert {:ok, %{status: :retired, dispositions: [], next_seq: 5}} =
+    assert {:ok, %{status: :retired, dispositions: [], next_seq: 5} = retired} =
              admit(b, latest, 1, nil, "a", [one], 19)
+
+    page = %{first: 1, last: 1, following: "a", items: [one]}
+    cursor = %{next_seq: 1, checkpoint: nil}
+    assert {:ok, %{next_seq: 5, checkpoint: "d"}} = RetainedReceipt.advance(retired, page, cursor)
+
+    assert {:error, :receipt_conflict} =
+             RetainedReceipt.advance(%{retired | retirement: nil}, page, cursor)
 
     assert {:ok, %{dispositions: [%{status: :retired, artifact: nil}]}} =
              admit(b, latest, 5, "d", "e", [edit("r4", 1, "other")], 20)
@@ -192,6 +243,21 @@ defmodule Jarvis.JournalTest do
               ]
             } = gap_receipt} = admit(b, latest, 6, "e", "f", [gap, unknown], 51)
 
+    page = %{first: 6, last: 12, following: "f", items: [gap, unknown]}
+    cursor = %{next_seq: 6, checkpoint: "e", generation: latest}
+
+    assert {:ok, %{next_seq: 13, checkpoint: "f", generation: ^latest}} =
+             RetainedReceipt.advance(gap_receipt, page, cursor)
+
+    assert {:error, :receipt_conflict} =
+             RetainedReceipt.advance(%{gap_receipt | frontier_checkpoint: "e"}, page, cursor)
+
+    assert {:error, :receipt_conflict} =
+             RetainedReceipt.advance(gap_receipt, %{page | items: [unknown, gap]}, cursor)
+
+    assert {:error, :receipt_conflict} =
+             RetainedReceipt.advance(gap_receipt, page, %{cursor | next_seq: 14})
+
     assert {:ok, ^gap_receipt} = admit(b, latest, 6, "e", "f", [gap, unknown], 52)
     assert {:error, :replay_conflict} = admit(b, latest, 6, "e", "f", [%{gap | count: 7}], 53)
 
@@ -212,5 +278,6 @@ defmodule Jarvis.JournalTest do
     assert {:ok, %{generation: gen_after_stop, next_seq: 13}} = Journal.handoff(b)
     assert gen_after_stop == latest + 2
     :ok = Jarvis.Journal.Database.close(reopened)
+    assert :ok = Jarvis.Journal.Database.seal(file)
   end
 end
