@@ -41,7 +41,7 @@ defmodule Jarvis.Core.WorldModel.Planning do
       Enum.all?(links, &(&1 != id and task?(ledger, project, &1)))
   end
 
-  defp acyclic?(plans, id, links), do: not reaches?(plans, links, id, MapSet.new())
+  defp acyclic?(plans, id, links), do: not reaches?(plans, links, id, %{})
 
   defp reaches?(_, [], _, _), do: false
 
@@ -50,12 +50,12 @@ defmodule Jarvis.Core.WorldModel.Planning do
       id == target ->
         true
 
-      MapSet.member?(seen, id) ->
+      Map.has_key?(seen, id) ->
         reaches?(plans, rest, target, seen)
 
       true ->
         next = get_in(plans, [id, "prerequisites"]) || []
-        reaches?(plans, next ++ rest, target, MapSet.put(seen, id))
+        reaches?(plans, next ++ rest, target, Map.put(seen, id, true))
     end
   end
 

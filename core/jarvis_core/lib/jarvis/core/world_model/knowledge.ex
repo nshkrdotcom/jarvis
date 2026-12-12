@@ -260,7 +260,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
       ) and
       Contract.id?(context["project_id"]) and
       context["purpose"] in ~w(interpret_episode interpret_scan interpret_resource interpret_work) and
-      is_list(context["evidence"]) and length(context["evidence"]) >= 1 and
+      is_list(context["evidence"]) and context["evidence"] != [] and
       length(context["evidence"]) <= if(context["purpose"] == "interpret_work", do: 3, else: 2) and
       Enum.all?(context["evidence"], fn e ->
         valid =

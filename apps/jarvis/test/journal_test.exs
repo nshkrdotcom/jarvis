@@ -25,6 +25,7 @@ defmodule Jarvis.JournalTest do
   @tag :tmp_dir
   test "lost ACK, handoff, identity conflict, restart, purge and reappearance", %{tmp_dir: dir} do
     file = Path.join(dir, "journal.db")
+    on_exit(fn -> File.rm_rf!(dir) end)
     {:ok, db} = SQL.open(file)
 
     p = %{

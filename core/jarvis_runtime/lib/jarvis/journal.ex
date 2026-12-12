@@ -118,10 +118,7 @@ defmodule Jarvis.Journal do
       [current, next, cursor, retired] = fence(p)
       if generation != current, do: fail(:stale_writer)
 
-      unless is_integer(seq) and seq > 0 and is_binary(following) and byte_size(following) <= 4096 and
-               (is_nil(previous) or (is_binary(previous) and byte_size(previous) <= 4096)),
-             do: fail(:invalid_batch)
-
+      validate_position(seq, previous, following)
       if seq <= retired, do: fail(:retired_prefix)
       validate(item, p.locator)
       {:ok, identity} = EvidenceIdentity.item(p.secret, scope, source, item)
@@ -140,26 +137,34 @@ defmodule Jarvis.Journal do
 
         true ->
           {status, id} = insert(p, identity, item, recorded_us)
-          retired? = status == :retired
-
-          write(
-            p.db,
-            "receipt",
-            key ++
-              [
-                seq,
-                unless(retired?, do: identity.digest),
-                id,
-                if(retired?, do: "retired", else: "accepted")
-              ]
-          )
-
-          if status == :duplicate, do: write(p.db, "duplicate", key)
-          write(p.db, "ack", key ++ [seq, unless(retired?, do: digest)])
+          record_receipt(p.db, key, status, id, identity.digest, digest)
           write(p.db, "advance", [following, scope, source, stream, generation, seq, previous])
           %{status: status, artifact: id, end_seq: seq, next_seq: seq + 1}
       end
     end)
+  end
+
+  defp validate_position(seq, previous, following) do
+    unless is_integer(seq) and seq > 0 and valid_cursor?(following) and
+             (is_nil(previous) or valid_cursor?(previous)),
+           do: fail(:invalid_batch)
+  end
+
+  defp valid_cursor?(value), do: is_binary(value) and byte_size(value) <= 4096
+
+  defp record_receipt(db, [_, _, _, seq] = key, status, id, item_digest, batch_digest) do
+    retired? = status == :retired
+
+    receipt = [
+      seq,
+      unless(retired?, do: item_digest),
+      id,
+      if(retired?, do: "retired", else: "accepted")
+    ]
+
+    write(db, "receipt", key ++ receipt)
+    if status == :duplicate, do: write(db, "duplicate", key)
+    write(db, "ack", key ++ [seq, unless(retired?, do: batch_digest)])
   end
 
   defp validate(
@@ -211,7 +216,7 @@ defmodule Jarvis.Journal do
 
   defp insert(p, identity, item, recorded_us) do
     {scope, source, _} = p.stream
-    [[domain, pos, _, nil, time, stop]] = item.origins
+    [[domain, pos, _, nil, time, _]] = item.origins
     key = [scope, source, identity.native_key, identity.native_rev]
     digest = identity.digest
 
@@ -222,35 +227,7 @@ defmodule Jarvis.Journal do
             {:duplicate, id}
 
           [] ->
-            id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-
-            write(p.db, "artifact", [
-              scope,
-              id,
-              time,
-              recorded_us,
-              source,
-              identity.native_key,
-              identity.native_rev,
-              digest
-            ])
-
-            {:ok, metadata} =
-              Canonical.encode([
-                item.upstream_key,
-                item.upstream_rev,
-                item.representation,
-                item.resource,
-                item.origins,
-                item.time_basis
-              ])
-
-            part(p.db, scope, id, "metadata", "application/octet-stream", "bytes", metadata)
-            part(p.db, scope, id, "text", "text/plain", "source_text", hd(item.parts).bytes)
-            if allowed_index?(p), do: write(p.db, "index_text", [scope, id, hd(item.parts).bytes])
-            write(p.db, "origin", [scope, id, source, domain, pos, pos, time, stop])
-            write(p.db, "resource", [scope, item.resource, id])
-            {:accepted, id}
+            insert_artifact(p, identity, item, recorded_us)
 
           _ ->
             fail(:identity_conflict)
@@ -259,6 +236,41 @@ defmodule Jarvis.Journal do
       _ ->
         {:retired, nil}
     end
+  end
+
+  defp insert_artifact(p, identity, item, recorded_us) do
+    {scope, source, _} = p.stream
+    [[domain, pos, _, nil, time, stop]] = item.origins
+    digest = identity.digest
+    id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+    write(p.db, "artifact", [
+      scope,
+      id,
+      time,
+      recorded_us,
+      source,
+      identity.native_key,
+      identity.native_rev,
+      digest
+    ])
+
+    {:ok, metadata} =
+      Canonical.encode([
+        item.upstream_key,
+        item.upstream_rev,
+        item.representation,
+        item.resource,
+        item.origins,
+        item.time_basis
+      ])
+
+    part(p.db, scope, id, "metadata", "application/octet-stream", "bytes", metadata)
+    part(p.db, scope, id, "text", "text/plain", "source_text", hd(item.parts).bytes)
+    if allowed_index?(p), do: write(p.db, "index_text", [scope, id, hd(item.parts).bytes])
+    write(p.db, "origin", [scope, id, source, domain, pos, pos, time, stop])
+    write(p.db, "resource", [scope, item.resource, id])
+    {:accepted, id}
   end
 
   defp part(db, scope, id, key, media, fidelity, bytes) do
@@ -313,12 +325,13 @@ defmodule Jarvis.Journal do
       fence(p)
       {scope, source, _} = p.stream
 
-      for [id, occurred, recorded, bytes, digest] <-
-            query(p.db, name, args ++ [scope, p.locator, source]) do
-        unless :crypto.hash(:sha256, bytes) == digest, do: fail(:integrity)
-        %{id: id, occurred_us: occurred, recorded_us: recorded, text: bytes}
-      end
+      Enum.map(query(p.db, name, args ++ [scope, p.locator, source]), &verified_original/1)
     end)
+  end
+
+  defp verified_original([id, occurred, recorded, bytes, digest]) do
+    unless :crypto.hash(:sha256, bytes) == digest, do: fail(:integrity)
+    %{id: id, occurred_us: occurred, recorded_us: recorded, text: bytes}
   end
 
   defp transaction(db, run) do

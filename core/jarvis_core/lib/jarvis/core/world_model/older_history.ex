@@ -52,12 +52,12 @@ defmodule Jarvis.Core.WorldModel.OlderHistory do
         )
         |> Map.new(&{&1["data"]["commit"], &1["data"]["parent"]})
 
-      if Map.has_key?(links, frontier), do: walk(links, frontier, MapSet.new()), else: forgotten()
+      if Map.has_key?(links, frontier), do: walk(links, frontier, %{}), else: forgotten()
     end
   end
 
   defp walk(links, child, seen) do
-    if MapSet.member?(seen, child) do
+    if Map.has_key?(seen, child) do
       forgotten()
     else
       case Map.fetch(links, child) do
@@ -66,7 +66,7 @@ defmodule Jarvis.Core.WorldModel.OlderHistory do
 
         {:ok, parent} ->
           if Map.has_key?(links, parent),
-            do: walk(links, parent, MapSet.put(seen, child)),
+            do: walk(links, parent, Map.put(seen, child, true)),
             else: cursor("pending", child, parent)
 
         :error ->

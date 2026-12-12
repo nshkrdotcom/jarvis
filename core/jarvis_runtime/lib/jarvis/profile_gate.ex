@@ -87,35 +87,10 @@ defmodule Jarvis.ProfileGate do
   defp dispatch({:native, {state, boot, epoch}}, pid, %{principals: %{native: pid}} = s, t)
        when is_binary(boot) and byte_size(boot) == 32 and is_integer(epoch) and
               epoch in 1..9_223_372_036_854_775_807 do
-    key = {boot, epoch}
-
-    newer =
-      is_nil(s.binding) or (elem(s.binding, 0) == boot and epoch > elem(s.binding, 1)) or
-        (s.phase == :closed and elem(s.binding, 0) != boot)
-
-    cond do
-      not Regex.match?(~r/\A[0-9a-f]{32}\z/, boot) or boot == String.duplicate("0", 32) ->
-        deny(close(s))
-
-      state == :arming and newer ->
-        s = close(s)
-
-        case set_mode(s, "ready") do
-          :ok -> {:reply, :confirm_arm, %{s | phase: :arming, binding: key, deadline: t + 2_000}}
-          _ -> deny(s)
-        end
-
-      state == :confirmed and s.phase == :arming and s.binding == key ->
-        {:reply, :ok, %{s | phase: :armed, deadline: t + 2_000}}
-
-      state == :armed and s.phase == :armed and s.binding == key ->
-        {:reply, :ok, %{s | deadline: t + 2_000}}
-
-      state in [:disarmed, :locked, :stopping] ->
-        {:reply, :ok, %{close(s) | binding: if(newer, do: key, else: s.binding)}}
-
-      true ->
-        deny(close(s))
+    if Regex.match?(~r/\A[0-9a-f]{32}\z/, boot) and boot != String.duplicate("0", 32) do
+      native_transition(state, {boot, epoch}, s, t)
+    else
+      deny(close(s))
     end
   end
 
@@ -144,7 +119,7 @@ defmodule Jarvis.ProfileGate do
 
         case acquire(s, stream) do
           {:ok, frontier, next} ->
-            reply = if frontier, do: {:ok, lease, frontier}, else: {:ok, lease, s.binding}
+            reply = {:ok, lease, frontier || s.binding}
             {:reply, reply, reconcile(put_in(next.leases[stream], {pid, lease}))}
 
           _ ->
@@ -317,6 +292,34 @@ defmodule Jarvis.ProfileGate do
   defp dispatch(_, _, s, _), do: deny(s)
   defp deny(s), do: {:reply, {:error, :denied}, s}
 
+  defp newer_binding?(%{binding: nil}, _), do: true
+  defp newer_binding?(%{binding: {boot, old}}, {boot, epoch}), do: epoch > old
+  defp newer_binding?(s, _), do: s.phase == :closed
+
+  defp native_transition(:arming, key, s, t) do
+    newer = newer_binding?(s, key)
+    s = close(s)
+
+    if newer and set_mode(s, "ready") == :ok do
+      {:reply, :confirm_arm, %{s | phase: :arming, binding: key, deadline: t + 2_000}}
+    else
+      deny(s)
+    end
+  end
+
+  defp native_transition(:confirmed, key, %{phase: :arming, binding: key} = s, t),
+    do: {:reply, :ok, %{s | phase: :armed, deadline: t + 2_000}}
+
+  defp native_transition(:armed, key, %{phase: :armed, binding: key} = s, t),
+    do: {:reply, :ok, %{s | deadline: t + 2_000}}
+
+  defp native_transition(state, key, s, _) when state in [:disarmed, :locked, :stopping] do
+    binding = if newer_binding?(s, key), do: key, else: s.binding
+    {:reply, :ok, %{close(s) | binding: binding}}
+  end
+
+  defp native_transition(_, _, s, _), do: deny(close(s))
+
   defp schedule(s, {scope, _, _} = stream, entry, events, t) do
     case s.grants[stream] do
       %{interpret: %{route: route, destination: dest, model: model}}
@@ -325,35 +328,7 @@ defmodule Jarvis.ProfileGate do
         epoch = elem(s.binding, 1)
         handle = entry.handle
 
-        run = fn ->
-          Process.flag(:sensitive, true)
-
-          with :ok <- GenServer.call(gate, {:interpret, stream, handle}) do
-            started = now()
-
-            value =
-              case Jarvis.Cognition.classify_activity(route, events) do
-                {:ok, relation, refs} ->
-                  packet = %{relation: relation, refs: refs, events: events}
-                  {:ok, result} = LivePacket.reduce(packet, scope, epoch)
-                  status = if relation == result.relation, do: :accepted, else: :unsupported
-                  Map.put(result, :model, status)
-
-                _ ->
-                  unresolved(:unavailable)
-              end
-
-            outcome = GenServer.call(gate, {:settle, stream, handle, value})
-
-            Diagnostics.emit(:inference_finished, %{
-              component: :cognition,
-              purpose: :activity,
-              status: if(outcome == :ok, do: value.model, else: :superseded),
-              duration_ms: now() - started,
-              count: length(events)
-            })
-          end
-        end
+        run = fn -> interpret(gate, stream, handle, route, events, {scope, epoch}) end
 
         case Task.Supervisor.start_child(s.tasks, run) do
           {:ok, pid} -> %{entry | worker: pid, timeout: t + 20_000, value: unresolved(:pending)}
@@ -362,6 +337,38 @@ defmodule Jarvis.ProfileGate do
 
       _ ->
         entry
+    end
+  end
+
+  defp interpret(gate, stream, handle, route, events, {scope, epoch}) do
+    Process.flag(:sensitive, true)
+
+    with :ok <- GenServer.call(gate, {:interpret, stream, handle}) do
+      started = now()
+
+      value = classify(route, events, scope, epoch)
+      outcome = GenServer.call(gate, {:settle, stream, handle, value})
+
+      Diagnostics.emit(:inference_finished, %{
+        component: :cognition,
+        purpose: :activity,
+        status: if(outcome == :ok, do: value.model, else: :superseded),
+        duration_ms: now() - started,
+        count: length(events)
+      })
+    end
+  end
+
+  defp classify(route, events, scope, epoch) do
+    case Jarvis.Cognition.classify_activity(route, events) do
+      {:ok, relation, refs} ->
+        packet = %{relation: relation, refs: refs, events: events}
+        {:ok, result} = LivePacket.reduce(packet, scope, epoch)
+        status = if relation == result.relation, do: :accepted, else: :unsupported
+        Map.put(result, :model, status)
+
+      _ ->
+        unresolved(:unavailable)
     end
   end
 

@@ -75,7 +75,7 @@ defmodule Jarvis.HistoryRowStoreTest do
     try do
       assert {:ok, ^db} = SQLite.save(db, 0, initial)
       {hot, moved} = Jarvis.Core.WorldModel.Archive.plan(initial, [], 80, 50)
-      assert length(moved) > 0
+      assert [_ | _] = moved
       next = Ledger.bump(hot)
       assert Ledger.valid?(next)
       assert {:ok, ^db} = SQLite.save(db, initial["revision"], initial, next, {moved, []})
