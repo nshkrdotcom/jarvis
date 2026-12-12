@@ -489,14 +489,14 @@ defmodule Jarvis.ProfileGate do
            is_integer(first) and first > 0 and first <= 9_223_372_036_854_775_807 - length(events),
          %{next_seq: _, acks: _} = frontier <- s.live_frontiers[stream],
          true <- :erlang.external_size(packet) <= limit,
-         {:ok, result} <- LivePacket.measure(packet, elem(stream, 0), elem(s.binding, 1), window),
+         :ok <- LivePacket.validate_input(packet, elem(stream, 0), elem(s.binding, 1), window),
          {:ok, held} <- Intake.attach_consumer(s.intake, id, pid, self(), now()) do
       last = first + length(events) - 1
       digest = :crypto.hash(:sha256, :erlang.term_to_binary(packet, [:deterministic]))
       s = %{s | intake: Intake.release(held, id, self())}
 
       case live_ack(frontier, first, last, digest) do
-        :new -> publish_live(s, stream, frontier, {first, last, digest}, packet, result, t)
+        :new -> publish_live(s, stream, frontier, {first, last, digest}, events, t)
         {:ok, receipt} -> {:reply, {:ok, %{receipt | next_seq: frontier.next_seq}}, s}
         {:error, _} = error -> {:reply, error, s}
       end
@@ -895,20 +895,23 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp publish_live(s, stream, frontier, {first, last, digest}, packet, result, t) do
+  defp publish_live(s, stream, frontier, {first, last, digest}, events, t) do
     handle = make_ref()
+    previous = get_in(s.views, [stream, :history]) || []
+    {history, segment, result} = LivePacket.advance(previous, events, t)
 
     entry = %{
+      history: history,
       handle: handle,
-      until: t + 120_000,
+      until: elem(hd(history), 0) + 120_000,
       value: Map.put(result, :model, :disabled),
       worker: nil,
       timeout: nil,
-      wanted: packet.events
+      wanted: segment
     }
 
     s = cancel(s, stream)
-    {s, entry} = schedule(s, stream, entry, packet.events, t)
+    {s, entry} = schedule(s, stream, entry, segment, t)
 
     receipt = %{
       status: :volatile,
@@ -983,7 +986,7 @@ defmodule Jarvis.ProfileGate do
 
   defp native_transition(_, _, s, _), do: deny(close(s))
 
-  defp schedule(s, _, entry, [%{role: role}], _) when role in [:focus, :gap],
+  defp schedule(s, _, entry, [], _),
     do: {s, %{entry | wanted: nil}}
 
   defp schedule(s, {scope, _, _} = stream, entry, events, t) do

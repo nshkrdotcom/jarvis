@@ -4,7 +4,7 @@ defmodule Jarvis.LivePacket do
   alias Jarvis.Core.ActivitySupport
   alias Jarvis.Core.ActivitySupport.Event
 
-  def measure(
+  def validate_input(
         %{events: [%Event{context: {scope, window, epoch} = context} | _] = events} = packet,
         scope,
         epoch,
@@ -15,22 +15,55 @@ defmodule Jarvis.LivePacket do
          true <- window == locator or locator == :foreground,
          true <- Enum.all?(events, &observed?(&1, context)),
          true <- Enum.uniq_by(events, & &1.ref) == events do
-      last = List.last(events)
-
-      measured = %{
-        window: window,
-        observed_us: last.observed_us,
-        role: last.role,
-        count: length(events)
-      }
-
-      {:ok, Map.put(derive(events, context), :measured, measured)}
+      :ok
     else
       _ -> {:error, :invalid_context}
     end
   end
 
-  def measure(_, _, _, _), do: {:error, :invalid_packet}
+  def validate_input(_, _, _, _), do: {:error, :invalid_packet}
+
+  # Keep only a short, monotonic-time-bounded history. A later page cannot
+  # refresh the lifetime of an earlier observation. Order is receipt order.
+  def advance(previous, events, now) do
+    history =
+      previous
+      |> Enum.filter(fn {seen, _} -> seen + 120_000 > now end)
+      |> Enum.concat(Enum.map(events, &{now, &1}))
+      |> Enum.take(-128)
+
+    recent = Enum.map(history, &elem(&1, 1))
+    last = List.last(events)
+    window = elem(last.context, 1)
+    context = current_segment(recent, last.context)
+
+    measured = %{
+      window: window,
+      observed_us: last.observed_us,
+      role: last.role,
+      count: length(events),
+      recent: recent |> Enum.take(-8) |> Enum.map(&summary/1)
+    }
+
+    result = Map.put(derive(context, last.context), :measured, measured)
+    {history, context, result}
+  end
+
+  defp summary(event) do
+    %{
+      role: event.role,
+      window: elem(event.context, 1),
+      observed_us: event.observed_us,
+      ref: event.ref
+    }
+  end
+
+  defp current_segment(events, context) do
+    events
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1.context == context and &1.role not in [:gap, :focus]))
+    |> Enum.reverse()
+  end
 
   defp observed?(%Event{context: context, basis: :observed, observed_us: time} = event, context) do
     Contract.sequence?(time) and ActivitySupport.valid_event?(event) and

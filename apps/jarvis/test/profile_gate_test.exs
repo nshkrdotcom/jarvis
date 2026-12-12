@@ -78,6 +78,28 @@ defmodule Jarvis.ProfileGateTest do
              as_pid(native, fn -> Jarvis.native_state(gate, {:confirmed, @boot, 7}) end)
   end
 
+  test "independent action pages form a retry only within one uninterrupted window" do
+    a = event("a", :invoke, "export")
+    b = event("b", :blocker, "export")
+    c = event("c", :invoke, "export")
+    {first, _, _} = Jarvis.LivePacket.advance([], [a], 0)
+    {second, _, _} = Jarvis.LivePacket.advance(first, [b], 1)
+    {_, _, result} = Jarvis.LivePacket.advance(second, [c], 2)
+    assert %{relation: :retry, refs: ~w(a b c), completion: :unknown} = result
+
+    for boundary <- [
+          event("g", :gap, nil),
+          event("f", :focus, nil),
+          %{b | context: {"scope", "other", 7}}
+        ] do
+      {interrupted, _, _} = Jarvis.LivePacket.advance(second, [boundary], 2)
+      assert {_, [^c], %{relation: :unresolved}} = Jarvis.LivePacket.advance(interrupted, [c], 3)
+    end
+
+    assert {_, [^b, ^c], %{relation: :unresolved}} =
+             Jarvis.LivePacket.advance(second, [c], 120_000)
+  end
+
   test "focus stands alone and cannot carry an upstream conclusion" do
     {gate, session, native, offer} = setup_gate(%{})
     {:ok, token} = offer.()
