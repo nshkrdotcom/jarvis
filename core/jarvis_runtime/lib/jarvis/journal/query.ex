@@ -451,10 +451,9 @@ defmodule Jarvis.Journal.Query do
          {_, _} <- descriptor(p, scope, row, grants, "answer"),
          {_, %{interpret: %{route: route}}} <-
            descriptor(p, scope, row, grants, "interpret"),
-         %{bytes: bytes, fidelity: fidelity} <- verified_part(p.db, scope, e.id, e.part),
-         [lo, hi] <- e.extent,
-         true <- lo >= 0 and hi > lo and hi <= byte_size(bytes),
-         true <- e.bytes == binary_part(bytes, lo, hi - lo) and fidelity == e.fidelity do
+         %{bytes: bytes, fidelity: fidelity} <-
+           verified_excerpt(p.db, scope, e.id, e.part, e.extent),
+         true <- e.bytes == bytes and fidelity == e.fidelity do
       [{route, e}]
     else
       _ -> []
@@ -466,11 +465,13 @@ defmodule Jarvis.Journal.Query do
            query(p.db, "original_info", [scope, id]),
          true <- ord <= cut,
          {_, _} <- descriptor(p, scope, row, grants, "answer"),
-         %{bytes: bytes, fidelity: fidelity, source_extent: source_extent} <-
-           verified_part(p.db, scope, id, part),
-         true <- fidelity in ["source_text", "structured"],
-         true <- lo >= 0 and hi > lo and hi <= byte_size(bytes),
-         original = binary_part(bytes, lo, hi - lo),
+         %{
+           bytes: original,
+           full_bytes: full_bytes,
+           fidelity: fidelity,
+           source_extent: source_extent
+         } <-
+           verified_excerpt(p.db, scope, id, part, [lo, hi]),
          %{bytes: excerpt, extent: [a, b]} <-
            EvidencePassage.matching(original, terms, 2048) ||
              EvidencePassage.prefix(original, 2048) do
@@ -485,7 +486,7 @@ defmodule Jarvis.Journal.Query do
           bytes: excerpt,
           fidelity: fidelity,
           source_extent: source_extent,
-          complete: lo + a == 0 and lo + b == byte_size(bytes),
+          complete: lo + a == 0 and lo + b == full_bytes,
           discovery: :semantic_candidate
         }
       ]

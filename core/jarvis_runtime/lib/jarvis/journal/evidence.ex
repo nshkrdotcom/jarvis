@@ -149,6 +149,20 @@ defmodule Jarvis.Journal.Evidence do
     end
   end
 
+  def verified_excerpt(db, scope, id, key, [lo, hi])
+      when is_integer(lo) and is_integer(hi) and lo >= 0 and hi > lo do
+    with %{bytes: bytes, fidelity: fidelity} = part <- verified_part(db, scope, id, key),
+         true <- fidelity in ["source_text", "structured"] and hi <= byte_size(bytes),
+         slice = binary_part(bytes, lo, hi - lo),
+         true <- String.valid?(slice) do
+      Map.merge(part, %{bytes: slice, full_bytes: byte_size(bytes)})
+    else
+      _ -> nil
+    end
+  end
+
+  def verified_excerpt(_, _, _, _, _), do: nil
+
   def route_fingerprint(route), do: digest(Route.public(route))
 
   def digest(value),

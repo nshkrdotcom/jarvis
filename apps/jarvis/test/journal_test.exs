@@ -876,12 +876,33 @@ defmodule Jarvis.JournalTest do
       grants = %{p.stream => %{retain: true, owner_display: true}}
 
       assert {:ok, %{dispositions: [%{artifact: original}]}} =
-               admit(p, generation, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
+               admit(
+                 p,
+                 generation,
+                 1,
+                 nil,
+                 "one",
+                 [edit("r1", 1, "timeout=3 private suffix")],
+                 10
+               )
 
       {task, rev, cut} = interpret(p, original, nil, 20, "first")
       assert {:error, :not_found} = Journal.Tasks.resume(p, "A", grants, task, cut, 19)
       assert {:ok, early} = Journal.Tasks.resume(p, "A", grants, task, cut, 20)
-      assert [%{field: "objective", value: %{"value" => "first"}}] = early.claims
+
+      assert [%{field: "objective", value: %{"value" => "first"}, excerpts: [excerpt]}] =
+               early.claims
+
+      assert %{
+               id: ^original,
+               occurred_us: 1,
+               part: "text",
+               extent: [0, 9],
+               fidelity: "source_text",
+               bytes: "timeout=3"
+             } = excerpt
+
+      refute inspect(early) =~ "private suffix"
       assert [%{value: %{"text" => "Why?"}}] = early.questions
       assert [%{id: ^original}] = early.originals
 
@@ -900,7 +921,8 @@ defmodule Jarvis.JournalTest do
       assert {:error, :stale_revision} =
                Journal.Tasks.correct_task(p, "A", grants, task, rev, correction, 31)
 
-      assert {:ok, %{revision: ^next, claims: [%{value: %{"basis" => "owner_declared"}}]}} =
+      assert {:ok,
+              %{revision: ^next, claims: [%{value: %{"basis" => "owner_declared"}, excerpts: []}]}} =
                Journal.Tasks.resume(p, "A", grants, task, 999, 30)
 
       assert {:ok, %{revision: ^rev}} = Journal.Tasks.resume(p, "A", grants, task, 999, 29)

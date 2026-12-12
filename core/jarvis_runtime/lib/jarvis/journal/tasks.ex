@@ -361,13 +361,15 @@ defmodule Jarvis.Journal.Tasks do
           |> Enum.map(&resume_original(&1, cut, until_us))
           |> Enum.sort_by(&{&1.occurred_us, &1.ordinal}, :desc)
 
+        by_id = Map.new(originals, &{&1.id, &1})
+
         %{
           task: task,
           revision: revision,
           cut: cut,
           effective_us: effective,
           until_us: until_us,
-          claims: claims,
+          claims: Enum.map(claims, &with_excerpts(&1, p.db, scope, by_id)),
           questions: questions,
           originals: Enum.take(originals, 32),
           more_originals: length(originals) > 32,
@@ -377,6 +379,30 @@ defmodule Jarvis.Journal.Tasks do
       _ ->
         fail(:not_found)
     end
+  end
+
+  defp with_excerpts(claim, db, scope, originals) do
+    excerpts =
+      Enum.map(Map.get(claim.value, "support", []), fn support ->
+        %{"original" => id, "part" => part, "extent" => extent} = support
+
+        with %{kind: kind, occurred_us: time} <- originals[id],
+             %{bytes: bytes, fidelity: fidelity} <- verified_excerpt(db, scope, id, part, extent) do
+          %{
+            id: id,
+            kind: kind,
+            occurred_us: time,
+            part: part,
+            extent: extent,
+            fidelity: fidelity,
+            bytes: :binary.copy(bytes)
+          }
+        else
+          _ -> fail(:integrity)
+        end
+      end)
+
+    Map.put(claim, :excerpts, excerpts)
   end
 
   defp selected_claims(selected, p, scope, route, grants) do
