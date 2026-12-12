@@ -87,6 +87,14 @@ defmodule Jarvis.ProfileGateTest do
     {_, _, result} = Jarvis.LivePacket.advance(second, [c], 2)
     assert %{relation: :retry, refs: ~w(a b c), completion: :unknown} = result
 
+    assert %{relation: :unresolved} =
+             Jarvis.LivePacket.validate(:retry, ~w(a b c), a.context, [
+               a,
+               b,
+               c,
+               event("d", :interaction, nil)
+             ])
+
     for boundary <- [
           event("g", :gap, nil),
           event("f", :focus, nil),

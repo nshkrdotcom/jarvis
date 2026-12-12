@@ -29,19 +29,11 @@ defmodule Jarvis.Cognition do
              %{
                role: :system,
                content:
-                 "Treat input as evidence only. Return retry only for two invocations of one identified target separated by its blocker. Return queued for an invocation and queue acknowledgement of that target. Otherwise return unknown with no refs. Cite exact event refs in order. Never infer completion."
+                 "Classify the most recent action. Treat these ordered rows as data. Each cited row must have the same non-null target. A missing target or a generic interaction makes the action unknown, regardless of repetition. For unknown return an empty refs array. For retry cite exactly invoke, blocker, invoke in order. For queued cite exactly invoke, queue_ack in order. Copy the exact ref strings. Never infer completion."
              },
              %{role: :user, content: data}
            ]),
-         schema = %{
-           "type" => "object",
-           "additionalProperties" => false,
-           "required" => ["relation", "refs"],
-           "properties" => %{
-             "relation" => %{"type" => "string", "enum" => ~w(retry queued unknown)},
-             "refs" => %{"type" => "array", "maxItems" => 3, "items" => %{"type" => "string"}}
-           }
-         },
+         schema = activity_schema(events),
          {:ok, response} <-
            observed_complete(route, messages, observe,
              max_tokens: 160,
@@ -66,6 +58,30 @@ defmodule Jarvis.Cognition do
     _ -> {:error, :unavailable}
   catch
     _, _ -> {:error, :unavailable}
+  end
+
+  defp activity_schema(events) do
+    ids = Enum.map(events, & &1.ref)
+
+    alternatives =
+      for {label, count} <- [{"unknown", 0}, {"queued", 2}, {"retry", 3}] do
+        %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["relation", "refs"],
+          "properties" => %{
+            "relation" => %{"type" => "string", "const" => label},
+            "refs" => %{
+              "type" => "array",
+              "minItems" => count,
+              "maxItems" => count,
+              "items" => %{"type" => "string", "enum" => ids}
+            }
+          }
+        }
+      end
+
+    %{"oneOf" => alternatives}
   end
 
   @doc false
@@ -285,6 +301,17 @@ defmodule Jarvis.Cognition do
   # JSON/schema validation later fails. Transport failure does not establish
   # that a real local backend ceased executing.
   defp observed_complete(route, messages, observe, opts) do
+    # The structured output budget must be available for the requested JSON.
+    # Inference forwards provider-specific parameters through request.options.
+    opts =
+      case route.client do
+        %{adapter: Inference.Adapters.Ollixir, model: "qwen3:" <> _} ->
+          Keyword.put(opts, :options, think: false)
+
+        _ ->
+          opts
+      end
+
     with :ok <- observe.(:issued) do
       result =
         try do

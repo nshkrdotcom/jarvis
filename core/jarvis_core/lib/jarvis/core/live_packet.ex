@@ -74,23 +74,29 @@ defmodule Jarvis.LivePacket do
 
   # Only the most recent material sequence can explain the current action.
   defp derive(events, context) do
-    case events |> Enum.reject(&(&1.role == :frame)) |> Enum.take(-3) do
-      [%{role: :invoke}, %{role: :blocker}, %{role: :invoke}] = selected ->
-        validate(:retry, Enum.map(selected, & &1.ref), context, events)
+    recent = events |> Enum.reject(&(&1.role == :frame)) |> Enum.take(-3)
 
-      selected ->
-        case Enum.take(selected, -2) do
-          [%{role: :invoke} = a, %{role: :queue_ack} = b] ->
-            validate(:queued, [a.ref, b.ref], context, events)
+    case Enum.reverse(recent) do
+      [%{role: :invoke}, %{role: :blocker}, %{role: :invoke}] ->
+        support(:retry, recent, context, events)
 
-          _ ->
-            unresolved()
-        end
+      [%{role: :queue_ack}, %{role: :invoke} | _] ->
+        support(:queued, Enum.take(recent, -2), context, events)
+
+      _ ->
+        unresolved()
     end
   end
 
   def validate(relation, refs, context, events) do
-    case ActivitySupport.check(relation, refs, context, events) do
+    case derive(events, context) do
+      %{relation: ^relation, refs: ^refs} = supported -> supported
+      _ -> unresolved()
+    end
+  end
+
+  defp support(relation, selected, context, events) do
+    case ActivitySupport.check(relation, Enum.map(selected, & &1.ref), context, events) do
       {:ok, value} -> value
       _ -> unresolved()
     end
