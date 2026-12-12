@@ -31,7 +31,16 @@ defmodule Jarvis.MixProject do
   defp staged?, do: File.dir?(Path.join(__DIR__, "core/jarvis_core/lib"))
 
   defp deps do
-    runtime = [{:inference, "0.6.0"}, {:exqlite, "0.40.0", optional: true}]
+    runtime = [
+      {:inference, "0.6.0"},
+      {:exqlite, "0.40.0"},
+      {:ecto, "3.15.0"},
+      {:ecto_sql, "3.15.0"},
+      {:ecto_sqlite3, "0.27.0"},
+      {:oban, "2.24.2"},
+      {:req, "0.7.5"},
+      {:telemetry, "1.4.3"}
+    ]
 
     if staged?(),
       do: runtime ++ [{:ex_doc, "~> 0.40.5", only: :dev, runtime: false}],
@@ -42,7 +51,7 @@ defmodule Jarvis.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib core assets examples mix.exs README.md LICENSE CHANGELOG.md)
+      files: ~w(lib core priv assets examples mix.exs README.md LICENSE CHANGELOG.md)
     ]
   end
 

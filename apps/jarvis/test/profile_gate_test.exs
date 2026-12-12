@@ -68,13 +68,54 @@ defmodule Jarvis.ProfileGateTest do
     assert {:ok, other} = offer.()
     assert {:ok, _, _} = Jarvis.open_source(gate, other)
     assert %{usage: %{pages: 1}} = Jarvis.gate_health(gate)
-    assert {:error, _} = Jarvis.apply_live(gate, ticket, %{})
+    assert {:error, _} = Jarvis.observe_live(gate, ticket, 1, %{})
     assert :ok = Jarvis.release_page(gate, ticket)
     assert %{usage: %{pages: 0}} = Jarvis.gate_health(gate)
     assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
 
     assert {:error, _} =
              as_pid(native, fn -> Jarvis.native_state(gate, {:confirmed, @boot, 7}) end)
+  end
+
+  test "live receipt retries are exact, bounded and do not recreate withdrawn views" do
+    {gate, session, native, offer} = setup_gate(%{})
+    {:ok, token} = offer.()
+    {:ok, lease, %{next_seq: 1}} = Jarvis.open_source(gate, token)
+
+    send_page = fn first, events ->
+      {:ok, ticket} = Jarvis.reserve_page(gate, lease, @specification)
+      :ok = Jarvis.begin_read(gate, ticket)
+
+      result =
+        Jarvis.observe_live(gate, ticket, first, %{
+          events: events,
+          relation: :unresolved,
+          refs: []
+        })
+
+      :ok = Jarvis.release_page(gate, ticket)
+      result
+    end
+
+    a = event("a", :interaction, nil)
+    b = event("b", :interaction, nil)
+    assert {:error, :cursor_conflict} = send_page.(2, [b])
+
+    assert {:ok, %{first_seq: 1, end_seq: 2, next_seq: 3, handle: handle} = receipt} =
+             send_page.(1, [a, b])
+
+    assert {:ok, ^receipt} = send_page.(1, [a, b])
+    assert {:error, :replay_conflict} = send_page.(1, [a])
+    assert {:error, :replay_conflict} = send_page.(2, [b])
+
+    for position <- 3..10 do
+      assert {:ok, %{next_seq: next}} = send_page.(position, [a])
+      assert next == position + 1
+    end
+
+    assert {:error, :unavailable_range} = send_page.(1, [a, b])
+    assert {:error, :denied} = as_pid(session, fn -> Jarvis.live_view(gate, handle) end)
+    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
   end
 
   for {name, roles, target, proposal, expected} <- [
@@ -114,7 +155,10 @@ defmodule Jarvis.ProfileGateTest do
       {:ok, ticket} = Jarvis.reserve_page(gate, lease, @specification)
       :ok = Jarvis.begin_read(gate, ticket)
       packet = %{events: events, relation: :unresolved, refs: []}
-      assert {:ok, handle} = Jarvis.apply_live(gate, ticket, packet)
+
+      assert {:ok, %{handle: handle, status: :volatile}} =
+               Jarvis.observe_live(gate, ticket, 1, packet)
+
       :ok = Jarvis.release_page(gate, ticket)
       view = fn -> as_pid(session, fn -> Jarvis.live_view(gate, handle) end) end
 

@@ -2,7 +2,7 @@ defmodule Jarvis.Cognition.Route do
   @moduledoc "Host-configured, explicitly qualified completion route. Locality is not an isolation proof."
   alias Jarvis.Contract
   @enforce_keys [:id, :mode, :client, :destination, :account]
-  defstruct @enforce_keys ++ [qualified?: false, structured?: false]
+  defstruct @enforce_keys ++ [qualified?: false, structured?: false, model_digest: nil]
   @type t :: %__MODULE__{}
 
   def validate(%__MODULE__{client: %Inference.Client{} = client} = route) do
@@ -68,7 +68,8 @@ defmodule Jarvis.Cognition.Route do
       "destination" => route.destination,
       "account" => route.account,
       "model" => route.client.model,
-      "structured" => route.structured?
+      "structured" => route.structured?,
+      "model_digest" => route.model_digest
     }
   end
 end

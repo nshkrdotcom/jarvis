@@ -26,7 +26,7 @@ case File.mkdir(destination) do
 end
 
 for name <-
-      ~w(mix.exs mix.lock README.md LICENSE CHANGELOG.md .formatter.exs lib assets test examples) do
+      ~w(mix.exs mix.lock README.md LICENSE CHANGELOG.md .formatter.exs lib priv assets test examples) do
   File.cp_r!(Path.join(app, name), Path.join(destination, name))
 end
 

@@ -1,7 +1,9 @@
 defmodule Jarvis.ProfileGate do
   @moduledoc "Volatile instance authority. No payloads in reservations or queued view handles."
   use GenServer
-  alias Jarvis.{Diagnostics, Intake, Journal, LivePacket}
+  alias Jarvis.{Capacity, Diagnostics, Intake, Journal, LivePacket, WorkQueue}
+  alias Jarvis.Core.SourceItem
+  alias Jarvis.Journal.{Evidence, Query, Tasks, Memory}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
   defp now, do: System.monotonic_time(:millisecond)
@@ -18,12 +20,26 @@ defmodule Jarvis.ProfileGate do
           nil
 
         p ->
-          :ok = Journal.configure(p.db)
           {:ok, active} = Journal.boot(p)
           active
       end
 
     {:ok, tasks} = Task.Supervisor.start_link(max_children: 2)
+    {:ok, io_tasks} = Task.Supervisor.start_link(max_children: 5)
+    queue_cap = make_ref()
+
+    {journal, queue} =
+      if journal do
+        name = {WorkQueue, self(), queue_cap}
+        {:ok, queue} = WorkQueue.start_link(name, journal.db)
+        {Map.put(journal, :oban, name), queue}
+      else
+        {nil, nil}
+      end
+
+    {:ok, capacity} =
+      Capacity.start_link(self(), not is_nil(journal) and Journal.execution_uncertainty(journal))
+
     Process.monitor(owner)
     Process.send_after(self(), :sweep, 250)
 
@@ -37,22 +53,49 @@ defmodule Jarvis.ProfileGate do
        phase: :closed,
        binding: nil,
        deadline: nil,
+       saved_binding: nil,
+       saved_deadline: nil,
        intake: %Intake{},
        offers: %{},
        leases: %{},
        views: %{},
+       live_frontiers: %{},
        journal: journal,
-       writer: nil,
-       tasks: tasks
+       journals: if(journal, do: Journal.streams(journal), else: %{}),
+       writers: %{},
+       pending_writers: %{},
+       persistence_pending: false,
+       tasks: tasks,
+       io_tasks: io_tasks,
+       queue_cap: queue_cap,
+       queue: queue,
+       readers: %{},
+       discoveries: %{},
+       db_job: nil,
+       capacity: capacity,
+       memory: Map.get(options, :memory),
+       maintenance: false
      }}
   end
 
   @impl true
-  def handle_call(request, {pid, _}, s) do
+  def handle_call(request, {pid, _} = from, s) do
     time = now()
-    {:reply, reply, next} = dispatch(request, pid, sweep(s, time), time)
 
-    if s.phase != next.phase do
+    case dispatch(request, pid, sweep(s, time), time) do
+      {:reply, reply, next} ->
+        {:reply, reply, transition(s, drive_persistence(next))}
+
+      {:defer, action, run, next} ->
+        {:noreply, transition(s, start_db(next, action, run, from))}
+
+      {:read, action, run, next} ->
+        {:noreply, transition(s, start_read(next, action, run, from))}
+    end
+  end
+
+  defp transition(old, next) do
+    if old.phase != next.phase do
       Diagnostics.emit(:profile_gate, %{
         component: :gate,
         stage: next.phase,
@@ -60,8 +103,216 @@ defmodule Jarvis.ProfileGate do
       })
     end
 
-    {:reply, reply, next}
+    next
   end
+
+  # The gate serializes authority-changing writes only. Database readers and
+  # durable workers own independent connections. A task retains intake credit
+  # until its monitored DOWN confirms the payload is no longer held.
+  defp start_db(%{db_job: nil} = s, action, run, from) do
+    case start_io(s, action, run, from) do
+      {:ok, job, next} ->
+        %{next | db_job: job}
+
+      {:error, next} ->
+        reply(from, {:error, :busy})
+        if(match?({:arm, _}, action), do: close(next), else: next)
+    end
+  end
+
+  defp start_read(s, action, run, from) do
+    if map_size(s.readers) >= 3 do
+      reply(from, {:error, :busy})
+      s
+    else
+      case start_io(s, action, run, from) do
+        {:ok, job, next} ->
+          put_in(next.readers[job.monitor], job)
+
+        {:error, next} ->
+          reply(from, {:error, :busy})
+          next
+      end
+    end
+  end
+
+  defp start_io(s, action, run, from) do
+    gate = self()
+    ref = make_ref()
+
+    case Task.Supervisor.start_child(s.io_tasks, fn ->
+           Process.flag(:sensitive, true)
+
+           receive do
+             {:run, ^ref, execute} ->
+               result =
+                 try do
+                   execute.()
+                 rescue
+                   _ -> {:error, :storage}
+                 catch
+                   _, _ -> {:error, :storage}
+                 end
+
+               send(gate, {:journal_result, self(), ref, result})
+
+             {:cancel, ^ref} ->
+               :ok
+           after
+             1_000 -> :ok
+           end
+         end) do
+      {:ok, pid} ->
+        monitor = Process.monitor(pid)
+
+        held =
+          case action do
+            {:admit, id, reader, _, _, _} ->
+              Intake.attach_consumer(s.intake, id, reader, pid, now())
+
+            _ ->
+              {:ok, s.intake}
+          end
+
+        case held do
+          {:ok, intake} ->
+            send(pid, {:run, ref, run})
+
+            {:ok,
+             %{
+               ref: ref,
+               monitor: monitor,
+               pid: pid,
+               action: action,
+               from: from,
+               started: now(),
+               result: {:error, :storage}
+             }, %{s | intake: intake}}
+
+          _ ->
+            send(pid, {:cancel, ref})
+            Process.demonitor(monitor, [:flush])
+            {:error, s}
+        end
+
+      _ ->
+        {:error, s}
+    end
+  end
+
+  defp reply(nil, _), do: :ok
+  defp reply(from, result), do: GenServer.reply(from, result)
+
+  defp finish_db(s, %{action: {:arm, key}, from: from}, result) do
+    if result == {:ok, :ok} and s.phase == :preparing and s.binding == key do
+      reply(from, :confirm_arm)
+      %{s | phase: :arming, deadline: now() + 2_000}
+    else
+      reply(from, {:error, :denied})
+      close(s)
+    end
+  end
+
+  defp finish_db(s, %{action: {:open, stream, pid, lease, binding}, from: from}, result) do
+    case result do
+      {:ok, cursor} ->
+        s = %{
+          s
+          | writers: Map.put(s.writers, stream, cursor.generation),
+            pending_writers: Map.delete(s.pending_writers, stream)
+        }
+
+        if s.phase == :armed and s.binding == binding and local?(pid) do
+          reply(from, {:ok, lease, cursor})
+          reconcile(put_in(s.leases[stream], {pid, lease}))
+        else
+          reply(from, {:error, :denied})
+
+          close(%{
+            s
+            | writers: Map.delete(s.writers, stream),
+              pending_writers: Map.put(s.pending_writers, stream, cursor.generation)
+          })
+        end
+
+      error ->
+        reply(from, error)
+        s
+    end
+  end
+
+  defp finish_db(
+         s,
+         %{
+           action: {:admit, id, pid, stream, lease, deadline},
+           from: from,
+           started: t,
+           pid: consumer
+         },
+         result
+       ) do
+    Diagnostics.emit(
+      :journal_admission,
+      Map.merge(Diagnostics.outcome(result), %{
+        component: :journal,
+        duration_ms: now() - t,
+        retained: match?({:ok, _}, result)
+      })
+    )
+
+    s = %{s | intake: Intake.release(s.intake, id, consumer)}
+
+    if s.phase == :armed and s.leases[stream] == {pid, lease} and local?(pid) and now() < deadline do
+      reply(from, result)
+    else
+      reply(from, {:error, :denied})
+    end
+
+    reconcile(s)
+  end
+
+  defp finish_db(s, %{action: {:semantic, pid, key, _}, from: from}, result) do
+    reply(
+      from,
+      if(read_key(s) == key and s.principals[:sessions] == pid and local?(pid),
+        do: result,
+        else: {:error, :denied}
+      )
+    )
+
+    s
+  end
+
+  defp finish_db(s, %{action: {:history, pid, binding}, from: from}, result) do
+    reply(
+      from,
+      if(
+        (read_key(s) == binding or (s.phase == :armed and s.binding == binding)) and
+          not is_nil(binding) and s.principals[:sessions] == pid and local?(pid),
+        do: result,
+        else: {:error, :denied}
+      )
+    )
+
+    s
+  end
+
+  defp finish_db(s, %{action: :wake_work}, _), do: s
+  defp finish_db(s, %{action: {:wake_work, _}}, _), do: s
+
+  defp finish_db(s, %{action: :expiry_preview, from: from}, result) do
+    reply(from, if(s.phase == :closed, do: result, else: {:error, :denied}))
+    s
+  end
+
+  defp finish_db(s, %{action: :disarm}, {:ok, :ok}),
+    do: %{s | persistence_pending: false, pending_writers: %{}}
+
+  defp finish_db(s, %{action: {:close_writer, stream}}, {:ok, :ok}),
+    do: %{s | pending_writers: Map.delete(s.pending_writers, stream)}
+
+  defp finish_db(s, %{action: {:close_writer, _}}, _error), do: close(s)
+  defp finish_db(s, %{action: :disarm}, _error), do: close(s)
 
   defp dispatch(
          {:register, cap, sessions, sources, native},
@@ -81,8 +332,39 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
+  defp dispatch(
+         :maintenance_enter,
+         owner,
+         %{
+           owner: owner,
+           phase: :closed,
+           db_job: nil,
+           persistence_pending: false,
+           maintenance: false,
+           readers: readers,
+           discoveries: discoveries
+         } = s,
+         _
+       )
+       when map_size(readers) == 0 and map_size(discoveries) == 0 do
+    if not active_capacity?(s),
+      do: {:reply, :ok, %{s | maintenance: true, saved_binding: nil, saved_deadline: nil}},
+      else: deny(s)
+  end
+
+  defp dispatch(:maintenance_leave, owner, %{owner: owner, maintenance: true} = s, _),
+    do: {:reply, :ok, %{s | maintenance: false}}
+
+  defp dispatch(
+         {:native, {state, _, _}},
+         pid,
+         %{principals: %{native: pid}, maintenance: true} = s,
+         _
+       )
+       when state in [:arming, :armed, :confirmed], do: deny(s)
+
   defp dispatch({:native, :stop}, pid, %{principals: %{native: pid}} = s, _),
-    do: {:reply, :ok, close(s)}
+    do: stopped(close(s))
 
   defp dispatch({:native, {state, boot, epoch}}, pid, %{principals: %{native: pid}} = s, t)
        when is_binary(boot) and byte_size(boot) == 32 and is_integer(epoch) and
@@ -113,17 +395,34 @@ defmodule Jarvis.ProfileGate do
   defp dispatch({:open, token}, pid, %{phase: :armed} = s, _) do
     case Enum.find(s.offers, fn {_, o} -> o.token == token and o.pid == pid end) do
       {stream, _} ->
-        lease = make_ref()
-        s = drop_stream(s, stream)
-        s = %{s | offers: Map.delete(s.offers, stream)}
+        if Map.has_key?(s.journals, stream) do
+          if s.db_job || s.persistence_pending do
+            {:reply, {:error, :busy}, s}
+          else
+            lease = make_ref()
+            s = drop_stream(s, stream)
+            s = %{s | offers: Map.delete(s.offers, stream)}
+            p = s.journals[stream]
 
-        case acquire(s, stream) do
-          {:ok, frontier, next} ->
-            reply = {:ok, lease, frontier || s.binding}
-            {:reply, reply, reconcile(put_in(next.leases[stream], {pid, lease}))}
+            if authorized_retained?(s.grants[stream], p) do
+              {:defer, {:open, stream, pid, lease, s.binding}, fn -> Journal.handoff(p) end, s}
+            else
+              deny(s)
+            end
+          end
+        else
+          lease = make_ref()
+          s = drop_stream(s, stream)
+          {boot, epoch} = s.binding
+          binding = %{boot: boot, epoch: epoch, next_seq: 1}
 
-          _ ->
-            deny(s)
+          next =
+            s
+            |> put_in([:live_frontiers, stream], %{next_seq: 1, acks: []})
+            |> put_in([:leases, stream], {pid, lease})
+
+          {:reply, {:ok, lease, binding},
+           reconcile(%{next | offers: Map.delete(next.offers, stream)})}
         end
 
       nil ->
@@ -155,7 +454,7 @@ defmodule Jarvis.ProfileGate do
   defp dispatch({:release, id}, pid, s, _),
     do: {:reply, :ok, reconcile(%{s | intake: Intake.release(s.intake, id, pid)})}
 
-  defp dispatch({:apply_live, id, packet}, pid, %{phase: :armed} = s, t) do
+  defp dispatch({:observe_live, id, first, packet}, pid, %{phase: :armed} = s, t) do
     with %{
            reader: ^pid,
            lease: lease,
@@ -171,25 +470,25 @@ defmodule Jarvis.ProfileGate do
            capture: %{representation: "activity.events", locator: window} = spec
          } <-
            s.grants[stream],
+         true <- authorized?(s.grants[stream], s, stream),
          %{events: [%{context: {^scope, ^window, _}} | _] = events} <- packet,
+         true <- is_list(events) and length(events) in 1..128,
          true <- length(events) <= Map.get(spec, :items, 128),
+         true <-
+           is_integer(first) and first > 0 and first <= 9_223_372_036_854_775_807 - length(events),
+         %{next_seq: _, acks: _} = frontier <- s.live_frontiers[stream],
          true <- :erlang.external_size(packet) <= limit,
          {:ok, result} <- LivePacket.reduce(packet, scope, elem(s.binding, 1)),
          {:ok, held} <- Intake.attach_consumer(s.intake, id, pid, self(), now()) do
-      handle = make_ref()
-
-      entry = %{
-        handle: handle,
-        until: t + 120_000,
-        value: Map.put(result, :model, :disabled),
-        worker: nil,
-        timeout: nil
-      }
-
-      s = cancel(s, stream)
-      entry = schedule(s, stream, entry, packet.events, t)
+      last = first + length(events) - 1
+      digest = :crypto.hash(:sha256, :erlang.term_to_binary(packet, [:deterministic]))
       s = %{s | intake: Intake.release(held, id, self())}
-      {:reply, {:ok, handle}, put_in(s.views[stream], entry)}
+
+      case live_ack(frontier, first, last, digest) do
+        :new -> publish_live(s, stream, frontier, first, last, digest, packet, result, t)
+        {:ok, receipt} -> {:reply, {:ok, %{receipt | next_seq: frontier.next_seq}}, s}
+        {:error, _} = error -> {:reply, error, s}
+      end
     else
       _ -> deny(s)
     end
@@ -202,10 +501,27 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
+  defp dispatch({:live_provider, stream, handle, binding, phase}, pid, s, t) do
+    allowed =
+      phase in [:returned, :uncertain] or
+        (s.phase == :armed and s.binding == binding and
+           match?(%{handle: ^handle, worker: ^pid, timeout: d} when d > t, s.views[stream]))
+
+    if allowed,
+      do: {:reply, Capacity.phase(s.capacity, :model, pid, binding, :live, phase), s},
+      else: deny(s)
+  end
+
   defp dispatch({:settle, stream, handle, value}, pid, %{phase: :armed} = s, t) do
     case s.views[stream] do
       %{handle: ^handle, worker: ^pid, timeout: d} = entry when d > t ->
-        entry = %{entry | value: value, worker: nil, timeout: nil}
+        entry = %{
+          entry
+          | value: Map.put(value, :measured, Map.get(entry.value, :measured, entry.value)),
+            worker: nil,
+            timeout: nil
+        }
+
         {:reply, :ok, put_in(s.views[stream], entry)}
 
       _ ->
@@ -214,9 +530,9 @@ defmodule Jarvis.ProfileGate do
   end
 
   defp dispatch(
-         {:retain, id, seq, previous, following, item},
+         {:admit, id, seq, previous, following, items},
          pid,
-         %{phase: :armed, journal: %{stream: stream} = p, writer: gen} = s,
+         %{phase: :armed} = s,
          t
        ) do
     with %{
@@ -228,26 +544,16 @@ defmodule Jarvis.ProfileGate do
            deadline: d
          }
          when d > t <- s.intake.tickets[id],
-         {^pid, ^lease} <- s.leases[stream],
-         true <- authorized?(s.grants[stream], s, stream),
-         true <- :erlang.external_size(item) <= limit,
-         {:ok, held} <- Intake.attach_consumer(s.intake, id, pid, self(), now()) do
-      result =
-        Journal.admit(p, gen, seq, previous, following, item, System.system_time(:microsecond))
-
-      Diagnostics.emit(
-        :journal_admission,
-        Map.merge(
-          Diagnostics.outcome(result),
-          %{component: :journal, duration_ms: now() - t, retained: match?({:ok, _}, result)}
-        )
-      )
-
-      next = sweep(%{s | intake: Intake.release(held, id, self())}, now())
-
-      if next.phase == :armed and local?(pid) and now() < d,
-        do: {:reply, result, next},
-        else: deny(next)
+         {stream, {^pid, ^lease}} <- Enum.find(s.leases, fn {_, v} -> v == {pid, lease} end),
+         %{} = p <- s.journals[stream],
+         gen when is_integer(gen) <- s.writers[stream],
+         true <- authorized_retained?(s.grants[stream], p),
+         true <- is_list(items) and length(items) in 1..32,
+         true <- length(items) <= Map.get(s.grants[stream].capture, :items, 1),
+         true <- :erlang.external_size(items) <= limit do
+      recorded = System.system_time(:microsecond)
+      run = fn -> Journal.admit(p, gen, seq, previous, following, items, recorded, d) end
+      {:read, {:admit, id, pid, stream, lease, d}, run, s}
     else
       _ -> deny(s)
     end
@@ -256,16 +562,298 @@ defmodule Jarvis.ProfileGate do
   defp dispatch(
          {:editor_history, query},
          pid,
-         %{phase: :armed, principals: %{sessions: pid}, journal: %{stream: stream} = p} = s,
+         %{principals: %{sessions: pid}, journal: %{}} = s,
          _
        ) do
-    if match?(%{owner_display: true, retain: true}, s.grants[stream]) and
-         allowed?(p, "owner_display") do
-      result = if is_nil(query), do: Journal.history(p), else: Journal.search(p, query)
-      next = sweep(s, now())
-      if next.phase == :armed, do: {:reply, result, next}, else: deny(next)
+    key = read_key(s)
+    {p, grants} = read_context(s)
+
+    sources =
+      if key do
+        Enum.filter(Journal.streams(p), fn {stream, p} ->
+          Map.get(p, :representation, "editor.text") == "editor.text" and
+            match?(%{owner_display: true, retain: true}, grants[stream]) and
+            SourceItem.allowed?(p, "owner_display")
+        end)
+      else
+        []
+      end
+
+    if sources != [] do
+      run = fn ->
+        Enum.reduce_while(sources, {:ok, []}, fn {_, p}, {:ok, acc} ->
+          case if(is_nil(query), do: Journal.history(p), else: Journal.search(p, query)) do
+            {:ok, rows} -> {:cont, {:ok, acc ++ rows}}
+            error -> {:halt, error}
+          end
+        end)
+        |> case do
+          {:ok, rows} ->
+            {:ok, rows |> Enum.sort_by(&{&1.occurred_us, &1.recorded_us}, :desc) |> Enum.take(8)}
+
+          error ->
+            error
+        end
+      end
+
+      {:read, {:history, pid, key}, run, s}
     else
       deny(s)
+    end
+  end
+
+  defp dispatch({:work_scopes, cap}, _pid, %{queue_cap: cap, phase: :armed, journal: p} = s, _)
+       when not is_nil(p), do: {:reply, {:ok, Evidence.scopes(p)}, s}
+
+  defp dispatch(
+         {:work_acquire, cap, kind, key},
+         pid,
+         %{queue_cap: cap, phase: :armed, journal: p} = s,
+         _
+       )
+       when not is_nil(p) do
+    scope = Enum.find(Evidence.scopes(p), &(WorkQueue.scope_key(&1) == key))
+
+    cond do
+      is_nil(scope) ->
+        deny(s)
+
+      kind == :discover and map_size(s.discoveries) < 2 ->
+        ref = Process.monitor(pid)
+        next = put_in(s.discoveries[ref], pid)
+        {:reply, {:ok, work_context(s, scope)}, next}
+
+      kind in [:interpret, :recover] ->
+        acquire_work(s, :model, kind, pid, scope)
+
+      kind == :project and is_map(s.memory) ->
+        acquire_work(s, :projection, kind, pid, scope)
+
+      kind == :project and is_nil(s.memory) ->
+        {:reply, {:error, :disabled}, s}
+
+      true ->
+        {:reply, {:error, :busy}, s}
+    end
+  end
+
+  defp dispatch(
+         {:work_permit, cap, kind, binding},
+         pid,
+         %{queue_cap: cap, phase: :armed, binding: binding} = s,
+         _
+       ) do
+    if work_holder?(s, kind, pid, binding), do: {:reply, :ok, s}, else: deny(s)
+  end
+
+  defp dispatch({:work_provider, cap, kind, binding, phase}, pid, %{queue_cap: cap} = s, _)
+       when kind == :interpret do
+    allowed =
+      phase in [:returned, :uncertain] or
+        (phase == :issued and s.phase == :armed and s.binding == binding)
+
+    if allowed,
+      do: {:reply, Capacity.phase(s.capacity, :model, pid, binding, kind, phase), s},
+      else: deny(s)
+  end
+
+  defp dispatch({:work_release, cap, kind, binding}, pid, %{queue_cap: cap} = s, _)
+       when kind in [:interpret, :recover, :project] do
+    {:reply, Capacity.release(s.capacity, lane(kind), pid, binding, kind), s}
+  end
+
+  defp dispatch({:work_release, cap, :discover, _}, pid, %{queue_cap: cap} = s, _) do
+    case Enum.find(s.discoveries, fn {_, owner} -> owner == pid end) do
+      {ref, ^pid} ->
+        Process.demonitor(ref, [:flush])
+        {:reply, :ok, %{s | discoveries: Map.delete(s.discoveries, ref)}}
+
+      nil ->
+        deny(s)
+    end
+  end
+
+  defp dispatch(
+         {:correct_task, scope, task, expected, correction},
+         pid,
+         %{phase: :armed, principals: %{sessions: pid}, journal: %{} = p} = s,
+         _
+       ) do
+    grants = s.grants
+
+    {:read, {:history, pid, read_key(s)},
+     fn ->
+       Tasks.correct_task(
+         p,
+         scope,
+         grants,
+         task,
+         expected,
+         correction,
+         System.system_time(:microsecond)
+       )
+     end, s}
+  end
+
+  defp dispatch(
+         {:select_memory, scope, task, revision, claim},
+         pid,
+         %{phase: :armed, principals: %{sessions: pid}, journal: %{} = p, memory: %{}} = s,
+         _
+       ) do
+    grants = s.grants
+
+    {:read, {:history, pid, read_key(s)},
+     fn ->
+       Memory.select(p, scope, grants, task, revision, claim, System.system_time(:microsecond))
+     end, s}
+  end
+
+  defp dispatch({:semantic_permit, key, nonce}, worker, s, _) do
+    if read_key(s) == key and
+         Enum.any?(s.readers, fn {_, job} ->
+           job.pid == worker and match?({:semantic, _, ^key, ^nonce}, job.action)
+         end), do: {:reply, :ok, s}, else: deny(s)
+  end
+
+  defp dispatch({:query_capacity, key, nonce, action}, worker, s, _) do
+    binding = {key, nonce}
+
+    registered =
+      Enum.any?(s.readers, fn {_, job} ->
+        job.pid == worker and match?({:semantic, _, ^key, ^nonce}, job.action)
+      end)
+
+    if registered or action in [:returned, :uncertain, :release] do
+      result =
+        case action do
+          :acquire ->
+            if read_key(s) == key,
+              do: Capacity.acquire(s.capacity, :model, worker, binding, :answer),
+              else: {:error, :denied}
+
+          :issued ->
+            if read_key(s) == key,
+              do: Capacity.phase(s.capacity, :model, worker, binding, :answer, :issued),
+              else: {:error, :denied}
+
+          phase when phase in [:returned, :uncertain] ->
+            Capacity.phase(s.capacity, :model, worker, binding, :answer, phase)
+
+          :release ->
+            Capacity.release(s.capacity, :model, worker, binding, :answer)
+
+          _ ->
+            {:error, :denied}
+        end
+
+      {:reply, result, s}
+    else
+      deny(s)
+    end
+  end
+
+  defp dispatch(
+         {kind, scope, question, actor, nonce},
+         pid,
+         %{principals: %{sessions: pid}, journal: %{}} = s,
+         _
+       )
+       when kind in [:semantic_answer, :synthesize_answer] and is_binary(question) and
+              byte_size(question) in 1..1024 and is_binary(actor) and
+              byte_size(actor) == 64 and is_binary(nonce) and byte_size(nonce) == 32 do
+    case read_key(s) do
+      nil ->
+        deny(s)
+
+      key ->
+        {p, grants} = read_context(s)
+        gate = self()
+        memory = s.memory
+
+        run = fn ->
+          permit = fn ->
+            GenServer.call(gate, {:semantic_permit, key, nonce}) == :ok and
+              GenServer.call(pid, {:read_permit, nonce, actor}) == :ok
+          end
+
+          case kind do
+            :synthesize_answer ->
+              capacity = fn action ->
+                GenServer.call(gate, {:query_capacity, key, nonce, action})
+              end
+
+              Query.synthesize(p, scope, grants, question, permit, capacity)
+
+            :semantic_answer ->
+              if is_map(memory) and String.valid?(question) and permit.(),
+                do: Memory.recall(p, scope, grants, memory, question, permit),
+                else: Query.answer(p, scope, grants, question, %{memory: :unavailable})
+          end
+        end
+
+        {:read, {:semantic, pid, key, nonce}, run, s}
+    end
+  end
+
+  defp dispatch(
+         {:answer, scope, question},
+         pid,
+         %{principals: %{sessions: pid}, journal: %{}} = s,
+         _
+       ) do
+    case read_key(s) do
+      nil ->
+        deny(s)
+
+      key ->
+        {p, grants} = read_context(s)
+        {:read, {:history, pid, key}, fn -> Query.answer(p, scope, grants, question) end, s}
+    end
+  end
+
+  defp dispatch(
+         {:resume_task, scope, task, cut, until_us},
+         pid,
+         %{principals: %{sessions: pid}, journal: %{}} = s,
+         _
+       ) do
+    case read_key(s) do
+      nil ->
+        deny(s)
+
+      key ->
+        {p, grants} = read_context(s)
+
+        {:read, {:history, pid, key},
+         fn -> Tasks.resume(p, scope, grants, task, cut, until_us) end, s}
+    end
+  end
+
+  defp dispatch({:current_work, scope}, pid, %{principals: %{sessions: pid}, journal: %{}} = s, _) do
+    case read_key(s) do
+      nil ->
+        deny(s)
+
+      key ->
+        {p, grants} = read_context(s)
+        {:read, {:history, pid, key}, fn -> Query.current(p, scope, grants) end, s}
+    end
+  end
+
+  defp dispatch(
+         {:timeline, scope, request},
+         pid,
+         %{principals: %{sessions: pid}, journal: %{}} = s,
+         _
+       ) do
+    case read_key(s) do
+      nil ->
+        deny(s)
+
+      key ->
+        {p, grants} = read_context(s)
+        {:read, {:history, pid, key}, fn -> Query.timeline(p, scope, grants, request) end, s}
     end
   end
 
@@ -286,11 +874,110 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp dispatch(:health, _, s, _),
-    do: {:reply, %{phase: s.phase, usage: Intake.usage(s.intake)}, s}
+  defp dispatch(
+         {:expiry_preview, cut},
+         owner,
+         %{
+           owner: owner,
+           phase: :closed,
+           db_job: nil,
+           persistence_pending: false,
+           journal: %{} = p
+         } = s,
+         _
+       )
+       when is_integer(cut) do
+    {:defer, :expiry_preview, fn -> Jarvis.Journal.Retention.preview(p, cut) end, s}
+  end
+
+  defp dispatch(:health, _, s, _) do
+    health = Capacity.status(s.capacity)
+
+    {:reply,
+     Map.merge(health, %{
+       phase: s.phase,
+       persistence_pending: s.persistence_pending,
+       storage_busy: not is_nil(s.db_job) or map_size(s.readers) > 0,
+       usage: Intake.usage(s.intake)
+     }), s}
+  end
 
   defp dispatch(_, _, s, _), do: deny(s)
   defp deny(s), do: {:reply, {:error, :denied}, s}
+
+  defp work_context(s, scope),
+    do: %{
+      journal: s.journal,
+      scope: scope,
+      grants: s.grants,
+      binding: s.binding,
+      memory: s.memory
+    }
+
+  defp acquire_work(s, lane, kind, pid, scope) do
+    case Capacity.acquire(s.capacity, lane, pid, s.binding, kind) do
+      :ok -> {:reply, {:ok, work_context(s, scope)}, s}
+      error -> {:reply, error, s}
+    end
+  end
+
+  defp lane(kind) when kind in [:interpret, :recover], do: :model
+  defp lane(:project), do: :projection
+
+  defp work_holder?(s, kind, pid, binding) when kind in [:interpret, :recover, :project],
+    do: Capacity.holder?(s.capacity, lane(kind), pid, binding, kind)
+
+  defp work_holder?(_, _, _, _), do: false
+
+  defp active_capacity?(s) do
+    h = Capacity.status(s.capacity)
+    h.model_busy or h.projection_busy
+  end
+
+  # Only the bounded RAM-only receipt window lives here. A repeated page does
+  # not cancel or restart the current interpretation. No payload enters ACKs.
+  defp live_ack(%{next_seq: first}, first, _, _), do: :new
+
+  defp live_ack(%{next_seq: next}, first, _, _) when first > next,
+    do: {:error, :cursor_conflict}
+
+  defp live_ack(%{acks: acks, next_seq: next}, first, last, digest) do
+    case Enum.find(acks, fn {_, receipt} ->
+           first <= receipt.end_seq and last >= receipt.first_seq
+         end) do
+      {^digest, %{first_seq: ^first, end_seq: ^last} = receipt} -> {:ok, receipt}
+      nil when last < next -> {:error, :unavailable_range}
+      _ -> {:error, :replay_conflict}
+    end
+  end
+
+  defp publish_live(s, stream, frontier, first, last, digest, packet, result, t) do
+    handle = make_ref()
+
+    entry = %{
+      handle: handle,
+      until: t + 120_000,
+      value: Map.put(result, :model, :disabled),
+      worker: nil,
+      timeout: nil,
+      wanted: packet.events
+    }
+
+    s = cancel(s, stream)
+    {s, entry} = schedule(s, stream, entry, packet.events, t)
+
+    receipt = %{
+      status: :volatile,
+      first_seq: first,
+      end_seq: last,
+      next_seq: last + 1,
+      handle: handle
+    }
+
+    frontier = %{next_seq: last + 1, acks: Enum.take([{digest, receipt} | frontier.acks], 8)}
+    next = s |> put_in([:views, stream], entry) |> put_in([:live_frontiers, stream], frontier)
+    {:reply, {:ok, receipt}, next}
+  end
 
   defp newer_binding?(%{binding: nil}, _), do: true
   defp newer_binding?(%{binding: {boot, old}}, {boot, epoch}), do: epoch > old
@@ -300,22 +987,66 @@ defmodule Jarvis.ProfileGate do
     newer = newer_binding?(s, key)
     s = close(s)
 
-    if newer and set_mode(s, "ready") == :ok do
-      {:reply, :confirm_arm, %{s | phase: :arming, binding: key, deadline: t + 2_000}}
-    else
-      deny(s)
+    cond do
+      not newer or s.maintenance or s.persistence_pending or s.db_job or active_capacity?(s) or
+        map_size(s.discoveries) > 0 or map_size(s.readers) > 0 ->
+        deny(s)
+
+      is_nil(s.journal) ->
+        {:reply, :confirm_arm, %{s | phase: :arming, binding: key, deadline: t + 2_000}}
+
+      true ->
+        p = s.journal
+
+        {:defer, {:arm, key}, fn -> Journal.mode(p, "ready") end,
+         %{s | phase: :preparing, binding: key, deadline: t + 2_000}}
     end
   end
 
-  defp native_transition(:confirmed, key, %{phase: :arming, binding: key} = s, t),
-    do: {:reply, :ok, %{s | phase: :armed, deadline: t + 2_000}}
+  defp native_transition(:confirmed, key, %{phase: :arming, binding: key} = s, t) do
+    next = %{s | phase: :armed, deadline: t + 2_000}
+    # On an otherwise idle arm, resume durable backlog immediately. This task
+    # contains no payload, and maintenance waits for its monitored settlement.
+    next =
+      if next.journal do
+        p = next.journal
+
+        case start_io(
+               next,
+               :wake_work,
+               fn ->
+                 Enum.each(Evidence.scopes(p), &WorkQueue.wake(p, &1))
+                 :ok
+               end,
+               nil
+             ) do
+          {:ok, job, n} -> put_in(n.readers[job.monitor], job)
+          _ -> next
+        end
+      else
+        next
+      end
+
+    {:reply, :ok, next}
+  end
 
   defp native_transition(:armed, key, %{phase: :armed, binding: key} = s, t),
     do: {:reply, :ok, %{s | deadline: t + 2_000}}
 
-  defp native_transition(state, key, s, _) when state in [:disarmed, :locked, :stopping] do
+  defp native_transition(:disarmed, key, s, t) do
+    binding = if newer_binding?(s, key) or s.binding == key, do: key, else: s.binding
+    s = %{close(s) | binding: binding}
+
+    if binding == key and not s.persistence_pending and is_nil(s.db_job) and not s.maintenance do
+      stopped(%{s | saved_binding: key, saved_deadline: t + 2_000})
+    else
+      stopped(s)
+    end
+  end
+
+  defp native_transition(state, key, s, _) when state in [:locked, :stopping] do
     binding = if newer_binding?(s, key), do: key, else: s.binding
-    {:reply, :ok, %{close(s) | binding: binding}}
+    stopped(%{close(s) | binding: binding})
   end
 
   defp native_transition(_, _, s, _), do: deny(close(s))
@@ -328,25 +1059,64 @@ defmodule Jarvis.ProfileGate do
         epoch = elem(s.binding, 1)
         handle = entry.handle
 
-        run = fn -> interpret(gate, stream, handle, route, events, {scope, epoch}) end
+        binding = s.binding
+        start = make_ref()
 
-        case Task.Supervisor.start_child(s.tasks, run) do
-          {:ok, pid} -> %{entry | worker: pid, timeout: t + 20_000, value: unresolved(:pending)}
-          _ -> %{entry | value: unresolved(:busy)}
+        run = fn ->
+          receive do
+            {:run, ^start} ->
+              interpret(gate, stream, handle, route, events, {scope, epoch}, binding)
+          after
+            1_000 -> :ok
+          end
+        end
+
+        health = Capacity.status(s.capacity)
+
+        if health.model_busy or health.model_quarantined do
+          {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
+        else
+          case Task.Supervisor.start_child(s.tasks, run) do
+            {:ok, pid} ->
+              case Capacity.acquire(s.capacity, :model, pid, binding, :live) do
+                :ok ->
+                  send(pid, {:run, start})
+
+                  {s,
+                   %{
+                     entry
+                     | worker: pid,
+                       timeout: t + 20_000,
+                       wanted: nil,
+                       value: Map.put(entry.value, :model, :pending)
+                   }}
+
+                _ ->
+                  Process.exit(pid, :shutdown)
+                  {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
+              end
+
+            _ ->
+              {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
+          end
         end
 
       _ ->
-        entry
+        {s, %{entry | wanted: nil}}
     end
   end
 
-  defp interpret(gate, stream, handle, route, events, {scope, epoch}) do
+  defp interpret(gate, stream, handle, route, events, {scope, epoch}, binding) do
     Process.flag(:sensitive, true)
 
     with :ok <- GenServer.call(gate, {:interpret, stream, handle}) do
       started = now()
 
-      value = classify(route, events, scope, epoch)
+      observe = fn phase ->
+        GenServer.call(gate, {:live_provider, stream, handle, binding, phase})
+      end
+
+      value = classify(route, events, scope, epoch, observe)
       outcome = GenServer.call(gate, {:settle, stream, handle, value})
 
       Diagnostics.emit(:inference_finished, %{
@@ -359,8 +1129,8 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp classify(route, events, scope, epoch) do
-    case Jarvis.Cognition.classify_activity(route, events) do
+  defp classify(route, events, scope, epoch, observe) do
+    case Jarvis.Cognition.classify_activity(route, events, observe) do
       {:ok, relation, refs} ->
         packet = %{relation: relation, refs: refs, events: events}
         {:ok, result} = LivePacket.reduce(packet, scope, epoch)
@@ -376,60 +1146,37 @@ defmodule Jarvis.ProfileGate do
     %{model: status, relation: :unresolved, completion: :unknown, refs: [], frame_refs: []}
   end
 
-  defp cancel(s, stream) do
-    case s.views[stream] do
-      %{worker: pid} when is_pid(pid) -> Process.exit(pid, :kill)
-      _ -> :ok
-    end
+  # Revocation removes publication authority, not the physical model slot.
+  defp cancel(s, stream), do: %{s | views: Map.delete(s.views, stream)}
 
-    %{s | views: Map.delete(s.views, stream)}
+  defp schedule_wanted(%{phase: :armed} = s) do
+    Enum.reduce(Enum.sort_by(s.views, fn {_, v} -> -v.until end), s, fn {stream, view}, acc ->
+      if is_list(view.wanted) and is_nil(view.worker) and view.until > now() do
+        {next, entry} = schedule(acc, stream, view, view.wanted, now())
+        put_in(next.views[stream], entry)
+      else
+        acc
+      end
+    end)
   end
 
-  defp allowed?(p, purpose) do
-    case JSON.decode(p.rules) do
-      {:ok, rules} when is_list(rules) ->
-        rule = %{"purpose" => purpose, "locator" => p.locator, "representation" => "editor.text"}
+  defp schedule_wanted(s), do: s
 
-        Enum.all?(rules, fn r ->
-          is_map(r) and map_size(r) == 3 and r["locator"] == p.locator and
-            r["representation"] == "editor.text" and
-            r["purpose"] in ~w(capture retain owner_display index)
-        end) and rule in rules
+  defp authorized_retained?(%{capture: %{representation: rep, locator: locator}, retain: true}, p)
+       when locator == p.locator,
+       do:
+         rep == Map.get(p, :representation, "editor.text") and
+           SourceItem.allowed?(p, "capture") and SourceItem.allowed?(p, "retain")
 
-      _ ->
-        false
-    end
-  end
+  defp authorized_retained?(_, _), do: false
 
-  defp authorized?(
-         %{capture: %{representation: "editor.text", locator: locator}, retain: true},
-         %{journal: %{stream: key, locator: locator} = p, writer: gen},
-         key
-       )
-       when is_integer(gen), do: allowed?(p, "capture") and allowed?(p, "retain")
+  defp authorized?(%{capture: %{representation: "activity.events"}, live_apply: true}, s, stream),
+    do: not Map.has_key?(s.journals, stream)
 
-  defp authorized?(%{capture: %{representation: "activity.events"}, live_apply: true}, _, _),
-    do: true
-
-  defp authorized?(_, _, _), do: false
-
-  defp acquire(%{journal: %{stream: stream} = p} = s, stream) do
-    with true <- allowed?(p, "capture") and allowed?(p, "retain"),
-         {:ok, cursor} <- Journal.handoff(p) do
-      {:ok, cursor, %{s | writer: cursor.generation}}
-    end
-  end
-
-  defp acquire(s, _), do: {:ok, nil, s}
-
-  defp set_mode(%{journal: nil}, _), do: :ok
-
-  defp set_mode(s, mode) do
-    case Journal.mode(s.journal, mode) do
-      {:ok, :ok} -> :ok
-      error -> error
-    end
-  end
+  defp authorized?(grant, s, stream),
+    do:
+      is_integer(s.writers[stream]) and is_map(s.journals[stream]) and
+        authorized_retained?(grant, s.journals[stream])
 
   defp drop_stream(s, stream) do
     case Map.pop(s.leases, stream) do
@@ -440,29 +1187,90 @@ defmodule Jarvis.ProfileGate do
         s = cancel(s, stream)
 
         s =
-          if s.writer && s.journal.stream == stream do
-            {:ok, :ok} = Journal.close_writer(s.journal, s.writer)
-            %{s | writer: nil}
-          else
-            s
+          case Map.pop(s.writers, stream) do
+            {nil, _} ->
+              s
+
+            {generation, writers} ->
+              %{
+                s
+                | writers: writers,
+                  pending_writers: Map.put(s.pending_writers, stream, generation)
+              }
           end
 
         %{
           s
           | leases: leases,
             views: Map.delete(s.views, stream),
+            live_frontiers: Map.delete(s.live_frontiers, stream),
             intake: Intake.invalidate(s.intake, lease)
         }
     end
   end
 
-  defp close(s) do
-    if s.phase != :closed do
-      :ok = set_mode(s, "disarmed")
+  defp drive_persistence(%{db_job: nil, persistence_pending: true, journal: p} = s) do
+    generations = s.pending_writers
+    start_db(s, :disarm, fn -> Journal.disarm(p, generations) end, nil)
+  end
+
+  defp drive_persistence(%{db_job: nil, pending_writers: writers} = s)
+       when map_size(writers) > 0 do
+    {stream, gen} = Enum.at(writers, 0)
+    p = s.journals[stream]
+    start_db(s, {:close_writer, stream}, fn -> Journal.close_writer(p, gen) end, nil)
+  end
+
+  defp drive_persistence(s), do: s
+
+  defp stopped(%{persistence_pending: true} = s),
+    do: {:reply, {:error, :persistence_pending}, s}
+
+  defp stopped(s), do: {:reply, :ok, s}
+
+  defp read_key(%{phase: :armed, binding: binding}), do: {:armed, binding}
+
+  defp read_key(%{
+         phase: :closed,
+         persistence_pending: false,
+         maintenance: false,
+         saved_binding: binding,
+         saved_deadline: deadline
+       })
+       when not is_nil(binding) and is_integer(deadline) do
+    if now() < deadline, do: {:saved, binding}
+  end
+
+  defp read_key(_), do: nil
+
+  defp read_context(s) do
+    case read_key(s) do
+      {:saved, _} ->
+        {Map.put(s.journal, :read_mode, :saved),
+         Map.filter(s.grants, fn {_, g} -> g[:saved_read] == true end)}
+
+      _ ->
+        {s.journal, s.grants}
     end
+  end
+
+  defp close(s) do
+    persist? =
+      not is_nil(s.journal) and
+        (s.phase != :closed or s.persistence_pending or map_size(s.pending_writers) > 0)
+
+    s = %{
+      s
+      | phase: :closed,
+        deadline: nil,
+        saved_binding: nil,
+        saved_deadline: nil,
+        offers: %{},
+        persistence_pending: persist?
+    }
 
     s = Enum.reduce(Map.keys(s.leases), s, &drop_stream(&2, &1))
-    reconcile(%{s | phase: :closed, deadline: nil, offers: %{}, views: %{}})
+    reconcile(%{s | views: %{}, live_frontiers: %{}})
   end
 
   defp watch(pid, s) do
@@ -471,10 +1279,11 @@ defmodule Jarvis.ProfileGate do
 
   defp reconcile(s) do
     wanted =
-      Map.values(s.principals) ++
-        Enum.map(s.offers, &elem(&1, 1).pid) ++
-        Enum.map(s.leases, &elem(elem(&1, 1), 0)) ++
-        Enum.map(s.intake.tickets, &elem(&1, 1).reader)
+      (Map.values(s.principals) ++
+         Enum.map(s.offers, &elem(&1, 1).pid) ++
+         Enum.map(s.leases, &elem(elem(&1, 1), 0)) ++
+         Enum.map(s.intake.tickets, &elem(&1, 1).reader))
+      |> Enum.filter(&is_pid/1)
 
     kept = Map.take(s.monitors, wanted)
 
@@ -487,7 +1296,7 @@ defmodule Jarvis.ProfileGate do
 
   defp sweep(s, t) do
     s =
-      if (s.deadline && t >= s.deadline) || !local?(s.owner) ||
+      if s.persistence_pending || (s.deadline && t >= s.deadline) || !local?(s.owner) ||
            Enum.any?(s.principals, fn {_, p} -> !local?(p) end), do: close(s), else: s
 
     s =
@@ -498,13 +1307,11 @@ defmodule Jarvis.ProfileGate do
     s =
       Enum.reduce(s.views, s, fn {stream, e}, acc ->
         if e.worker && (e.timeout <= t or not local?(e.worker)) do
-          Process.exit(e.worker, :kill)
-
           put_in(acc.views[stream], %{
             e
             | worker: nil,
               timeout: nil,
-              value: unresolved(:unavailable)
+              value: Map.put(e.value, :model, :unavailable)
           })
         else
           acc
@@ -522,28 +1329,84 @@ defmodule Jarvis.ProfileGate do
   end
 
   @impl true
+  def handle_info({:journal_wake, cap, key}, %{queue_cap: cap, phase: :armed, journal: p} = s)
+      when not is_nil(p) do
+    scope = Enum.find(Evidence.scopes(p), &(WorkQueue.scope_key(&1) == key))
+    # Dropping a wake under pressure is safe: the durable cursor is intact.
+    if scope && map_size(s.readers) < 3 &&
+         not Enum.any?(s.readers, fn {_, j} -> j.action == {:wake_work, key} end) do
+      case start_io(s, {:wake_work, key}, fn -> WorkQueue.wake(p, scope) end, nil) do
+        {:ok, job, next} -> {:noreply, put_in(next.readers[job.monitor], job)}
+        _ -> {:noreply, s}
+      end
+    else
+      {:noreply, s}
+    end
+  end
+
   def handle_info(:sweep, s) do
     Process.send_after(self(), :sweep, 250)
-    {:noreply, sweep(s, now())}
+    {:noreply, transition(s, s |> sweep(now()) |> schedule_wanted() |> drive_persistence())}
   end
+
+  def handle_info({:journal_result, pid, ref, result}, %{db_job: %{pid: pid, ref: ref}} = s),
+    do: {:noreply, put_in(s.db_job.result, result)}
+
+  def handle_info({:journal_result, pid, ref, result}, s) do
+    case Enum.find(s.readers, fn {_, j} -> j.pid == pid and j.ref == ref end) do
+      {monitor, _} -> {:noreply, put_in(s.readers[monitor].result, result)}
+      nil -> {:noreply, s}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _}, %{db_job: %{monitor: ref, pid: pid} = job} = s) do
+    next = s |> Map.put(:db_job, nil) |> sweep(now()) |> finish_db(job, job.result)
+    {:noreply, transition(s, next)}
+  end
+
+  def handle_info({:capacity_changed, capacity}, %{capacity: capacity} = s),
+    do: {:noreply, s |> sweep(now()) |> schedule_wanted() |> drive_persistence()}
 
   def handle_info({:DOWN, _, :process, owner, _}, %{owner: owner} = s), do: {:stop, :shutdown, s}
 
   def handle_info({:DOWN, ref, :process, pid, _}, s) do
     cond do
+      Map.has_key?(s.readers, ref) ->
+        {job, readers} = Map.pop(s.readers, ref)
+        {:noreply, finish_db(sweep(%{s | readers: readers}, now()), job, job.result)}
+
+      s.discoveries[ref] == pid ->
+        {:noreply, %{s | discoveries: Map.delete(s.discoveries, ref)}}
+
       s.monitors[pid] != ref ->
         {:noreply, s}
 
       pid in Map.values(s.principals) ->
         cap = :crypto.strong_rand_bytes(32)
         send(s.owner, {:register_gate, self(), cap})
-        {:noreply, close(%{s | cap: cap, principals: %{}})}
+        {:noreply, drive_persistence(close(%{s | cap: cap, principals: %{}}))}
 
       true ->
         offers = Map.reject(s.offers, fn {_, o} -> o.pid == pid end)
-        {:noreply, sweep(%{s | offers: offers, intake: Intake.owner_down(s.intake, pid)}, now())}
+
+        {:noreply,
+         drive_persistence(
+           sweep(%{s | offers: offers, intake: Intake.owner_down(s.intake, pid)}, now())
+         )}
     end
   end
 
   def handle_info(_, s), do: {:noreply, s}
+
+  @impl true
+  def terminate(_, s) do
+    # A normal gate exit must not leave linked supervisors running against a
+    # closed repository. Local authority has already been revoked.
+    Enum.each([s.queue, s.tasks, s.io_tasks], fn
+      pid when is_pid(pid) -> if Process.alive?(pid), do: Supervisor.stop(pid, :shutdown, 4_000)
+      _ -> :ok
+    end)
+
+    if Process.alive?(s.capacity), do: GenServer.stop(s.capacity, :normal)
+  end
 end

@@ -1,0 +1,193 @@
+defmodule Jarvis.WorkingContextTest do
+  use ExUnit.Case, async: true
+  alias Jarvis.Core.WorkingContext
+
+  test "a coverage gap prevents joining neighboring observations" do
+    prior = [1, "a", "editor.change", "editor", "editor.text", 100, 101, "file"]
+    current = [2, "b", "editor.change", "editor", "editor.text", 110, 111, "file"]
+
+    assert %{"members" => ["a", "b"], "coverage" => "observed_members"} =
+             WorkingContext.episode(current, [prior], false)
+
+    assert %{"members" => ["b"], "coverage" => "partial"} =
+             WorkingContext.episode(current, [prior], true)
+  end
+
+  test "packets retain exact original identities separately from model references" do
+    entries =
+      for n <- 1..12,
+          do: %{
+            id: "original-#{n}",
+            ord: n,
+            kind: "editor.change",
+            representation: "editor.text",
+            occurred_us: n,
+            key: "text",
+            bytes: String.duplicate("x", 8000),
+            full_bytes: 9000
+          }
+
+    packet = WorkingContext.packet("manifest", entries)
+    assert packet.model["coverage"]["omitted"] > 0
+    assert byte_size(JSON.encode!(packet.model)) <= 24_000
+    assert packet.refs["e1"].id == "original-1"
+    assert hd(packet.model["evidence"])["extent"] == [0, 8000]
+    refute String.contains?(JSON.encode!(packet.model), "original-1")
+  end
+
+  test "unknown past gap does not prevent independent later grouping" do
+    x = [1, "x", "editor.change", "editor", "editor.text", 10, 10, "file"]
+    y = [2, "y", "editor.change", "editor", "editor.text", 20, 20, "file"]
+    z = [3, "z", "editor.change", "editor", "editor.text", 30, 30, "file"]
+    gap = fn older, newer -> Enum.at(older, 1) == "x" and Enum.at(newer, 1) == "y" end
+    {members, true} = WorkingContext.segment(z, [x, y, z], gap)
+    assert Enum.sort(Enum.map(members, &Enum.at(&1, 1))) == ["y", "z"]
+  end
+
+  test "coalescing is bounded by the first trigger" do
+    rows =
+      for {t, n} <- Enum.with_index([0, 1_900_000, 3_000_000], 1),
+          do: [n, "#{n}", "editor.change", "editor", "editor.text", t, t, "file"]
+
+    assert Enum.map(WorkingContext.groups(rows, fn _, _ -> true end), &length/1) == [2, 1]
+
+    assert %{
+             "transitions" => [
+               %{"kind" => "observed_editor_revisions", "elapsed_us" => 1_900_000} | _
+             ]
+           } = WorkingContext.features(rows)
+  end
+
+  test "lexical passage actually contains the match and preserves UTF8 byte extents" do
+    alias Jarvis.Core.EvidencePassage
+    bytes = String.duplicate("é ", 1200) <> "distinctive résumé tail"
+
+    assert %{bytes: selected, extent: [lo, hi], complete: false} =
+             EvidencePassage.matching(bytes, ["résumé"], 128)
+
+    assert lo > 2048 and hi - lo <= 128 and String.valid?(selected)
+    assert selected == binary_part(bytes, lo, hi - lo)
+    assert String.contains?(selected, "résumé")
+    assert nil == EvidencePassage.matching(bytes, ["unmatched"], 128)
+  end
+
+  test "timeline cursor is bound to actor and immutable cut and expires" do
+    alias Jarvis.Core.TimelineCursor
+    secret = :crypto.strong_rand_bytes(32)
+    binding = ["store", "scope", "actor", 1, 2]
+    token = TimelineCursor.issue(secret, binding, {10, 42, "original"}, 100)
+    assert {:ok, {10, 42, "original"}} = TimelineCursor.verify(secret, binding, token, 101)
+
+    assert {:error, :invalid_cursor} =
+             TimelineCursor.verify(secret, List.replace_at(binding, 2, "other"), token, 101)
+
+    assert {:error, :invalid_cursor} = TimelineCursor.verify(secret, binding, token, 120_100)
+  end
+
+  test "demand deadline depends on first arrival rather than scan timing" do
+    rows =
+      for {arrival, n} <- Enum.with_index([100, 800_100, 1_200_100], 1),
+          do: [n, "#{n}", "editor.change", "editor", "editor.text", n, arrival, "file"]
+
+    one = WorkingContext.demand_group(Enum.take(rows, 1), fn _, _ -> true end)
+    refute WorkingContext.seal_demand?(one, one, true, 800_100)
+    group = WorkingContext.demand_group(rows, fn _, _ -> true end)
+    assert length(group) == 3
+    refute WorkingContext.seal_demand?(group, rows, true, 1_900_000)
+    assert WorkingContext.seal_demand?(group, rows, true, 2_000_100)
+  end
+
+  test "measured exact operation support admits retry but not unidentified repetition" do
+    rows =
+      for {_role, n} <- Enum.with_index(~w(invoke blocker invoke), 1),
+          do: [n, "o#{n}", "desktop.accessibility", "native", "desktop.measured", n, n, "window"]
+
+    entries =
+      for {role, n} <- Enum.with_index(~w(invoke blocker invoke), 1),
+          do: %{
+            id: "o#{n}",
+            ord: n,
+            kind: "desktop.accessibility",
+            representation: "desktop.measured",
+            occurred_us: n,
+            key: "fields",
+            bytes: role,
+            full_bytes: byte_size(role),
+            fields: %{
+              "window" => "window",
+              "role" => role,
+              "target" => "export",
+              "protected" => false
+            }
+          }
+
+    measured = %{"coverage" => "observed_members", "features" => WorkingContext.features(rows)}
+
+    packet =
+      WorkingContext.packet("manifest", entries)
+      |> WorkingContext.with_tasks(~w(o1 o2 o3), [])
+      |> WorkingContext.with_measurements(measured)
+
+    assert [%{"kind" => "retry", "refs" => ~w(e1 e2 e3)}] = packet.relations
+
+    proposal = %{
+      "changes" => [
+        %{
+          "operation" => "assert",
+          "subject_ref" => "new1",
+          "field" => "stage",
+          "value" => "retry",
+          "confidence" => "medium",
+          "refs" => ~w(e1 e2 e3)
+        }
+      ],
+      "links" => [],
+      "alternatives" => [],
+      "questions" => []
+    }
+
+    assert {:ok, _} = Jarvis.Core.CognitiveProposal.validate(proposal, packet)
+
+    assert {:error, :unsupported_proposal} =
+             Jarvis.Core.CognitiveProposal.validate(proposal, %{packet | relations: []})
+
+    partial = WorkingContext.with_measurements(packet, Map.put(measured, "coverage", "partial"))
+    assert partial.relations == []
+    manifest = WorkingContext.input_manifest(packet, "route", 3)
+
+    refute manifest ==
+             WorkingContext.input_manifest(
+               put_in(packet.model["purpose"], "different"),
+               "route",
+               3
+             )
+  end
+
+  test "diacritic folding returns exact original bytes" do
+    bytes = String.duplicate("é ", 1200) <> "Café export"
+
+    assert %{bytes: excerpt, extent: [lo, hi]} =
+             Jarvis.Core.EvidencePassage.matching(bytes, ["cafe"], 128)
+
+    assert String.contains?(excerpt, "Café") and excerpt == binary_part(bytes, lo, hi - lo)
+  end
+
+  test "answer quotes must match exact disclosed extent" do
+    refs = %{"e1" => %{bytes: "Read-only destination"}}
+
+    value = %{
+      "claims" => [%{"basis" => "quote", "refs" => ["e1"], "text" => "Read-only"}],
+      "unresolved" => ["Outcome unknown"]
+    }
+
+    assert {:ok, ^value} = Jarvis.Core.AnswerProposal.validate(value, refs)
+
+    assert {:error, :unsupported_answer} =
+             Jarvis.Core.AnswerProposal.validate(
+               put_in(value["claims"], [
+                 %{"basis" => "quote", "refs" => ["e1"], "text" => "Succeeded"}
+               ]),
+               refs
+             )
+  end
+end

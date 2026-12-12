@@ -73,6 +73,44 @@ defmodule Jarvis.Contracts.EvidenceIdentity do
 
   def item(_, _, _, _), do: {:error, :invalid_item}
 
+  defmodule Gap do
+    @moduledoc "A coverage marker; it never carries source content."
+    @enforce_keys [:reason, :count, :start_us, :end_us]
+    defstruct @enforce_keys
+  end
+
+  @gap_reasons ~w(overflow source_restart unavailable withheld paused locked suspended
+                  unattributed incomplete checkpoint)
+
+  @doc "Canonical digest and logical width of an explicitly declared gap."
+  def gap(scope, source, stream, first, %Gap{} = gap) do
+    with true <- Enum.all?([scope, source, stream], &id?/1),
+         true <- gap.reason in @gap_reasons,
+         true <- is_integer(first) and first > 0,
+         true <- is_nil(gap.count) or (is_integer(gap.count) and gap.count > 0),
+         true <- is_nil(gap.start_us) or is_integer(gap.start_us),
+         true <- is_nil(gap.end_us) or is_integer(gap.end_us),
+         true <- is_nil(gap.start_us) or is_nil(gap.end_us) or gap.start_us <= gap.end_us,
+         width = gap.count || 1,
+         true <- first <= 9_223_372_036_854_775_807 - width,
+         {:ok, digest} <-
+           hash([
+             "jarvis.gap/1",
+             scope,
+             source,
+             stream,
+             gap.reason,
+             first,
+             gap.count,
+             gap.start_us,
+             gap.end_us
+           ]) do
+      {:ok, %{digest: digest, width: width}}
+    else
+      _ -> {:error, :invalid_gap}
+    end
+  end
+
   @doc "Checkpoint arguments are canonical bytes, or nil at genesis."
   def batch(scope, source, stream, first_seq, digests, previous, following)
       when is_integer(first_seq) and first_seq > 0 and is_list(digests) and

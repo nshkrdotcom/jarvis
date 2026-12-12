@@ -1,48 +1,54 @@
 defmodule Jarvis.Journal do
   @moduledoc """
-  SQLite operations on a dedicated, exclusively held editor journal connection.
-  Only the host creates the empty database. Gate owns the boot and writer fence.
+  Transactional journal services on the profile-local Ecto repository.
+  Creation is separate from ordinary open; Gate owns boot and writer fences.
   """
-  alias Exqlite.Sqlite3, as: SQL
   alias Jarvis.Contracts.{Canonical, EvidenceIdentity}
-  @compile {:no_warn_undefined, Exqlite.Sqlite3}
-  @external_resource Path.join(__DIR__, "journal/schema.sql")
-  @external_resource Path.join(__DIR__, "journal/queries.sql")
-  @schema File.read!(Path.join(__DIR__, "journal/schema.sql"))
-  @queries File.read!(Path.join(__DIR__, "journal/queries.sql"))
-           |> String.split("-- ", trim: true)
-           |> Map.new(fn section ->
-             [name, sql] = String.split(section, "\n", parts: 2)
-             {String.trim(name), sql}
-           end)
+  alias Jarvis.Contracts.EvidenceIdentity.Gap
+  alias Jarvis.Core.SourceItem
 
-  def configure(db) do
-    case SQL.execute(db, """
-         PRAGMA foreign_keys=ON;
-         PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=FULL;
-         PRAGMA secure_delete=ON;
-         PRAGMA busy_timeout=500;
-         """) do
-      :ok -> :ok
-      _ -> {:error, :storage}
-    end
-  end
+  import Jarvis.Journal.SQL,
+    only: [transaction: 2, snapshot: 2, query: 3, write: 3, fail: 1, part: 7]
 
-  def create(db, p) do
+  def initialize(%{db: db} = p) do
     transaction(db, fn ->
-      :ok = SQL.execute(db, @schema)
       write(db, "profile", [p.profile, p.store, p.guard, p.digest])
-      {scope, source, _} = p.stream
-      write(db, "scope", [scope])
-      write(db, "binding", [scope, source, p.locator, p.rules])
-      write(db, "stream", Tuple.to_list(p.stream))
+      streams = streams(p) |> Map.values()
+
+      for scope <- streams |> Enum.map(&elem(&1.stream, 0)) |> Enum.uniq(),
+          do: write(db, "scope", [scope])
+
+      for {{scope, source}, descriptors} <-
+            Enum.group_by(streams, fn x -> {elem(x.stream, 0), elem(x.stream, 1)} end) do
+        [first | _] = descriptors
+        adapter = Map.get(first, :adapter, "editor")
+
+        unless Enum.all?(descriptors, fn x ->
+                 x.locator == first.locator and x.rules == first.rules and
+                   Map.get(x, :adapter, "editor") == adapter
+               end),
+               do: fail(:binding_conflict)
+
+        write(db, "binding", [scope, source, adapter, first.locator, first.rules])
+      end
+
+      for descriptor <- streams, do: write(db, "stream", Tuple.to_list(descriptor.stream))
+      Jarvis.Journal.Retention.install(db, streams)
       :created
     end)
   end
 
+  @doc "One connection and boot fence, distinct configured stream descriptors."
+  def streams(p) do
+    primary = Map.drop(p, [:additional_streams])
+    entries = [primary | Enum.map(Map.get(p, :additional_streams, []), &Map.merge(primary, &1))]
+    indexed = Map.new(entries, &{&1.stream, &1})
+    if map_size(indexed) != length(entries), do: fail(:binding_conflict)
+    indexed
+  end
+
   def selection(p) do
-    transaction(p.db, fn ->
+    snapshot(p.db, fn ->
       case query(p.db, "selection", [p.profile, p.store, p.guard]) do
         [[revision, digest]] -> %{revision: revision, digest: digest}
         _ -> fail(:recovery_required)
@@ -77,19 +83,59 @@ defmodule Jarvis.Journal do
   def boot(%{db: db} = p) do
     transaction(db, fn ->
       case query(db, "boot", [p.profile, p.store, p.guard, p.revision, p.digest]) do
-        [[epoch]] -> Map.put(p, :gate_epoch, epoch)
-        _ -> fail(:recovery_required)
+        [[epoch]] ->
+          query(db, "boot_attempts", [System.system_time(:microsecond)])
+          query(db, "boot_active", [])
+          epochs = Map.new(query(db, "scope_epochs", []), fn [scope, value] -> {scope, value} end)
+
+          rest =
+            Enum.map(
+              Map.get(p, :additional_streams, []),
+              &Map.put(&1, :scope_epoch, Map.fetch!(epochs, elem(&1.stream, 0)))
+            )
+
+          p
+          |> Map.put(:gate_epoch, epoch)
+          |> Map.put(:scope_epoch, Map.fetch!(epochs, elem(p.stream, 0)))
+          |> Map.put(:additional_streams, rest)
+
+        _ ->
+          fail(:recovery_required)
       end
     end)
   end
 
+  def execution_uncertainty(p) do
+    case snapshot(p.db, fn -> query(p.db, "unknown_attempts", []) end) do
+      {:ok, [[0]]} -> false
+      _ -> true
+    end
+  end
+
   def mode(p, value) when value in ["ready", "disarmed"] do
-    transaction(p.db, fn -> write(p.db, "mode", [value, p.gate_epoch]) end)
+    transaction(p.db, fn ->
+      write(p.db, "mode", [value, p.gate_epoch])
+      :ok
+    end)
+  end
+
+  @doc "Persist the local stop and writer invalidation in one transaction."
+  def disarm(p, generations) when is_map(generations) do
+    transaction(p.db, fn ->
+      write(p.db, "mode", ["disarmed", p.gate_epoch])
+
+      for {stream, generation} <- generations do
+        unless Map.has_key?(streams(p), stream), do: fail(:stale_authority)
+        write(p.db, "handoff", Tuple.to_list(stream) ++ [generation, p.gate_epoch, p.store])
+      end
+
+      :ok
+    end)
   end
 
   def handoff(p) do
     transaction(p.db, fn ->
-      [gen, seq, checkpoint, _] = fence(p)
+      [gen, seq, checkpoint, _] = assert_stream!(p)
       write(p.db, "handoff", Tuple.to_list(p.stream) ++ [gen, p.gate_epoch, p.store])
       %{generation: gen + 1, next_seq: seq, checkpoint: checkpoint}
     end)
@@ -101,58 +147,174 @@ defmodule Jarvis.Journal do
     end)
   end
 
-  defp fence(p) do
+  def assert_stream!(p), do: stream_fence!(p, "fence")
+
+  def assert_read_stream!(%{read_mode: :saved} = p) do
+    unless SourceItem.allowed?(p, "saved_read") and SourceItem.allowed?(p, "owner_display"),
+      do: fail(:denied)
+
+    stream_fence!(p, "saved_fence")
+  end
+
+  def assert_read_stream!(p), do: assert_stream!(p)
+
+  defp stream_fence!(p, name) do
     args =
       Tuple.to_list(p.stream) ++
-        [p.locator, p.rules, p.policy_rev, p.scope_epoch, p.store, p.gate_epoch]
+        [
+          Map.get(p, :adapter, "editor"),
+          p.locator,
+          p.rules,
+          p.policy_rev,
+          p.scope_epoch,
+          p.store,
+          p.gate_epoch
+        ]
 
-    case query(p.db, "fence", args) do
+    case query(p.db, name, args) do
       [row] -> row
       _ -> fail(:stale_authority)
     end
   end
 
-  def admit(p, generation, seq, previous, following, item, recorded_us) do
-    transaction(p.db, fn ->
-      {scope, source, stream} = p.stream
-      [current, next, cursor, retired] = fence(p)
-      if generation != current, do: fail(:stale_writer)
+  @max_seq 9_223_372_036_854_775_807
 
-      validate_position(seq, previous, following)
-      if seq <= retired, do: fail(:retired_prefix)
-      validate(item, p.locator)
-      {:ok, identity} = EvidenceIdentity.item(p.secret, scope, source, item)
+  @doc "Admit one sealed, ordered batch under the current writer and read deadline."
+  def admit(p, generation, first, previous, following, items, recorded_us, deadline) do
+    result =
+      transaction(p.db, fn ->
+        {scope, source, stream} = p.stream
+        [current, next, cursor, retired] = assert_stream!(p)
+        if generation != current, do: fail(:stale_writer)
+        check_deadline(deadline)
+        validate_batch(first, previous, following, items)
+        {plan, last} = plan_batch(p, first, items)
 
-      {:ok, digest} =
-        EvidenceIdentity.batch(scope, source, stream, seq, [identity.digest], previous, following)
+        {:ok, digest} =
+          EvidenceIdentity.batch(
+            scope,
+            source,
+            stream,
+            first,
+            Enum.map(plan, & &1.identity.digest),
+            previous,
+            following
+          )
 
-      key = [scope, source, stream, seq]
+        key = [scope, source, stream, first]
 
-      cond do
-        seq < next ->
-          replay(p.db, key, digest, next)
+        result =
+          cond do
+            last <= retired ->
+              retired_result(first, last, next, cursor, :compacted_prefix)
 
-        seq != next or previous != cursor ->
-          fail(:cursor_conflict)
+            first <= retired ->
+              fail(:replay_conflict)
 
-        true ->
-          {status, id} = insert(p, identity, item, recorded_us)
-          record_receipt(p.db, key, status, id, identity.digest, digest)
-          write(p.db, "advance", [following, scope, source, stream, generation, seq, previous])
-          %{status: status, artifact: id, end_seq: seq, next_seq: seq + 1}
-      end
-    end)
+            first < next ->
+              replay(p.db, key, last, digest, next, cursor)
+
+            first != next or previous != cursor ->
+              fail(:cursor_conflict)
+
+            true ->
+              dispositions = Enum.map(plan, &admit_entry(p, &1, recorded_us))
+
+              # A retired member intentionally destroys exact replay proof for the
+              # entire sealed range, not just that position.
+              ack_digest =
+                if Enum.any?(dispositions, &(&1.status == :retired)), do: nil, else: digest
+
+              write(p.db, "ack", key ++ [last, ack_digest])
+
+              write(p.db, "advance", [
+                last + 1,
+                following,
+                scope,
+                source,
+                stream,
+                generation,
+                first,
+                previous
+              ])
+
+              batch_result(first, last, last + 1, dispositions)
+              |> Map.put(:frontier_checkpoint, following)
+          end
+
+        check_deadline(deadline)
+        result
+      end)
+
+    if match?({:ok, _}, result), do: Jarvis.WorkQueue.notify(p, elem(p.stream, 0))
+    result
   end
 
-  defp validate_position(seq, previous, following) do
-    unless is_integer(seq) and seq > 0 and valid_cursor?(following) and
+  defp check_deadline(deadline) do
+    unless is_integer(deadline) and System.monotonic_time(:millisecond) < deadline,
+      do: fail(:expired)
+  end
+
+  defp validate_batch(first, previous, following, items) do
+    unless is_list(items) and length(items) in 1..32 and is_integer(first) and
+             first > 0 and first <= @max_seq - length(items) and valid_cursor?(following) and
              (is_nil(previous) or valid_cursor?(previous)),
            do: fail(:invalid_batch)
+
+    :ok
   end
 
   defp valid_cursor?(value), do: is_binary(value) and byte_size(value) <= 4096
 
-  defp record_receipt(db, [_, _, _, seq] = key, status, id, item_digest, batch_digest) do
+  defp plan_batch(p, first, items) do
+    {scope, source, stream} = p.stream
+
+    {plan, next} =
+      Enum.map_reduce(items, first, fn item, seq ->
+        {identity, width} =
+          case item do
+            %Gap{} ->
+              case EvidenceIdentity.gap(scope, source, stream, seq, item) do
+                {:ok, identity} -> {identity, identity.width}
+                _ -> fail(:invalid_gap)
+              end
+
+            _ ->
+              unless SourceItem.valid?(item, p), do: fail(:invalid_item)
+
+              case EvidenceIdentity.item(p.secret, scope, source, item) do
+                {:ok, identity} -> {identity, 1}
+                _ -> fail(:invalid_item)
+              end
+          end
+
+        if seq > @max_seq - width, do: fail(:invalid_batch)
+        {%{item: item, identity: identity, seq: seq, last: seq + width - 1}, seq + width}
+      end)
+
+    {plan, next - 1}
+  end
+
+  defp admit_entry(p, %{item: %Gap{} = gap, identity: identity, seq: seq, last: last}, _) do
+    key = Tuple.to_list(p.stream) ++ [seq]
+    write(p.db, "receipt", key ++ [last, identity.digest, nil, "gap"])
+
+    write(
+      p.db,
+      "gap",
+      key ++ [gap.start_us, gap.end_us, gap.reason, JSON.encode!(%{"count" => gap.count})]
+    )
+
+    %{seq: seq, end_seq: last, status: :gap, artifact: nil, reason: gap.reason}
+  end
+
+  defp admit_entry(p, %{item: item, identity: identity, seq: seq, last: last}, recorded_us) do
+    {status, id} = insert(p, identity, item, recorded_us)
+    record_receipt(p.db, Tuple.to_list(p.stream) ++ [seq], status, id, identity.digest)
+    %{seq: seq, end_seq: last, status: status, artifact: id}
+  end
+
+  defp record_receipt(db, [_, _, _, seq] = key, status, id, item_digest) do
     retired? = status == :retired
 
     receipt = [
@@ -164,64 +326,89 @@ defmodule Jarvis.Journal do
 
     write(db, "receipt", key ++ receipt)
     if status == :duplicate, do: write(db, "duplicate", key)
-    write(db, "ack", key ++ [seq, unless(retired?, do: batch_digest)])
   end
 
-  defp validate(
-         %EvidenceIdentity{
-           kind: "editor.change",
-           schema: 1,
-           resource: locator,
-           representation: "editor.text",
-           time_basis: "source_utc",
-           uncertainty_us: nil,
-           fields: fields,
-           occurred_us: t,
-           origins: [[_, pos, pos, nil, t, stop]],
-           parts: [
-             %{
-               key: "text",
-               media: "text/plain",
-               fidelity: "source_text",
-               bytes: text,
-               extent: nil
-             }
-           ]
-         },
-         locator
-       )
-       when fields == %{} and is_binary(text) and byte_size(text) <= 65_536 and stop == t + 1 do
-    unless String.valid?(text), do: fail(:invalid_item)
+  defp batch_result(first, last, next, dispositions) do
+    %{
+      status: :committed,
+      first_seq: first,
+      end_seq: last,
+      next_seq: next,
+      dispositions: dispositions
+    }
   end
 
-  defp validate(_, _), do: fail(:invalid_item)
+  defp retired_result(first, last, next, checkpoint, reason) do
+    %{
+      status: :retired,
+      first_seq: first,
+      end_seq: last,
+      next_seq: next,
+      frontier_checkpoint: checkpoint,
+      retirement: reason,
+      dispositions: []
+    }
+  end
 
-  defp replay(db, key, digest, next) do
+  defp replay(db, key, last, digest, next, checkpoint) do
+    first = List.last(key)
+
     case query(db, "replay", key) do
-      [[nil, _, _, _]] ->
-        %{status: :retired, artifact: nil, end_seq: List.last(key), next_seq: next}
+      [[^last, nil]] ->
+        retired_result(first, last, next, checkpoint, :withdrawn)
 
-      [[^digest, "accepted", id, duplicate]] ->
-        %{
-          status: if(duplicate, do: :duplicate, else: :accepted),
-          artifact: id,
-          end_seq: List.last(key),
-          next_seq: next
-        }
+      [[^last, ^digest]] ->
+        [scope, source, stream, _] = key
+        rows = query(db, "replay_positions", [scope, source, stream, first, last])
+        {dispositions, following} = Enum.map_reduce(rows, first, &replay_position/2)
+        if following != last + 1, do: fail(:integrity)
+        batch_result(first, last, next, dispositions) |> Map.put(:frontier_checkpoint, checkpoint)
+
+      [] ->
+        if query(db, "restore_loss_cover", key ++ [last]) == [[1]],
+          do: retired_result(first, last, next, checkpoint, :restore_loss),
+          else: fail(:replay_conflict)
 
       _ ->
         fail(:replay_conflict)
     end
   end
 
+  defp replay_position([seq, seq, "accepted", id, duplicate, nil], seq) when is_binary(id) do
+    {%{
+       seq: seq,
+       end_seq: seq,
+       status: if(duplicate, do: :duplicate, else: :accepted),
+       artifact: id
+     }, seq + 1}
+  end
+
+  defp replay_position([seq, last, "gap", nil, nil, reason], seq)
+       when is_integer(last) and last >= seq and is_binary(reason) do
+    {%{seq: seq, end_seq: last, status: :gap, artifact: nil, reason: reason}, last + 1}
+  end
+
+  defp replay_position(_, _), do: fail(:integrity)
+
   defp insert(p, identity, item, recorded_us) do
     {scope, source, _} = p.stream
-    [[domain, pos, _, nil, time, _]] = item.origins
     key = [scope, source, identity.native_key, identity.native_rev]
     digest = identity.digest
 
-    case query(p.db, "blocked", key ++ [scope, source, domain, pos, pos, time, time]) do
-      [] ->
+    blocked =
+      Enum.any?(item.origins, fn [domain, first, last, occurrence, from, until] ->
+        opaque =
+          case occurrence do
+            {:bytes, bytes} -> bytes
+            nil -> nil
+          end
+
+        query(p.db, "blocked", key ++ [scope, source, domain, last, first, opaque, until, from]) !=
+          []
+      end)
+
+    case blocked do
+      false ->
         case query(p.db, "existing", key) do
           [[id, ^digest]] ->
             {:duplicate, id}
@@ -240,14 +427,16 @@ defmodule Jarvis.Journal do
 
   defp insert_artifact(p, identity, item, recorded_us) do
     {scope, source, _} = p.stream
-    [[domain, pos, _, nil, time, stop]] = item.origins
     digest = identity.digest
     id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
     write(p.db, "artifact", [
       scope,
       id,
-      time,
+      item.kind,
+      item.schema,
+      item.representation,
+      item.occurred_us,
       recorded_us,
       source,
       identity.native_key,
@@ -262,37 +451,53 @@ defmodule Jarvis.Journal do
         item.representation,
         item.resource,
         item.origins,
-        item.time_basis
+        item.time_basis,
+        item.uncertainty_us
       ])
 
     part(p.db, scope, id, "metadata", "application/octet-stream", "bytes", metadata)
-    part(p.db, scope, id, "text", "text/plain", "source_text", hd(item.parts).bytes)
-    if allowed_index?(p), do: write(p.db, "index_text", [scope, id, hd(item.parts).bytes])
-    write(p.db, "origin", [scope, id, source, domain, pos, pos, time, stop])
+
+    unless item.fields == %{} do
+      bytes = JSON.encode!(item.fields)
+      part(p.db, scope, id, "fields", "application/json", "structured", bytes)
+      if allowed_index?(p), do: write(p.db, "index_fields", [scope, id, bytes])
+    end
+
+    for entry <- item.parts do
+      Jarvis.Journal.SQL.part(
+        p.db,
+        scope,
+        id,
+        entry.key,
+        entry.media,
+        entry.fidelity,
+        entry.bytes,
+        entry.extent
+      )
+
+      if entry.key in ["text", "fields"] and entry.fidelity == "source_text" and allowed_index?(p),
+        do:
+          write(p.db, if(entry.key == "text", do: "index_text", else: "index_fields"), [
+            scope,
+            id,
+            entry.bytes
+          ])
+    end
+
+    for [domain, first, last, occurrence, from, until] <- item.origins do
+      opaque =
+        case occurrence do
+          {:bytes, bytes} -> bytes
+          nil -> nil
+        end
+
+      write(p.db, "origin", [scope, id, source, domain, first, last, opaque, from, until])
+    end
+
     write(p.db, "resource", [scope, item.resource, id])
+    Jarvis.Journal.Retention.record(p, scope, id, recorded_us)
+    write(p.db, "want_extract", [scope, id])
     {:accepted, id}
-  end
-
-  defp part(db, scope, id, key, media, fidelity, bytes) do
-    write(db, "part", [scope, id, key, media, fidelity, :crypto.hash(:sha256, bytes), bytes])
-  end
-
-  def forget_position(p, domain, pos) when is_binary(domain) and is_integer(pos) and pos >= 0 do
-    transaction(p.db, fn ->
-      fence(p)
-      {scope, source, _} = p.stream
-      {:ok, bytes} = Canonical.encode([domain, pos])
-      block = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-      query(p.db, "block", [scope, source, block, domain, pos, pos])
-      rows = query(p.db, "victims", [scope, source, domain, pos, pos])
-      if length(rows) > 256, do: fail(:maintenance_required)
-
-      for [id] <- rows, name <- ~w(mark clear_ack clear_duplicate retire unindex purge) do
-        query(p.db, name, [scope, id])
-      end
-
-      length(rows)
-    end)
   end
 
   def history(p), do: originals(p, "history", [])
@@ -311,77 +516,21 @@ defmodule Jarvis.Journal do
 
   def search(_, _), do: {:error, :invalid_search}
 
-  defp allowed_index?(p) do
-    rule = %{"purpose" => "index", "representation" => "editor.text", "locator" => p.locator}
-
-    case JSON.decode(p.rules) do
-      {:ok, rules} when is_list(rules) -> rule in rules
-      _ -> false
-    end
-  end
+  defp allowed_index?(p), do: SourceItem.allowed?(p, "index")
 
   defp originals(p, name, args) do
-    transaction(p.db, fn ->
-      fence(p)
+    snapshot(p.db, fn ->
+      assert_read_stream!(p)
       {scope, source, _} = p.stream
 
-      Enum.map(query(p.db, name, args ++ [scope, p.locator, source]), &verified_original/1)
+      query(p.db, name, args ++ [scope, p.locator, source])
+      |> Enum.filter(fn [id | _] -> Jarvis.Journal.Retention.visible?(p, scope, id) end)
+      |> Enum.map(&verified_original/1)
     end)
   end
 
   defp verified_original([id, occurred, recorded, bytes, digest]) do
     unless :crypto.hash(:sha256, bytes) == digest, do: fail(:integrity)
     %{id: id, occurred_us: occurred, recorded_us: recorded, text: bytes}
-  end
-
-  defp transaction(db, run) do
-    case SQL.execute(db, "BEGIN IMMEDIATE") do
-      :ok ->
-        try do
-          value = run.()
-          :ok = SQL.execute(db, "COMMIT")
-          {:ok, value}
-        rescue
-          _ -> rollback(db, :storage)
-        catch
-          {:journal, reason} -> rollback(db, reason)
-          _, _ -> rollback(db, :storage)
-        end
-
-      _ ->
-        {:error, :busy}
-    end
-  end
-
-  defp rollback(db, reason) do
-    SQL.execute(db, "ROLLBACK")
-    {:error, reason}
-  end
-
-  defp fail(reason), do: throw({:journal, reason})
-
-  defp write(db, name, args) do
-    [] = query(db, name, args)
-    unless SQL.changes(db) == {:ok, 1}, do: fail(:write_conflict)
-    :ok
-  end
-
-  defp query(db, name, args) do
-    {:ok, stmt} = SQL.prepare(db, Map.fetch!(@queries, name))
-
-    try do
-      :ok = SQL.bind(stmt, args)
-      rows(db, stmt, [])
-    after
-      SQL.release(db, stmt)
-    end
-  end
-
-  defp rows(db, stmt, acc) do
-    case SQL.step(db, stmt) do
-      {:row, row} -> rows(db, stmt, [row | acc])
-      :done -> Enum.reverse(acc)
-      _ -> fail(:storage)
-    end
   end
 end

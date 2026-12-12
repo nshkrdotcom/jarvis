@@ -6,6 +6,7 @@ defmodule Jarvis do
     do: GenServer.call(i, {:register, cap, sessions, sources, native})
 
   def native_state(i, frame), do: GenServer.call(i, {:native, frame})
+  def expiry_preview(i, cut), do: GenServer.call(i, {:expiry_preview, cut})
   def gate_health(i), do: GenServer.call(i, :health)
 
   def delegate_source(i, pid, scope, source, stream),
@@ -15,14 +16,34 @@ defmodule Jarvis do
   def reserve_page(i, lease, spec), do: GenServer.call(i, {:reserve, lease, spec})
   def begin_read(i, ticket), do: GenServer.call(i, {:begin_read, ticket})
   def release_page(i, ticket), do: GenServer.call(i, {:release, ticket})
-  def apply_live(i, ticket, packet), do: GenServer.call(i, {:apply_live, ticket, packet})
 
-  def retain_editor(i, ticket, seq, previous, following, item),
-    do: GenServer.call(i, {:retain, ticket, seq, previous, following, item})
+  def observe_live(i, ticket, first, packet),
+    do: GenServer.call(i, {:observe_live, ticket, first, packet})
 
+  def admit(i, ticket, seq, previous, following, items),
+    do: GenServer.call(i, {:admit, ticket, seq, previous, following, items})
+
+  def maintenance_enter(i), do: GenServer.call(i, :maintenance_enter)
+  def maintenance_leave(i), do: GenServer.call(i, :maintenance_leave)
+
+  def correct_task(i, scope, task, expected, correction),
+    do: GenServer.call(i, {:correct_task, scope, task, expected, correction})
+
+  def select_memory(i, scope, task, revision, claim),
+    do: GenServer.call(i, {:select_memory, scope, task, revision, claim})
+
+  def resume_task(i, scope, task, cut, until_us),
+    do: GenServer.call(i, {:resume_task, scope, task, cut, until_us})
+
+  def answer(i, scope, question), do: GenServer.call(i, {:answer, scope, question})
+  def current_work(i, scope), do: GenServer.call(i, {:current_work, scope})
+  def timeline(i, scope, request), do: GenServer.call(i, {:timeline, scope, request})
   def current_activity(i), do: GenServer.call(i, :current_activity)
   def editor_history(i, query \\ nil), do: GenServer.call(i, {:editor_history, query})
   def live_view(i, handle), do: GenServer.call(i, {:view, handle})
+
+  def child_spec(%{owner: _} = opts),
+    do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, type: :worker}
 
   def child_spec(opts) do
     %{
@@ -32,7 +53,9 @@ defmodule Jarvis do
     }
   end
 
-  def start_link(opts \\ []), do: Jarvis.Runtime.start_link(opts)
+  def start_link(opts \\ [])
+  def start_link(%{owner: _} = opts), do: Jarvis.ProfileGate.start_link(opts)
+  def start_link(opts) when is_list(opts), do: Jarvis.Runtime.start_link(opts)
   def connect_source(server, source_id), do: call(server, {:connect, source_id})
 
   def disconnect_source(server, source_id, generation),

@@ -57,10 +57,14 @@ defmodule Jarvis.Core.ActivitySupport do
       }) do
     Contract.id?(ref) and Contract.id?(occurrence) and (is_nil(target) or Contract.id?(target)) and
       role in [:invoke, :blocker, :queue_ack, :frame, :gap, :interaction] and
-      (basis == :observed or match?({:vision, _}, basis))
+      valid_basis?(basis)
   end
 
   def valid_event?(_), do: false
+
+  defp valid_basis?(:observed), do: true
+  defp valid_basis?({:vision, ref}), do: Contract.id?(ref)
+  defp valid_basis?(_), do: false
 
   defp matches?(:retry, [
          %Event{role: :invoke, basis: :observed},
