@@ -172,7 +172,8 @@ defmodule Jarvis.Cognition.HindsightTest do
     try do
       documents = Enum.map(@episodes, &retain(invoke, &1))
       IO.puts("Both documents verified")
-      result = wait_for_recall(invoke, documents, now() + 90_000)
+      await_consolidation(key, bank, now() + 90_000)
+      result = recall_result(invoke, documents)
       IO.puts("Paraphrase result #{result}")
 
       assert result in [:both_documents, :joint_attribution]
@@ -214,28 +215,73 @@ defmodule Jarvis.Cognition.HindsightTest do
     end
   end
 
-  defp wait_for_recall(invoke, documents, deadline) do
+  # A retain acknowledgement covers ingestion. The real service consolidates
+  # asynchronously. Wait for its own completion signal before testing recall.
+  defp await_consolidation(key, bank, deadline) do
+    response =
+      Req.get("http://127.0.0.1:8888/v1/default/banks/" <> bank <> "/stats",
+        headers: [{"authorization", "Bearer " <> key}],
+        retry: false,
+        redirect: false,
+        receive_timeout: 5_000
+      )
+
+    case response do
+      {:ok,
+       %{
+         status: 200,
+         body: %{
+           "bank_id" => ^bank,
+           "total_documents" => 2,
+           "failed_operations" => 0,
+           "failed_consolidation" => 0,
+           "pending_operations" => 0,
+           "pending_consolidation" => 0,
+           "total_observations" => count
+         }
+       }} ->
+        IO.puts("Bank settled with #{count} observations")
+
+      {:ok,
+       %{
+         status: 200,
+         body: %{
+           "bank_id" => ^bank,
+           "failed_operations" => 0,
+           "failed_consolidation" => 0,
+           "pending_operations" => ops,
+           "pending_consolidation" => pending
+         }
+       }}
+      when ops > 0 or pending > 0 ->
+        if now() >= deadline, do: flunk("consolidation deadline exceeded")
+        Process.sleep(1_000)
+        await_consolidation(key, bank, deadline)
+
+      {:ok, %{status: status}} ->
+        flunk("bank failed or returned inconsistent counters (HTTP #{status})")
+
+      _ ->
+        flunk("bank status unavailable")
+    end
+  end
+
+  defp recall_result(invoke, documents) do
     case invoke.(%{action: :recall, question: @question}) do
       {:ok, groups, coverage} ->
         IO.puts("Recall coverage #{coverage}, #{length(groups)} attributed results")
 
         cond do
-          Enum.any?(groups, &(documents -- &1 == [])) ->
-            :joint_attribution
-
-          now() < deadline ->
-            Process.sleep(5_000)
-            wait_for_recall(invoke, documents, deadline)
-
-          documents -- List.flatten(groups) == [] ->
-            :both_documents
-
-          true ->
-            :incomplete
+          Enum.any?(groups, &(documents -- &1 == [])) -> :joint_attribution
+          documents -- List.flatten(groups) == [] -> :both_documents
+          true -> :incomplete
         end
 
+      {:error, reason} ->
+        flunk("recall failed (#{reason})")
+
       _ ->
-        :unavailable
+        flunk("recall service unavailable")
     end
   end
 end

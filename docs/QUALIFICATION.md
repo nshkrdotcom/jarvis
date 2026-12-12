@@ -34,7 +34,7 @@ Require an existing local Ollama endpoint on 127.0.0.1 port 11434. The reference
 
 The runner uses a unique embedded PostgreSQL instance, closes the server and drops its own database on exit. uv, model and pg0 binary caches persist. No desktop profile, external LLM, installation or user work history is required. This checks the adapter and the service on a controlled task. The owner-visible two-session test and production deployment qualification remain separate.
 
-The question asks why invoice delivery stalled and which remedy worked. Jarvis first rejects any overlap using its literal excerpt matcher. It retains two synthetic Atlas export episodes, verifies operation and document identity, and waits up to 90 seconds for joint recall. Read the outcome as follows.
+The question asks why invoice delivery stalled and which remedy worked. Jarvis first rejects any overlap using its literal excerpt matcher. It retains two synthetic Atlas export episodes, verifies operation and document identity, and waits up to 90 seconds for the bank to report two stored documents, no pending operations or consolidation, and no failures. It then asks the question once. Read the outcome as follows.
 
 - `joint_attribution` means one recalled result maps to both submitted documents.
 - `both_documents` means retrieval succeeded without evidence of joint attribution. It cannot qualify consolidation.
