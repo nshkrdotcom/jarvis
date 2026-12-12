@@ -178,6 +178,7 @@ defmodule Jarvis.JournalTest do
   end
 
   defp open_database(file) do
+    on_exit({:seal, file}, fn -> assert :ok = Database.seal(file) end)
     start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [file]}})
   end
 
@@ -185,7 +186,6 @@ defmodule Jarvis.JournalTest do
     on_exit(fn -> File.rm_rf!(dir) end)
     file = Path.join(dir, "journal.db")
     assert :ok = Database.create(file, p)
-    on_exit(fn -> assert :ok = Database.seal(file) end)
     {%{p | db: open_database(file)}, file}
   end
 
@@ -867,6 +867,67 @@ defmodule Jarvis.JournalTest do
       low = %{p | available_bytes: fn -> {:ok, 0} end}
       assert {:ok, :retired} = Memory.settle(low, grants, retirement, :deleted)
       assert {:ok, :idle} = Memory.prepare(p, "A", grants, config)
+    end
+
+    @tag extra_purposes: ["answer"]
+    test "owner resource links bind an authorized excerpt at the exact revision", %{
+      journal: p,
+      generation: generation
+    } do
+      alias Jarvis.Journal.Tasks
+      grants = %{p.stream => %{retain: true, owner_display: true, answer: true}}
+
+      assert {:ok, %{dispositions: [%{artifact: first}, %{artifact: second}]}} =
+               admit(
+                 p,
+                 generation,
+                 1,
+                 nil,
+                 "two",
+                 [edit("r1", 1, "exporting"), edit("r2", 2, "check queue private")],
+                 10
+               )
+
+      {task, rev, cut} = interpret(p, first, nil, 20, "export")
+      passage = %{id: second, part: "text", extent: [0, 11]}
+      link = %{field: "resource", value: "export notes", evidence: passage}
+
+      assert {:error, :denied} =
+               Tasks.correct_task(
+                 p,
+                 "A",
+                 put_in(grants[p.stream].answer, false),
+                 task,
+                 rev,
+                 link,
+                 30
+               )
+
+      for invalid <- [
+            %{passage | id: rev},
+            %{passage | extent: [0, 200]},
+            %{passage | part: "unknown"},
+            nil
+          ] do
+        assert {:error, _} =
+                 Tasks.correct_task(p, "A", grants, task, rev, %{link | evidence: invalid}, 30)
+      end
+
+      assert {:ok, %{revision: next}} = Tasks.correct_task(p, "A", grants, task, rev, link, 30)
+      assert {:error, :stale_revision} = Tasks.correct_task(p, "A", grants, task, rev, link, 31)
+
+      assert {:ok, %{revision: ^rev, originals: [%{id: ^first}]}} =
+               Tasks.resume(p, "A", grants, task, cut, 30)
+
+      assert {:ok, %{revision: ^next, claims: [_, resource]} = linked} =
+               Tasks.resume(p, "A", grants, task, 999, 30)
+
+      assert [%{id: ^second, bytes: "check queue", extent: [0, 11]}] = resource.excerpts
+      refute inspect(linked) =~ "private"
+      {restricted, _} = restrict_and_rearm(p, generation, second)
+
+      assert {:ok, %{revision: ^rev, originals: [%{id: ^first}]}} =
+               Tasks.resume(restricted, "A", grants, task, 999, 40)
     end
 
     test "task history respects effective time, admission cut, authority and expiry", %{

@@ -198,7 +198,15 @@ defmodule Jarvis.Journal.Tasks do
 
   # An exact revision check binds an owner correction. Supersede the current
   # memory selection in the same transaction; never copy old claims as facts.
-  def correct_task(p, scope, grants, task, expected, %{field: field, value: correction}, recorded)
+  def correct_task(
+        p,
+        scope,
+        grants,
+        task,
+        expected,
+        %{field: field, value: correction} = request,
+        recorded
+      )
       when field in ~w(objective activity blocker resource significance disposition) and
              is_binary(correction) and byte_size(correction) in 1..1024 do
     p = Jarvis.Journal.Retention.sample(p, scope)
@@ -206,60 +214,99 @@ defmodule Jarvis.Journal.Tasks do
     Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
 
-      unless String.valid?(correction) and
-               (field != "disposition" or
-                  correction in ~w(unresolved active waiting interrupted completed abandoned)),
-             do: fail(:invalid_correction)
+      validate_correction!(field, correction)
 
-      case query(p.db, "task_selected_revision", [scope, task]) do
-        [[rev, ^expected]] ->
-          require_visible_revision(p, scope, expected, grants)
-          [[number]] = query(p.db, "task_next_revision", [scope, task])
-          claim = %{"field" => field, "value" => correction, "basis" => "owner_declared"}
+      rev = current_revision!(p.db, scope, task, expected)
+      require_visible_revision(p, scope, expected, grants)
+      [[number]] = query(p.db, "task_next_revision", [scope, task])
+      {support, resource} = owner_support(p, scope, grants, request, recorded)
+      originals = Enum.map(support, & &1["original"])
 
-          next =
-            derived(
-              p.db,
-              scope,
-              "task.revision",
-              "declared",
-              recorded,
-              recorded,
-              %{
-                "task" => task,
-                "basis" => "owner_declared",
-                "changes" => [claim],
-                "previous" => expected,
-                "revision" => number
-              },
-              [expected]
-            )
+      claim = %{
+        "field" => field,
+        "value" => correction,
+        "basis" => "owner_declared",
+        "support" => support
+      }
 
-          subject = task <> ":" <> field
-          query(p.db, "owner_supersede", [scope, subject])
-          write(p.db, "owner_correction", [scope, subject, number, next, expected])
-          write(p.db, "task_revision_next", [scope, task, number, next])
-          query(p.db, "task_resource_copy", [next, scope, expected])
-          write(p.db, "task_current_advance", [number, scope, task, rev])
+      next =
+        derived(
+          p.db,
+          scope,
+          "task.revision",
+          "declared",
+          recorded,
+          recorded,
+          %{
+            "task" => task,
+            "basis" => "owner_declared",
+            "changes" => [claim],
+            "previous" => expected,
+            "revision" => number
+          },
+          [expected | originals]
+        )
 
-          claim_id =
-            derived(p.db, scope, "task.claim", "declared", recorded, recorded, claim, [next])
+      subject = task <> ":" <> field
+      query(p.db, "owner_supersede", [scope, subject])
+      write(p.db, "owner_correction", [scope, subject, number, next, expected])
+      write(p.db, "task_revision_next", [scope, task, number, next])
+      query(p.db, "task_resource_copy", [next, scope, expected])
+      write(p.db, "task_current_advance", [number, scope, task, rev])
 
-          write(p.db, "task_claim_event", [scope, task, field, claim_id])
-          write(p.db, "task_claim_refresh", [scope, task, field])
+      claim_id =
+        derived(p.db, scope, "task.claim", "declared", recorded, recorded, claim, [
+          next | originals
+        ])
 
-          record_disposition(field, correction, claim_id, p, scope, task)
+      if resource, do: query(p.db, "task_resource", [scope, resource, next])
+      publish_claim(p.db, scope, task, claim_id, claim, recorded)
+      record_disposition(field, correction, claim_id, p, scope, task)
 
-          withdraw_changed_selection(p.db, scope, task, field)
-          %{task: task, revision: next}
-
-        _ ->
-          fail(:stale_revision)
-      end
+      %{task: task, revision: next}
     end)
   end
 
   def correct_task(_, _, _, _, _, _, _), do: {:error, :invalid_correction}
+
+  defp current_revision!(db, scope, task, expected) do
+    case query(db, "task_selected_revision", [scope, task]) do
+      [[rev, ^expected]] -> rev
+      _ -> fail(:stale_revision)
+    end
+  end
+
+  defp validate_correction!(field, value) do
+    unless String.valid?(value) and String.trim(value) != "" and
+             (field != "disposition" or
+                value in ~w(unresolved active waiting interrupted completed abandoned)),
+           do: fail(:invalid_correction)
+  end
+
+  defp owner_support(_, _, _, request, _) when map_size(request) == 2, do: {[], nil}
+
+  defp owner_support(
+         p,
+         scope,
+         grants,
+         %{field: "resource", evidence: %{id: id, part: part, extent: [lo, hi]} = evidence} =
+           request,
+         recorded
+       )
+       when map_size(request) == 3 and map_size(evidence) == 3 and is_binary(id) and
+              is_binary(part) and is_integer(lo) and is_integer(hi) and lo >= 0 and
+              (hi - lo) in 1..2048 do
+    with [[_, _, _, _, _, time, _, resource] = row] when is_integer(time) and time <= recorded <-
+           query(p.db, "original_info", [scope, id]),
+         {_, _} <- descriptor(p, scope, row, grants, "answer"),
+         %{bytes: _} <- verified_excerpt(p.db, scope, id, part, [lo, hi]) do
+      {[%{"original" => id, "part" => part, "extent" => [lo, hi]}], resource}
+    else
+      _ -> fail(:denied)
+    end
+  end
+
+  defp owner_support(_, _, _, _, _), do: fail(:invalid_correction)
 
   def resume(p, scope, grants, task, cut, until_us)
       when is_binary(task) and cut in 0..9_223_372_036_854_775_807 and
@@ -500,6 +547,8 @@ defmodule Jarvis.Journal.Tasks do
           %{"original" => e.id, "part" => e.key, "extent" => e.extent}
         end)
 
+      claim = Map.put(claim, "support", support)
+
       artifact =
         derived(
           db,
@@ -508,26 +557,24 @@ defmodule Jarvis.Journal.Tasks do
           "inferred",
           occurred,
           recorded,
-          Map.put(claim, "support", support),
+          claim,
           [result_id | Enum.map(evidence, & &1.id)]
         )
 
-      for e <- evidence,
-          do:
-            write(db, "support_edge", [
-              scope,
-              artifact,
-              claim["field"],
-              e.id,
-              e.key,
-              hd(e.extent),
-              List.last(e.extent)
-            ])
-
-      write(db, "task_claim_event", [scope, task, claim["field"], artifact])
-      if is_integer(occurred), do: write(db, "task_claim_refresh", [scope, task, claim["field"]])
-      withdraw_changed_selection(db, scope, task, claim["field"])
+      publish_claim(db, scope, task, artifact, claim, occurred)
     end
+  end
+
+  defp publish_claim(db, scope, task, artifact, claim, occurred) do
+    field = claim["field"]
+
+    for %{"original" => id, "part" => part, "extent" => [lo, hi]} <- claim["support"] do
+      write(db, "support_edge", [scope, artifact, field, id, part, lo, hi])
+    end
+
+    write(db, "task_claim_event", [scope, task, field, artifact])
+    if is_integer(occurred), do: write(db, "task_claim_refresh", [scope, task, field])
+    withdraw_changed_selection(db, scope, task, field)
   end
 
   # All inputs have already passed visibility checks in this snapshot. An
