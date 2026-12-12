@@ -179,6 +179,14 @@ defmodule Jarvis.JournalTest do
     start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [file]}})
   end
 
+  defp create_database(dir, p) do
+    on_exit(fn -> File.rm_rf!(dir) end)
+    file = Path.join(dir, "journal.db")
+    assert :ok = Database.create(file, p)
+    on_exit(fn -> assert :ok = Database.seal(file) end)
+    {%{p | db: open_database(file)}, file}
+  end
+
   @live_spec %{wire: 131_072, decoded: 131_072, representation: "activity.events", locator: "win"}
   @edit_spec %{@live_spec | representation: "editor.text", locator: "file"}
   @boot String.duplicate("b", 32)
@@ -247,11 +255,7 @@ defmodule Jarvis.JournalTest do
     test "pause at admission #{phase} fences the fifth reader and preserves the frontier", %{
       tmp_dir: dir
     } do
-      file = Path.join(dir, "journal.db")
-      p = parameters()
-      :ok = Database.create(file, p)
-      on_exit(fn -> :ok = Database.seal(file) end)
-      p = %{p | db: open_database(file)}
+      {p, _} = create_database(dir, parameters())
       {gate, streams, open, control} = intake_gate(p)
       assert :confirm_arm = control.({:arming, @boot, 1})
       assert :ok = control.({:confirmed, @boot, 1})
@@ -313,16 +317,7 @@ defmodule Jarvis.JournalTest do
   describe "retained editor stream" do
     @describetag :tmp_dir
     setup %{tmp_dir: dir} = context do
-      on_exit(fn -> File.rm_rf!(dir) end)
-      file = Path.join(dir, "journal.db")
-      p = parameters(Map.get(context, :extra_purposes, []))
-      assert :ok = Database.create(file, p)
-
-      on_exit(fn ->
-        assert :ok = Database.seal(file)
-      end)
-
-      p = %{p | db: open_database(file)}
+      {p, file} = create_database(dir, parameters(Map.get(context, :extra_purposes, [])))
       assert {:ok, a} = Journal.boot(p)
       assert {:ok, %{{"A", "editor-snapshots"} => 0, metadata: _} = baseline} = Journal.arm(a)
       assert {:ok, %{generation: gen}} = Journal.handoff(a)
