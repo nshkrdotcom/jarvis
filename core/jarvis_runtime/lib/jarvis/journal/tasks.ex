@@ -454,17 +454,25 @@ defmodule Jarvis.Journal.Tasks do
     case selected["disposition"] do
       %{value: %{"value" => status}} when status in ~w(completed abandoned) -> :closed
       %{value: %{"value" => "waiting"}} -> :waiting
-      _ -> activity_guidance(selected["activity"], originals)
+      _ -> activity_guidance(selected["activity"], selected["resource"], originals)
     end
   end
 
   defp activity_guidance(
          %{value: %{"relation" => "queued"}, excerpts: [_, %{id: id}]},
+         _resource,
          [%{id: id} | _]
        ),
        do: :check_queue
 
-  defp activity_guidance(_, _), do: :insufficient
+  defp activity_guidance(
+         _activity,
+         %{value: %{"basis" => "owner_declared"}, excerpts: [%{id: id}]},
+         [%{id: id} | _]
+       ),
+       do: :review_resource
+
+  defp activity_guidance(_, _, _), do: :insufficient
 
   defp with_excerpts(claim, db, scope, originals) do
     excerpts =

@@ -188,6 +188,9 @@ defmodule Jarvis.Journal.Database do
         synchronous: :full,
         foreign_keys: :on,
         secure_delete: :on,
+        # Reserve writes at transaction entry, including Oban transactions.
+        # Journal.SQL.snapshot explicitly selects concurrent deferred reads.
+        default_transaction_mode: :immediate,
         busy_timeout: 2_000,
         log: false,
         stacktrace: false,
@@ -211,7 +214,7 @@ defmodule Jarvis.Journal.Database do
       :ok ->
         :ok
 
-      {:error, "Database busy"} ->
+      {:error, reason} when reason in ["Database busy", "database is locked"] ->
         if System.monotonic_time(:millisecond) < deadline do
           Process.sleep(10)
           seal(path, deadline)

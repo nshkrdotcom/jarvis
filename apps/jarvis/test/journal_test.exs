@@ -922,6 +922,7 @@ defmodule Jarvis.JournalTest do
       assert {:ok, %{revision: ^next, claims: [_, resource]} = linked} =
                Tasks.resume(p, "A", grants, task, 999, 30)
 
+      assert linked.guidance == :review_resource
       assert [%{id: ^second, bytes: "check queue", extent: [0, 11]}] = resource.excerpts
       refute inspect(linked) =~ "private"
       {restricted, _} = restrict_and_rearm(p, generation, second)
@@ -1192,6 +1193,33 @@ defmodule Jarvis.JournalTest do
                admit(b, latest, 3, "b", "d", [two, three], 22)
 
       assert {:ok, [%{id: ^third}]} = Journal.history(b)
+    end
+
+    test "implicit job transactions reserve a writer while explicit snapshots allow another writer",
+         %{journal: p, db_path: file} do
+      alias Jarvis.Journal.Repo
+      {:ok, other} = SQL.open(file)
+
+      try do
+        :ok = SQL.set_busy_timeout(other, 0)
+
+        Repo.on(p.db, fn ->
+          assert {:ok, :held} =
+                   Repo.transaction(fn ->
+                     assert {:error, "database is locked"} = SQL.execute(other, "BEGIN IMMEDIATE")
+                     :held
+                   end)
+        end)
+
+        assert {:ok, :ok} =
+                 Journal.SQL.snapshot(p.db, fn ->
+                   assert [[_]] = Journal.SQL.query(p.db, "scope_cut", ["A"])
+                   assert :ok = SQL.execute(other, "BEGIN IMMEDIATE")
+                   SQL.execute(other, "ROLLBACK")
+                 end)
+      after
+        :ok = SQL.close(other)
+      end
     end
 
     test "a gap-only advance appears in restore review and stays retired after recovery", %{
