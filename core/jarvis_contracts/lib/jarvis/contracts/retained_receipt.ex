@@ -9,6 +9,14 @@ defmodule Jarvis.Contracts.RetainedReceipt do
   @enforce_keys [:status, :first_seq, :end_seq, :next_seq, :frontier_checkpoint, :dispositions]
   defstruct @enforce_keys ++ [:retirement]
 
+  # Lost delivery can repeat an earlier range, but no receipt can bridge a
+  # hole in the submitted stream or move the acknowledged frontier back.
+  defguardp valid_frontier(first, last, position, next)
+            when first in 1..9_223_372_036_854_775_807 and
+                   next in 1..9_223_372_036_854_775_807 and
+                   is_integer(last) and first <= last and last < next and
+                   is_integer(position) and first <= position and position <= next
+
   def advance(
         %__MODULE__{
           first_seq: first,
@@ -19,9 +27,7 @@ defmodule Jarvis.Contracts.RetainedReceipt do
         %{first: first, last: last, following: following, items: items},
         %{next_seq: position, checkpoint: _} = cursor
       )
-      when is_integer(first) and first > 0 and is_integer(last) and last >= first and
-             is_integer(position) and position >= first and is_integer(next) and next > last and
-             next >= position and next <= 9_223_372_036_854_775_807 and
+      when valid_frontier(first, last, position, next) and
              is_binary(checkpoint) and byte_size(checkpoint) <= 4096 and
              is_list(items) and length(items) in 1..32 do
     if consistent?(receipt, following, cursor) and covers?(receipt, items) do

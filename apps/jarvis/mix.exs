@@ -1,7 +1,7 @@
 defmodule Jarvis.MixProject do
   use Mix.Project
 
-  @contract "priv/contract.json" |> File.read!() |> JSON.decode!()
+  @contract __DIR__ |> Path.join("priv/contract.json") |> File.read!() |> JSON.decode!()
   @version Map.fetch!(@contract, "package")
   @source_url "https://github.com/nshkrdotcom/jarvis"
   @components ~w(jarvis_contracts jarvis_core jarvis_runtime jarvis_cognition)
