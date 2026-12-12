@@ -247,7 +247,13 @@ defmodule Jarvis.WorkingContextTest do
     refute JSON.encode!(packet.model) =~ "retry"
     answer = %{"retry" => ~w(e1 e2 e3), "queued" => ~w(e3 e4)}
 
-    assert {:ok, %{"changes" => [%{"value" => "retry"}, %{"field" => "activity"}]}} =
+    assert {:ok,
+            %{
+              "changes" => [
+                %{"value" => "retry", "relation" => "retry"},
+                %{"field" => "activity", "relation" => "queued"}
+              ]
+            }} =
              CognitiveProposal.validate(answer, packet)
 
     assert {:ok, %{"changes" => []}} =

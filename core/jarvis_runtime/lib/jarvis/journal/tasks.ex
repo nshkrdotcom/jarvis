@@ -362,6 +362,7 @@ defmodule Jarvis.Journal.Tasks do
           |> Enum.sort_by(&{&1.occurred_us, &1.ordinal}, :desc)
 
         by_id = Map.new(originals, &{&1.id, &1})
+        claims = Enum.map(claims, &with_excerpts(&1, p.db, scope, by_id))
 
         %{
           task: task,
@@ -369,7 +370,8 @@ defmodule Jarvis.Journal.Tasks do
           cut: cut,
           effective_us: effective,
           until_us: until_us,
-          claims: Enum.map(claims, &with_excerpts(&1, p.db, scope, by_id)),
+          claims: claims,
+          guidance: guidance(claims, originals),
           questions: questions,
           originals: Enum.take(originals, 32),
           more_originals: length(originals) > 32,
@@ -380,6 +382,24 @@ defmodule Jarvis.Journal.Tasks do
         fail(:not_found)
     end
   end
+
+  defp guidance(claims, originals) do
+    selected = Map.new(claims, &{&1.field, &1})
+
+    case selected["disposition"] do
+      %{value: %{"value" => status}} when status in ~w(completed abandoned) -> :closed
+      %{value: %{"value" => "waiting"}} -> :waiting
+      _ -> activity_guidance(selected["activity"], originals)
+    end
+  end
+
+  defp activity_guidance(
+         %{value: %{"relation" => "queued"}, excerpts: [_, %{id: id}]},
+         [%{id: id} | _]
+       ),
+       do: :check_queue
+
+  defp activity_guidance(_, _), do: :insufficient
 
   defp with_excerpts(claim, db, scope, originals) do
     excerpts =

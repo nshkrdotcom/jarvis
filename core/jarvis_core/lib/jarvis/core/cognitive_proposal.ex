@@ -1,6 +1,6 @@
 defmodule Jarvis.Core.CognitiveProposal do
   @moduledoc "Closed interpretation proposal; task references and support are request-local."
-  @fields ~w(activity stage objective resource progress blocker significance)
+  @fields ~w(activity stage objective resource blocker significance)
   @stages ~w(inspect edit attempt diagnose retry verify research abandon unknown)
   @confidence ~w(low medium high)
   @new Enum.map(1..16, &"new#{&1}")
@@ -114,10 +114,20 @@ defmodule Jarvis.Core.CognitiveProposal do
           }
         end
 
-      validate_proposal(
-        %{"changes" => changes, "links" => [], "alternatives" => [], "questions" => []},
-        packet
-      )
+      proposal = %{"changes" => changes, "links" => [], "alternatives" => [], "questions" => []}
+
+      # Only independently checked sequences receive these tags. Free text
+      # and owner declarations cannot manufacture a measured relation.
+      with {:ok, accepted} <- validate_proposal(proposal, packet) do
+        {:ok,
+         update_in(
+           accepted["changes"],
+           &Enum.map(&1, fn change ->
+             relation = if change["field"] == "activity", do: "queued", else: "retry"
+             Map.put(change, "relation", relation)
+           end)
+         )}
+      end
     else
       _ -> {:error, :unsupported_proposal}
     end
@@ -277,7 +287,6 @@ defmodule Jarvis.Core.CognitiveProposal do
   end
 
   defp sufficient?("stage", _, _, _), do: false
-  defp sufficient?("progress", _, _, _), do: false
   defp sufficient?(_, _, _, _), do: true
 
   defp verified_runner?(entry) do
