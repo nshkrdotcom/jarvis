@@ -407,6 +407,8 @@ CREATE TABLE retention_policy (
  revision INTEGER NOT NULL CHECK(revision>0),
  ttl_us INTEGER CHECK(ttl_us>0), byte_budget INTEGER CHECK(byte_budget>0),
  cap_mode TEXT NOT NULL CHECK(cap_mode IN ('pause','rolling')),
+ used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0),
+ item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count>=0),
  PRIMARY KEY(scope,class)
 ) STRICT;
 -- statement
@@ -419,6 +421,23 @@ CREATE TABLE retention_entry (
  FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id) ON DELETE CASCADE,
  FOREIGN KEY(scope,class) REFERENCES retention_policy(scope,class)
 ) STRICT;
+-- statement
+CREATE TRIGGER retention_add AFTER INSERT ON retention_entry
+BEGIN
+ UPDATE retention_policy SET used_bytes=used_bytes+NEW.bytes,item_count=item_count+1
+ WHERE scope=NEW.scope AND class=NEW.class;
+END;
+-- statement
+CREATE TRIGGER retention_remove AFTER DELETE ON retention_entry
+BEGIN
+ UPDATE retention_policy SET used_bytes=used_bytes-OLD.bytes,item_count=item_count-1
+ WHERE scope=OLD.scope AND class=OLD.class;
+END;
+-- statement
+CREATE TRIGGER retention_identity BEFORE UPDATE OF scope,artifact,class,bytes ON retention_entry
+BEGIN
+ SELECT RAISE(ABORT,'immutable_retention_entry');
+END;
 -- statement
 CREATE INDEX retention_due ON retention_entry(scope,class,expires_us) WHERE pinned=0;
 -- statement

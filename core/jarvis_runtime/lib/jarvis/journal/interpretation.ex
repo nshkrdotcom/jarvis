@@ -26,7 +26,7 @@ defmodule Jarvis.Journal.Interpretation do
   def prepare(p, scope, grants, recorded, requested \\ nil) do
     p = Jarvis.Journal.Retention.sample(p, scope)
 
-    transaction(p.db, fn ->
+    Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
 
       with [[unit, cutoff, manifest]] <- query(p.db, "pending_unit", [scope, requested]),
@@ -150,7 +150,7 @@ defmodule Jarvis.Journal.Interpretation do
   def settle(p, grants, job, result, recorded) do
     p = Jarvis.Journal.Retention.sample(p, job.scope)
 
-    transaction(p.db, fn ->
+    Jarvis.Journal.Budget.routine(p, fn ->
       scope = job.scope
       fence!(p, scope)
       epoch = scope_descriptor!(p, scope).scope_epoch

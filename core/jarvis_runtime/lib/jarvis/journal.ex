@@ -6,6 +6,7 @@ defmodule Jarvis.Journal do
   alias Jarvis.Contracts.{Canonical, EvidenceIdentity, RetainedReceipt}
   alias Jarvis.Contracts.EvidenceIdentity.Gap
   alias Jarvis.Core.SourceItem
+  alias Jarvis.Journal.Budget
 
   import Jarvis.Journal.SQL,
     only: [transaction: 2, snapshot: 2, query: 3, write: 3, fail: 1, part: 7]
@@ -67,7 +68,8 @@ defmodule Jarvis.Journal do
   end
 
   @doc "Commit a verified immutable selection under exclusive disarmed ownership."
-  def activate(p, id, <<_::256>> = owner, <<_::256>> = digest, time) do
+  def activate(p, id, <<_::256>> = owner, <<_::256>> = digest, time)
+      when is_binary(id) and byte_size(id) in 1..128 and is_integer(time) do
     transaction(p.db, fn ->
       {:ok, encoded} =
         Canonical.encode([p.profile, p.store, p.revision, {:bytes, p.digest}, {:bytes, digest}])
@@ -77,17 +79,24 @@ defmodule Jarvis.Journal do
 
       case query(p.db, "result", command) do
         [[^result]] ->
-          :replayed
+          %{status: :replayed, revision: p.revision + 1}
 
         [] ->
-          write(p.db, "activate", [digest, p.profile, p.store, p.guard, p.revision, p.digest])
+          select_settings!(p, digest)
           write(p.db, "command", command ++ [result, time])
-          :activated
+          %{status: :activated, revision: p.revision + 1}
 
         _ ->
           fail(:conflict)
       end
     end)
+  end
+
+  def activate(_, _, _, _, _), do: {:error, :invalid_settings}
+
+  defp select_settings!(p, digest) do
+    args = [digest, p.profile, p.store, p.guard, p.revision, p.digest]
+    unless query(p.db, "activate", args) == [[p.revision + 1]], do: fail(:conflict)
   end
 
   def boot(%{db: db} = p) do
@@ -123,11 +132,14 @@ defmodule Jarvis.Journal do
     end
   end
 
-  def mode(p, value) when value in ["ready", "disarmed"] do
-    transaction(p.db, fn ->
-      write(p.db, "mode", [value, p.gate_epoch])
-      :ok
-    end)
+  def mode(p, "ready") do
+    with :ok <- Budget.verify_reserve(p) do
+      Budget.routine(p, fn -> write(p.db, "mode", ["ready", p.gate_epoch]) end)
+    end
+  end
+
+  def mode(p, "disarmed") do
+    transaction(p.db, fn -> write(p.db, "mode", ["disarmed", p.gate_epoch]) end)
   end
 
   @doc "Persist the local stop and writer invalidation in one transaction."
@@ -234,6 +246,7 @@ defmodule Jarvis.Journal do
               fail(:cursor_conflict)
 
             true ->
+              Budget.check!(p)
               dispositions = Enum.map(plan, &admit_entry(p, &1, recorded_us))
 
               # A retired member intentionally destroys exact replay proof for the
@@ -254,6 +267,7 @@ defmodule Jarvis.Journal do
                 previous
               ])
 
+              Budget.check!(p)
               batch_result(first, last, last + 1, following, dispositions)
           end
 

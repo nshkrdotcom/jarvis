@@ -181,7 +181,7 @@ def check(path):
     assert b.execute("SELECT changes()").fetchone() == (0,)
     assert run(b, "selection", "p", "store", "g") == [(2, KEY)]
     assert run(b, "result", "op", KEY, REV) == [("2",)]
-    assert not run(b, "result", "op", DIGEST, REV)
+    assert run(b, "result", "op", DIGEST, REV) == [(None,)]
     a.close()
     b.close()
 
@@ -223,6 +223,8 @@ def pipeline(path):
         run(db, "retention_policy", "A", "text", 100, 10)
         run(db, "retention_record", "A", "x", "text", 1, 111, 3)
         assert run(db, "retention_capacity", "A", "text") == [(1, 100, 10, 3)]
+        allocated, free, payload = run(db, "storage_usage")[0]
+        assert allocated > free >= 0 and payload == 3
         assert run(db, "retention_due", "A", 110) == []
         assert run(db, "retention_due", "A", 111) == [("x",)]
         run(db, "want_extract", "A", "x")

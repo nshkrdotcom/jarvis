@@ -75,23 +75,32 @@ defmodule Jarvis.Journal.Database do
 
   # This is deliberately native, read-only and non-creating. It must run before
   # starting a writable pool, including recovery of a pending restriction.
-  def inspect_existing(path, profile, store, guards, digest, revision) when is_list(guards) do
+  def inspect_existing(path, profile, store, guards, digest, revision) do
+    case inspect_selection(path, profile, store, guards) do
+      {:ok, %{revision: ^revision, digest: ^digest}} -> :ok
+      _ -> {:error, :recovery_required}
+    end
+  end
+
+  def inspect_selection(path, profile, store, guards) when is_list(guards) do
     with {:ok, %{type: :regular, links: 1}} <- File.lstat(path),
          {:ok, db} <- Native.open(path, mode: :readonly) do
       try do
-        with {:ok, [[^profile, ^store, token, ^revision, ^digest, mode]]} <-
+        with {:ok, [[^profile, ^store, token, revision, <<_::256>> = digest, mode]]} <-
                rows(
                  db,
                  "SELECT profile_id,store_id,guard_token,config_rev,config_digest,mode FROM profile WHERE singleton=1",
                  []
                ),
-             true <- token in guards and mode in ["ready", "disarmed"],
+             true <-
+               token in guards and mode in ["ready", "disarmed"] and is_integer(revision) and
+                 revision > 0,
              {:ok, versions} <-
                rows(db, "SELECT version FROM schema_migrations ORDER BY version", []),
              true <- List.flatten(versions) == @versions,
              {:ok, [["ok"]]} <- rows(db, "PRAGMA integrity_check", []),
              {:ok, []} <- rows(db, "PRAGMA foreign_key_check", []) do
-          :ok
+          {:ok, %{revision: revision, digest: digest}}
         else
           _ -> {:error, :recovery_required}
         end

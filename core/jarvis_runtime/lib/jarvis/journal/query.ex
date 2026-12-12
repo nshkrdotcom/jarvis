@@ -394,7 +394,7 @@ defmodule Jarvis.Journal.Query do
   end
 
   defp issue_question(p, scope, op, fp) do
-    transaction(p.db, fn ->
+    Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
       write(p.db, "model_issue", [op, fp, System.system_time(:microsecond)])
     end)

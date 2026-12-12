@@ -64,6 +64,8 @@ defmodule Jarvis.JournalTest do
   defp parameters(extra_purposes \\ []) do
     %{
       profile: "p",
+      limits: Jarvis.Contracts.ProfileLimits.defaults(),
+      available_bytes: fn -> {:ok, 4_294_967_296} end,
       store: "s",
       digest: :crypto.strong_rand_bytes(32),
       revision: 1,
@@ -194,6 +196,99 @@ defmodule Jarvis.JournalTest do
       assert {:ok, :ok} = Journal.mode(a, "ready")
       assert {:ok, %{generation: gen}} = Journal.handoff(a)
       %{journal: a, generation: gen, db_path: file}
+    end
+
+    test "metadata pressure rolls back admission but preserves replay and maintenance", %{
+      journal: p,
+      generation: gen
+    } do
+      alias Jarvis.Journal.Budget
+      assert {:ok, %{payload_bytes: 0, pressure: :normal}} = Budget.status(p)
+      one = edit("r1", 1, "timeout=3")
+      assert {:ok, %{dispositions: [%{artifact: id}]}} = admit(p, gen, 1, nil, "one", [one], 10)
+      assert {:ok, %{metadata_bytes: used, payload_bytes: bytes}} = Budget.status(p)
+      assert bytes > byte_size("timeout=3")
+      capped = %{p | limits: %{p.limits | "metadata_bytes" => used}}
+      assert {:ok, %{pressure: :full}} = Budget.status(capped)
+      assert {:ok, %{next_seq: 2}} = admit(capped, gen, 1, nil, "one", [one], 11)
+
+      assert {:error, :capacity} =
+               admit(capped, gen, 2, "one", "two", [edit("r2", 2, "new")], 12)
+
+      assert {:ok, %{payload_bytes: ^bytes}} = Budget.status(p)
+
+      assert {:ok, %{next_seq: 3}} =
+               admit(p, gen, 2, "one", "two", [edit("r2", 2, "new")], 13)
+
+      {next, _} = restrict_and_rearm(p, gen, id)
+      assert {:ok, %{payload_bytes: remaining}} = Budget.status(next)
+      assert remaining == bytes - byte_size("timeout=3") + byte_size("new")
+    end
+
+    test "a write crossing the budget rolls back the whole derived artifact", %{journal: p} do
+      alias Jarvis.Journal.Budget
+      assert {:ok, %{metadata_bytes: used} = before_write} = Budget.status(p)
+      p = %{p | limits: %{p.limits | "metadata_bytes" => used + 4096}}
+      assert {:ok, %{pressure: :warning}} = Budget.status(p)
+
+      assert {:error, :capacity} =
+               Budget.routine(p, fn ->
+                 Journal.Evidence.derived(
+                   p.db,
+                   "A",
+                   "task.claim",
+                   "inferred",
+                   12,
+                   20,
+                   %{"value" => String.duplicate("x", 65_536)},
+                   []
+                 )
+               end)
+
+      assert {:ok, %{metadata_bytes: ^used}} = Budget.status(p)
+
+      assert {:ok, [[0]]} =
+               Journal.SQL.snapshot(p.db, fn -> Journal.SQL.query(p.db, "scope_cut", ["A"]) end)
+
+      assert before_write.pressure == :normal
+    end
+
+    test "arming requires a measured maintenance reserve", %{journal: p, generation: gen} do
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
+
+      assert {:error, :capacity} =
+               Journal.mode(%{p | available_bytes: fn -> {:ok, 0} end}, "ready")
+
+      assert {:error, :capacity} = Journal.mode(Map.delete(p, :available_bytes), "ready")
+      assert {:error, :capacity} = Journal.mode(%{p | limits: %{}}, "ready")
+      assert {:ok, :ok} = Journal.mode(p, "ready")
+    end
+
+    test "only the disarmed winner selects a settings snapshot and its exact retry replays", %{
+      journal: p,
+      generation: gen,
+      db_path: path
+    } do
+      owner = :crypto.strong_rand_bytes(32)
+      digest = :crypto.strong_rand_bytes(32)
+      assert {:error, :conflict} = Journal.activate(p, "one", owner, digest, 10)
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
+
+      assert {:ok, %{status: :activated, revision: 2}} =
+               Journal.activate(p, "one", owner, digest, 11)
+
+      assert {:ok, %{status: :replayed, revision: 2}} =
+               Journal.activate(p, "one", owner, digest, 12)
+
+      assert {:error, :conflict} = Journal.activate(p, "one", owner, p.digest, 12)
+      assert {:error, :conflict} = Journal.activate(p, "one", p.secret, digest, 12)
+      assert {:error, :conflict} = Journal.activate(p, "two", owner, p.digest, 12)
+      assert {:error, _} = Journal.boot(p)
+
+      assert {:ok, %{revision: 2, digest: ^digest}} =
+               Database.inspect_selection(path, p.profile, p.store, [p.guard])
+
+      assert {:ok, %{revision: 2}} = Journal.boot(%{p | revision: 2, digest: digest})
     end
 
     @tag extra_purposes: ["project"]

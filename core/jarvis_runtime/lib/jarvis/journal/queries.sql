@@ -90,13 +90,14 @@ SELECT config_rev,config_digest FROM profile WHERE singleton=1 AND profile_id=? 
 -- activate
 UPDATE profile SET config_rev=config_rev+1,config_digest=CAST(? AS BLOB),gate_epoch=gate_epoch+1
 WHERE singleton=1 AND profile_id=? AND store_id=? AND guard_token=? AND mode='disarmed'
-AND config_rev=? AND config_digest=CAST(? AS BLOB);
+AND config_rev=? AND config_digest=CAST(? AS BLOB) RETURNING config_rev;
 -- command
 INSERT INTO operation(id,kind,owner_key,digest,phase,result_ref,updated_us)
 VALUES(?,'settings',CAST(? AS BLOB),CAST(? AS BLOB),'committed',?,?);
 -- result
-SELECT result_ref FROM operation WHERE id=? AND kind='settings' AND owner_key=CAST(? AS BLOB)
-AND digest=CAST(? AS BLOB) AND phase='committed';
+SELECT CASE WHEN kind='settings' AND owner_key=CAST(?2 AS BLOB)
+AND digest=CAST(?3 AS BLOB) AND phase='committed' THEN result_ref END
+FROM operation WHERE id=?1;
 -- index_text
 INSERT INTO search_fts(scope,artifact,part,body) VALUES(?,?,'text',?);
 -- unindex
@@ -337,9 +338,10 @@ UPDATE working_head SET interpreted=(SELECT result FROM interpretation_unit WHER
 -- retention_policy
 INSERT INTO retention_policy(scope,class,revision,ttl_us,byte_budget,cap_mode) VALUES(?,?,1,?,?,'pause');
 -- retention_capacity
-SELECT p.revision,p.ttl_us,p.byte_budget,coalesce(sum(e.bytes),0) FROM retention_policy p
-LEFT JOIN retention_entry e ON e.scope=p.scope AND e.class=p.class
-WHERE p.scope=? AND p.class=? GROUP BY p.scope,p.class;
+SELECT revision,ttl_us,byte_budget,used_bytes FROM retention_policy WHERE scope=? AND class=?;
+-- storage_usage
+SELECT page_count*page_size,freelist_count*page_size,coalesce((SELECT sum(used_bytes) FROM retention_policy),0)
+FROM pragma_page_count,pragma_freelist_count,pragma_page_size;
 -- artifact_bytes
 SELECT coalesce(sum(length(bytes)),0) FROM part WHERE scope=? AND artifact=?;
 -- retention_record
@@ -347,9 +349,7 @@ INSERT INTO retention_entry(scope,artifact,class,policy_revision,expires_us,pinn
 -- retention_deadline
 SELECT expires_us,pinned FROM retention_entry WHERE scope=? AND artifact=?;
 -- retention_status
-SELECT p.class,p.ttl_us,p.byte_budget,p.cap_mode,coalesce(sum(e.bytes),0),count(e.artifact)
-FROM retention_policy p LEFT JOIN retention_entry e ON e.scope=p.scope AND e.class=p.class
-WHERE p.scope=? GROUP BY p.class ORDER BY p.class;
+SELECT class,ttl_us,byte_budget,cap_mode,used_bytes,item_count FROM retention_policy WHERE scope=? ORDER BY class;
 -- next_deadline
 SELECT min(expires_us) FROM retention_entry WHERE scope=? AND pinned=0;
 -- retention_due

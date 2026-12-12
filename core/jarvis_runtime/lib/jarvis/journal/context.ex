@@ -15,7 +15,7 @@ defmodule Jarvis.Journal.Context do
     Jarvis.Journal.Retention.expire(p, scope)
     p = Jarvis.Journal.Retention.sample(p, scope)
 
-    transaction(p.db, fn ->
+    Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
       {wanted, scanned} = extraction_position(p.db, scope)
 

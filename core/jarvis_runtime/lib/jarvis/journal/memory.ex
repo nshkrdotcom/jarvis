@@ -10,7 +10,7 @@ defmodule Jarvis.Journal.Memory do
     p = Retention.sample(p, scope)
 
     result =
-      transaction(p.db, fn ->
+      Jarvis.Journal.Budget.routine(p, fn ->
         Evidence.fence!(p, scope)
         field = selected_field(p.db, scope, task, revision, claim)
 
@@ -91,7 +91,9 @@ defmodule Jarvis.Journal.Memory do
           %{action: :retire, scope: scope, generation: generation}
 
         [] ->
-          pending_job(p, scope, grants, fingerprint)
+          job = pending_job(p, scope, grants, fingerprint)
+          Jarvis.Journal.Budget.check!(p)
+          job
       end
     end)
   end

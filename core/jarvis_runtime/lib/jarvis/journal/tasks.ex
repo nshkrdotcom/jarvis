@@ -202,7 +202,7 @@ defmodule Jarvis.Journal.Tasks do
              is_binary(correction) and byte_size(correction) in 1..1024 do
     p = Jarvis.Journal.Retention.sample(p, scope)
 
-    transaction(p.db, fn ->
+    Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
 
       unless String.valid?(correction) and
