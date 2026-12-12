@@ -17,6 +17,7 @@ defmodule Jarvis.ProfileGateTest do
     %Event{
       ref: id,
       occurrence: id,
+      observed_us: 42,
       context: {"scope", "win", 7},
       role: role,
       target: target,
@@ -77,6 +78,37 @@ defmodule Jarvis.ProfileGateTest do
              as_pid(native, fn -> Jarvis.native_state(gate, {:confirmed, @boot, 7}) end)
   end
 
+  test "focus stands alone and cannot carry an upstream conclusion" do
+    {gate, session, native, offer} = setup_gate(%{})
+    {:ok, token} = offer.()
+    {:ok, lease, _} = Jarvis.open_source(gate, token)
+
+    deliver = fn packet ->
+      {:ok, ticket} = Jarvis.reserve_page(gate, lease, @specification)
+      :ok = Jarvis.begin_read(gate, ticket)
+      result = Jarvis.observe_live(gate, ticket, 1, packet)
+      :ok = Jarvis.release_page(gate, ticket)
+      result
+    end
+
+    focus = event("f1", :focus, nil)
+    assert {:error, _} = deliver.(%{events: [focus], relation: :retry, refs: []})
+    assert {:error, _} = deliver.(%{events: [%{focus | observed_us: nil}]})
+    assert {:error, _} = deliver.(%{events: [%{focus | context: {"scope", "other", 7}}]})
+    assert {:ok, %{handle: handle}} = deliver.(%{events: [focus]})
+    view = fn -> as_pid(session, fn -> Jarvis.live_view(gate, handle) end) end
+
+    assert {:ok,
+            %{
+              measured: %{window: "win", observed_us: 42, role: :focus},
+              relation: :unresolved,
+              model: :disabled
+            }} = view.()
+
+    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
+    assert {:error, _} = view.()
+  end
+
   test "live receipt retries are exact, bounded and do not recreate withdrawn views" do
     {gate, session, native, offer} = setup_gate(%{})
     {:ok, token} = offer.()
@@ -87,11 +119,7 @@ defmodule Jarvis.ProfileGateTest do
       :ok = Jarvis.begin_read(gate, ticket)
 
       result =
-        Jarvis.observe_live(gate, ticket, first, %{
-          events: events,
-          relation: :unresolved,
-          refs: []
-        })
+        Jarvis.observe_live(gate, ticket, first, %{events: events})
 
       :ok = Jarvis.release_page(gate, ticket)
       result
@@ -154,7 +182,7 @@ defmodule Jarvis.ProfileGateTest do
       {:ok, lease, _} = Jarvis.open_source(gate, token)
       {:ok, ticket} = Jarvis.reserve_page(gate, lease, @specification)
       :ok = Jarvis.begin_read(gate, ticket)
-      packet = %{events: events, relation: :unresolved, refs: []}
+      packet = %{events: events}
 
       assert {:ok, %{handle: handle, status: :volatile}} =
                Jarvis.observe_live(gate, ticket, 1, packet)

@@ -475,21 +475,21 @@ defmodule Jarvis.ProfileGate do
            decoded: limit
          }
          when d > t <- s.intake.tickets[id],
-         {{scope, _, _} = stream, _} <- Enum.find(s.leases, fn {_, v} -> v == {pid, lease} end),
+         {stream, _} <- Enum.find(s.leases, fn {_, v} -> v == {pid, lease} end),
          %{
            owner_display: true,
            capture: %{representation: "activity.events", locator: window} = spec
          } <-
            s.grants[stream],
          true <- authorized?(s.grants[stream], s, stream),
-         %{events: [%{context: {^scope, ^window, _}} | _] = events} when length(events) <= 128 <-
+         %{events: events} when is_list(events) and length(events) in 1..128 <-
            packet,
          true <- length(events) <= Map.get(spec, :items, 128),
          true <-
            is_integer(first) and first > 0 and first <= 9_223_372_036_854_775_807 - length(events),
          %{next_seq: _, acks: _} = frontier <- s.live_frontiers[stream],
          true <- :erlang.external_size(packet) <= limit,
-         {:ok, result} <- LivePacket.reduce(packet, scope, elem(s.binding, 1)),
+         {:ok, result} <- LivePacket.measure(packet, elem(stream, 0), elem(s.binding, 1), window),
          {:ok, held} <- Intake.attach_consumer(s.intake, id, pid, self(), now()) do
       last = first + length(events) - 1
       digest = :crypto.hash(:sha256, :erlang.term_to_binary(packet, [:deterministic]))
@@ -528,7 +528,7 @@ defmodule Jarvis.ProfileGate do
       %{handle: ^handle, worker: ^pid, timeout: d} = entry when d > t ->
         entry = %{
           entry
-          | value: Map.put(value, :measured, Map.get(entry.value, :measured, entry.value)),
+          | value: Map.put(value, :measured, entry.value.measured),
             worker: nil,
             timeout: nil
         }
@@ -983,6 +983,9 @@ defmodule Jarvis.ProfileGate do
 
   defp native_transition(_, _, s, _), do: deny(close(s))
 
+  defp schedule(s, _, entry, [%{role: role}], _) when role in [:focus, :gap],
+    do: {s, %{entry | wanted: nil}}
+
   defp schedule(s, {scope, _, _} = stream, entry, events, t) do
     case s.grants[stream] do
       %{interpret: %{route: route, destination: dest, model: model}}
@@ -1054,8 +1057,8 @@ defmodule Jarvis.ProfileGate do
   defp classify(route, events, scope, epoch, observe) do
     case Jarvis.Cognition.classify_activity(route, events, observe) do
       {:ok, relation, refs} ->
-        packet = %{relation: relation, refs: refs, events: events}
-        {:ok, result} = LivePacket.reduce(packet, scope, epoch)
+        {^scope, _, ^epoch} = context = hd(events).context
+        result = LivePacket.validate(relation, refs, context, events)
         status = if relation == result.relation, do: :accepted, else: :unsupported
         Map.put(result, :model, status)
 

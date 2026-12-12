@@ -14,7 +14,7 @@ defmodule Jarvis.Core.ActivitySupport do
     point to the original frame from which the finding was made.
     """
     @enforce_keys [:ref, :context, :occurrence, :role, :target, :basis]
-    defstruct @enforce_keys
+    defstruct @enforce_keys ++ [observed_us: nil]
   end
 
   alias Jarvis.Contract
@@ -29,7 +29,7 @@ defmodule Jarvis.Core.ActivitySupport do
          true <- Enum.map(selected, & &1.ref) == refs,
          true <- matches?(relation, selected),
          interval = through_refs(events, hd(refs), List.last(refs)),
-         true <- Enum.all?(interval, &(&1.context == context and &1.role != :gap)),
+         true <- Enum.all?(interval, &(&1.context == context and &1.role not in [:focus, :gap])),
          true <- coherent?(selected, interval),
          {:ok, frames} <- supporting_frames(selected, interval) do
       {:ok,
@@ -56,7 +56,7 @@ defmodule Jarvis.Core.ActivitySupport do
         basis: basis
       }) do
     Contract.id?(ref) and Contract.id?(occurrence) and (is_nil(target) or Contract.id?(target)) and
-      role in [:invoke, :blocker, :queue_ack, :frame, :gap, :interaction] and
+      role in [:focus, :invoke, :blocker, :queue_ack, :frame, :gap, :interaction] and
       valid_basis?(basis)
   end
 
