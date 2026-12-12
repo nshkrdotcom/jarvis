@@ -439,7 +439,7 @@ BEGIN
  SELECT RAISE(ABORT,'immutable_retention_entry');
 END;
 -- statement
-CREATE INDEX retention_due ON retention_entry(scope,class,expires_us) WHERE pinned=0;
+CREATE INDEX retention_due ON retention_entry(scope,expires_us,artifact) WHERE pinned=0 AND expires_us IS NOT NULL;
 -- statement
 CREATE TABLE operation (
  id TEXT PRIMARY KEY, kind TEXT NOT NULL, scope TEXT REFERENCES scope(id), owner_key BLOB NOT NULL,

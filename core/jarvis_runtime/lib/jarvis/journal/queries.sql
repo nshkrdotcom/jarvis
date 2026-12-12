@@ -351,7 +351,7 @@ SELECT expires_us,pinned FROM retention_entry WHERE scope=? AND artifact=?;
 -- retention_status
 SELECT class,ttl_us,byte_budget,cap_mode,used_bytes,item_count FROM retention_policy WHERE scope=? ORDER BY class;
 -- next_deadline
-SELECT min(expires_us) FROM retention_entry WHERE scope=? AND pinned=0;
+SELECT min(expires_us) FROM retention_entry WHERE scope=? AND pinned=0 AND expires_us IS NOT NULL;
 -- retention_due
 SELECT artifact FROM retention_entry WHERE scope=? AND pinned=0 AND expires_us<=? ORDER BY expires_us,artifact LIMIT 64;
 -- mark_expired

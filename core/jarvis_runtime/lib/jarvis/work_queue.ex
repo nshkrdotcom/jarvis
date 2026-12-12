@@ -88,7 +88,7 @@ defmodule Jarvis.WorkQueue do
   defp run(:discover, name, gate, cap, c, _) do
     recover(c, gate, cap)
 
-    with {:ok, scan} <-
+    with {:ok, %{expiry_pending: false} = scan} <-
            Context.discover(c.journal, c.scope, c.grants, System.system_time(:microsecond)),
          {:ok, units} <- Interpretation.pending_units(c.journal, c.scope),
          true <-
@@ -106,6 +106,7 @@ defmodule Jarvis.WorkQueue do
         _ -> :ok
       end
     else
+      {:ok, %{expiry_pending: true}} -> {:snooze, 1}
       {:error, :stale_authority} -> :ok
       _ -> {:snooze, 2}
     end

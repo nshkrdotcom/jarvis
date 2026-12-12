@@ -12,9 +12,22 @@ defmodule Jarvis.Journal.Context do
   end
 
   defp scan(p, scope, grants, recorded) do
-    Jarvis.Journal.Retention.expire(p, scope)
-    p = Jarvis.Journal.Retention.sample(p, scope)
+    sampled = Jarvis.Journal.Retention.sample(p, scope)
 
+    case Jarvis.Journal.Retention.expire(sampled, scope) do
+      {:ok, %{expiry_pending: true}} = pending ->
+        pending
+
+      {:ok, expiry} ->
+        with {:ok, scan} <- scan_current(sampled, scope, grants, recorded),
+             do: {:ok, Map.merge(scan, expiry)}
+
+      error ->
+        error
+    end
+  end
+
+  defp scan_current(p, scope, grants, recorded) do
     Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
       {wanted, scanned} = extraction_position(p.db, scope)

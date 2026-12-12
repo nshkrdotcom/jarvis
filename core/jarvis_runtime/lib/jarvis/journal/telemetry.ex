@@ -48,7 +48,7 @@ defmodule Jarvis.Journal.Telemetry do
   end
 
   defp outcome({:ok, scan}) do
-    {Map.take(scan, [:wanted, :scanned, :count, :collecting]), :committed, nil}
+    {Map.take(scan, [:wanted, :scanned, :count, :collecting, :expired]), :committed, nil}
   end
 
   defp outcome({:error, reason}) when is_atom(reason), do: {%{}, :rejected, reason}

@@ -547,10 +547,12 @@ defmodule Jarvis.Journal do
   defp allowed_index?(p), do: SourceItem.allowed?(p, "index")
 
   defp originals(p, name, args) do
+    {scope, source, _} = p.stream
+    p = Jarvis.Journal.Retention.sample(p, scope)
+
     snapshot(p.db, fn ->
       assert_read_stream!(p)
       unless SourceItem.allowed?(p, "owner_display"), do: fail(:denied)
-      {scope, source, _} = p.stream
 
       query(p.db, name, args ++ [scope, p.locator, source])
       |> Enum.filter(fn [id | _] -> Jarvis.Journal.Retention.visible?(p, scope, id) end)

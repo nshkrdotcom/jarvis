@@ -198,6 +198,80 @@ defmodule Jarvis.JournalTest do
       %{journal: a, generation: gen, db_path: file}
     end
 
+    test "a superseded discovery worker cannot expire the new owner's history", %{
+      journal: p,
+      generation: gen
+    } do
+      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
+
+      assert {:ok, %{dispositions: [%{artifact: id}]}} =
+               admit(p, gen, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
+
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
+      assert {:ok, next} = Journal.boot(p)
+      assert {:ok, :ok} = Journal.mode(next, "ready")
+      stale = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
+      assert {:error, :stale_authority} = Context.discover(stale, "A", grants, 12)
+      assert {:ok, [%{id: ^id}]} = Journal.history(next)
+    end
+
+    test "one validated expiry sample retires due evidence, keeps newer work and fences replay",
+         %{journal: p, generation: gen} do
+      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
+      one = edit("r1", 1, "timeout=3")
+      assert {:ok, _} = admit(p, gen, 1, nil, "one", [one], 10)
+
+      assert {:ok, %{dispositions: [%{artifact: retained}]}} =
+               admit(p, gen, 2, "one", "two", [edit("r2", 2, "timeout=6")], 100)
+
+      test_pid = self()
+
+      due = %{
+        p
+        | expiry_clock: fn deadline ->
+            send(test_pid, :expiry_probe)
+            {:ok, deadline}
+          end
+      }
+
+      assert {:ok, %{count: 1}} = Context.discover(due, "A", grants, 102)
+      assert_received :expiry_probe
+      refute_received :expiry_probe
+      assert {:ok, [%{id: ^retained}]} = Journal.history(p)
+      assert {:ok, %{status: :retired}} = admit(p, gen, 1, nil, "one", [one], 103)
+
+      assert {:ok, %{dispositions: [%{status: :retired}]}} =
+               admit(p, gen, 3, "two", "three", [one], 104)
+
+      assert {:ok, [%{id: ^retained}]} = Journal.history(p)
+    end
+
+    test "expiry drains in bounded batches before discovery can advance", %{
+      journal: p,
+      generation: gen
+    } do
+      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
+
+      for {range, previous, following} <- [
+            {1..32, nil, "a"},
+            {33..64, "a", "b"},
+            {65..65, "b", "c"}
+          ] do
+        items = Enum.map(range, &edit("r#{&1}", &1, "timeout=3"))
+        assert {:ok, _} = admit(p, gen, range.first, previous, following, items, 10)
+      end
+
+      due = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
+      assert {:ok, %{expired: 64, expiry_pending: true}} = Context.discover(due, "A", grants, 99)
+      assert {:ok, [_]} = Journal.history(p)
+
+      assert {:ok, %{expired: 1, expiry_pending: false, count: 0}} =
+               Context.discover(due, "A", grants, 100)
+
+      assert {:ok, []} = Journal.history(p)
+      assert {:ok, %{payload_bytes: 0}} = Journal.Budget.status(p)
+    end
+
     test "metadata pressure rolls back admission but preserves replay and maintenance", %{
       journal: p,
       generation: gen

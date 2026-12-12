@@ -80,21 +80,20 @@ defmodule Jarvis.Journal.Retention do
     transaction(p.db, fn -> query(p.db, "expiry_preview", [cut]) end)
   end
 
-  def expire(p, scope) do
-    sampled = sample(p, scope)
-
+  # The clock can be sampled outside SQLite. Destructive work must check
+  # the live writer fence after acquiring the transaction, even on retries.
+  def expire(%{retention_sample: {:ok, cut}} = p, scope) when is_integer(cut) do
     transaction(p.db, fn ->
-      case sampled.retention_sample do
-        {:ok, cut} ->
-          roots = Enum.map(query(p.db, "retention_due", [scope, cut]), &hd/1)
-
-          expire_roots(roots, p, scope)
-
-        _ ->
-          :idle
-      end
+      Jarvis.Journal.Evidence.fence!(p, scope)
+      if Map.get(p, :read_mode) == :saved, do: fail(:denied)
+      roots = Enum.map(query(p.db, "retention_due", [scope, cut]), &hd/1)
+      expire_roots(roots, p, scope)
+      [[next]] = query(p.db, "next_deadline", [scope])
+      %{expired: length(roots), expiry_pending: is_integer(next) and next <= cut}
     end)
   end
+
+  def expire(%{retention_sample: _}, _scope), do: {:ok, %{expired: 0, expiry_pending: false}}
 
   defp clock(%{expiry_clock: clock}, deadline) when is_function(clock, 1), do: clock.(deadline)
   defp clock(_, _), do: {:error, :clock_uncertain}
