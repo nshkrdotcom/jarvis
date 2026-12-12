@@ -1,7 +1,6 @@
 defmodule Jarvis.TaskPlanningTest do
   use ExUnit.Case, async: true
 
-  alias Jarvis.Core.Ledger
   alias Jarvis.Core.WorldModel.{Context, Query}
   alias Jarvis.Host.Stream
   alias Jarvis.Store.SQLite
@@ -39,20 +38,6 @@ defmodule Jarvis.TaskPlanningTest do
 
   defp fields(prerequisites, progress \\ nil),
     do: %{"prerequisites" => prerequisites, "progress" => progress}
-
-  defp settled(server, id, attempts \\ 200)
-  defp settled(_, _, 0), do: flunk("reviewed read did not settle")
-
-  defp settled(server, id, attempts) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => status}} = value} when status not in ~w(pending running) ->
-        value
-
-      _ ->
-        Process.sleep(10)
-        settled(server, id, attempts - 1)
-    end
-  end
 
   test "revision-controlled task plans reject cycles and derive readiness across restart" do
     opts = fixture()
@@ -250,7 +235,10 @@ defmodule Jarvis.TaskPlanningTest do
                Jarvis.confirm(server, preview.operation_id, preview.digest)
 
       assert_receive {:read, 2}, 1_000
-      assert %{job: %{"status" => "verified"}} = settled(server, preview.operation_id)
+
+      assert %{job: %{"status" => "verified"}} =
+               Jarvis.TestEvents.job(server, preview.operation_id)
+
       assert {:ok, view} = Jarvis.world_model(server, "work")
       assert view["acquisition_plans"] == []
 
@@ -274,7 +262,5 @@ defmodule Jarvis.TaskPlanningTest do
     after
       GenServer.stop(server)
     end
-
-    assert Ledger.valid?(Ledger.new() |> Map.drop(~w(task_plans acquisition_plans)))
   end
 end

@@ -160,17 +160,9 @@ defmodule Jarvis.Contracts.EvidenceIdentity do
             (match?({:bytes, <<_::256>>}, occurrence) and first == 0 and last == 0)
 
         interval =
-          (is_nil(from) and is_nil(to)) or (is_integer(from) and is_integer(to) and from < to)
+          valid_interval?(from, to)
 
-        with true <-
-               id?(domain) and is_integer(first) and is_integer(last) and first >= 0 and
-                 last >= first,
-             true <- ordered and interval and not Map.has_key?(acc, {domain, first}),
-             {:ok, encoded} <- Canonical.encode(row) do
-          {:cont, {:ok, Map.put(acc, {domain, first}, {encoded, row})}}
-        else
-          _ -> {:halt, {:error, :invalid_origin}}
-        end
+        encode_origin(domain, first, last, ordered, interval, acc, row)
 
       _, _ ->
         {:halt, {:error, :invalid_origin}}
@@ -184,6 +176,32 @@ defmodule Jarvis.Contracts.EvidenceIdentity do
   defp origins(_), do: {:error, :invalid_origin}
 
   defp parts(parts) when is_list(parts) and length(parts) <= 256 do
+    encode_parts(parts)
+    |> case do
+      {:ok, _, _, tuples} -> {:ok, Enum.reverse(tuples)}
+      error -> error
+    end
+  end
+
+  defp parts(_), do: {:error, :invalid_part}
+
+  defp hash(term) do
+    with {:ok, bytes} <- Canonical.encode(term), do: {:ok, :crypto.hash(:sha256, bytes)}
+  end
+
+  defp encode_origin(domain, first, last, ordered, interval, acc, row) do
+    with true <-
+           id?(domain) and is_integer(first) and is_integer(last) and first >= 0 and
+             last >= first,
+         true <- ordered and interval and not Map.has_key?(acc, {domain, first}),
+         {:ok, encoded} <- Canonical.encode(row) do
+      {:cont, {:ok, Map.put(acc, {domain, first}, {encoded, row})}}
+    else
+      _ -> {:halt, {:error, :invalid_origin}}
+    end
+  end
+
+  defp encode_parts(parts) do
     Enum.reduce_while(parts, {:ok, MapSet.new(), 0, []}, fn
       %{key: key, media: media, fidelity: fidelity, bytes: bytes, extent: extent} = part,
       {:ok, keys, size, tuples}
@@ -215,15 +233,9 @@ defmodule Jarvis.Contracts.EvidenceIdentity do
       _, _ ->
         {:halt, {:error, :invalid_part}}
     end)
-    |> case do
-      {:ok, _, _, tuples} -> {:ok, Enum.reverse(tuples)}
-      error -> error
-    end
   end
 
-  defp parts(_), do: {:error, :invalid_part}
-
-  defp hash(term) do
-    with {:ok, bytes} <- Canonical.encode(term), do: {:ok, :crypto.hash(:sha256, bytes)}
+  defp valid_interval?(from, to) do
+    (is_nil(from) and is_nil(to)) or (is_integer(from) and is_integer(to) and from < to)
   end
 end

@@ -26,10 +26,7 @@ defmodule Jarvis.Core.EvidencePassage do
         |> Enum.map(fn {token, matches} -> {length(matches), -byte_size(token), hd(matches)} end)
 
       best =
-        case Enum.min_by(groups, & &1, fn -> nil end) do
-          {_, _, match} -> match
-          nil -> nil
-        end
+        best_match(groups)
 
       case best do
         {start, length} when length <= limit -> around(bytes, start, length, limit)
@@ -71,5 +68,12 @@ defmodule Jarvis.Core.EvidencePassage do
 
   defp boundary_back(bytes, pos) do
     if continuation?(bytes, pos), do: boundary_back(bytes, pos - 1), else: pos
+  end
+
+  defp best_match(groups) do
+    case Enum.min_by(groups, & &1, fn -> nil end) do
+      {_, _, match} -> match
+      nil -> nil
+    end
   end
 end

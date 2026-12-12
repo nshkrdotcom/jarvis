@@ -1,11 +1,18 @@
 defmodule Jarvis.DiagnosticsTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
+  @moduletag :capture_log
   alias Jarvis.Diagnostics, as: Trace
+
+  defp recorder do
+    pid = start_supervised!({Trace, name: nil})
+    :ok = Trace.attach(pid)
+    pid
+  end
 
   test "trace is optional, bounded, scoped and never includes arbitrary payloads" do
     assert Trace.emit(:git_command, %{reason: "PRIVATE-MARKER"}) == :ok
     assert %{"available" => false} = Trace.snapshot()
-    start_supervised!(Trace)
+    pid = recorder()
     project = String.duplicate("a", 32)
     trace = Trace.trace_id()
 
@@ -45,14 +52,18 @@ defmodule Jarvis.DiagnosticsTest do
     assert [%{"module" => _, "function" => _, "line" => _} | _] = second["frames"]
     refute Map.has_key?(third, "trace")
     refute JSON.encode!(snapshot) =~ "PRIVATE-MARKER"
-    assert Trace.process_health(Trace)["alive"]
+    assert Trace.process_health(pid)["alive"]
   end
 
   test "concurrent writers preserve sequence order and bounded overwrite accounting" do
-    start_supervised!(Trace)
+    owner = recorder()
 
     1..1200
-    |> Task.async_stream(fn i -> Trace.emit(:git_command, %{component: :test, count: i}) end,
+    |> Task.async_stream(
+      fn i ->
+        Trace.attach(owner)
+        Trace.emit(:git_command, %{component: :test, count: i})
+      end,
       max_concurrency: 16,
       timeout: 10_000
     )
@@ -72,7 +83,7 @@ defmodule Jarvis.DiagnosticsTest do
   end
 
   test "citation trace records masks and exact retry category without returned text" do
-    start_supervised!(Trace)
+    recorder()
     Trace.emit(:interpretation_started, %{retry_reason: "invalid_interpretation_anchor"})
 
     Trace.emit(:citation_validation, %{
@@ -111,7 +122,7 @@ defmodule Jarvis.DiagnosticsTest do
   end
 
   test "comparison validation reports precise safe failure without model text" do
-    start_supervised!(Trace)
+    recorder()
     Trace.emit(:interpretation_started, %{retry_reason: "invalid_interpretation_comparison"})
 
     Trace.emit(:citation_validation, %{
@@ -141,8 +152,8 @@ defmodule Jarvis.DiagnosticsTest do
   end
 
   test "startup traces bracket store, recovery and projection before runtime readiness" do
-    start_supervised!(Trace)
-    server = start_supervised!({Jarvis, projects: ["work"]})
+    pid = recorder()
+    server = start_supervised!({Jarvis, diagnostics: pid, projects: ["work"]})
     assert Jarvis.snapshot(server).mode == :running
 
     events = Trace.snapshot(1024)["events"]
@@ -163,7 +174,7 @@ defmodule Jarvis.DiagnosticsTest do
   end
 
   test "real cognition boundary traces work answer validation attempts without model prose" do
-    start_supervised!(Trace)
+    recorder()
 
     packet = [
       %{"ref" => "e1", "id" => "id-1", "observed_at_ms" => 1, "text" => "Original observation"},

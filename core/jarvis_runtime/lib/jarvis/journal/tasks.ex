@@ -20,28 +20,7 @@ defmodule Jarvis.Journal.Tasks do
       selected = query(p.db, "task_claims_at_cut", [scope, task, cut, time])
 
       claims =
-        Enum.flat_map(selected, fn [field, claim] ->
-          if field in ~w(objective activity blocker stage resource) do
-            lineage = query(p.db, "lineage_originals", [scope, claim, scope, scope])
-
-            with true <- lineage != [] and length(lineage) <= 64,
-                 true <-
-                   Enum.all?(lineage, fn row ->
-                     match?(
-                       {_, %{interpret: %{route: ^route}}},
-                       descriptor(p, scope, row, grants, "interpret")
-                     )
-                   end),
-                 %{bytes: bytes} <- verified_part(p.db, scope, claim, "body"),
-                 {:ok, %{"field" => ^field, "value" => value}} <- JSON.decode(bytes) do
-              [%{field: field, artifact: claim, value: value, lineage: lineage}]
-            else
-              _ -> []
-            end
-          else
-            []
-          end
-        end)
+        selected_claims(selected, p, scope, route, grants)
         |> Enum.take(3)
 
       prior =
@@ -92,18 +71,7 @@ defmodule Jarvis.Journal.Tasks do
       ] and
         Enum.all?(c.inputs, fn claim ->
           claim in selected and
-            case query(p.db, "lineage_originals", [scope, claim, scope, scope]) do
-              [] ->
-                false
-
-              originals ->
-                Enum.all?(originals, fn row ->
-                  match?(
-                    {_, %{interpret: %{route: ^route}}},
-                    descriptor(p, scope, row, grants, "interpret")
-                  )
-                end)
-            end
+            current_lineage?(p, scope, claim, route, grants)
         end)
     end)
   end
@@ -171,75 +139,14 @@ defmodule Jarvis.Journal.Tasks do
 
       # Every accepted claim is an immutable effective-time event. Late
       # observations contribute history without overwriting a later event.
-      for claim <- body["changes"] do
-        evidence = Enum.map(claim["refs"], &packet.refs[&1])
-
-        support =
-          Enum.map(evidence, fn e ->
-            %{"original" => e.id, "part" => e.key, "extent" => e.extent}
-          end)
-
-        artifact =
-          derived(
-            db,
-            scope,
-            "task.claim",
-            "inferred",
-            occurred,
-            recorded,
-            Map.put(claim, "support", support),
-            [result_id | Enum.map(evidence, & &1.id)]
-          )
-
-        for e <- evidence,
-            do:
-              write(db, "support_edge", [
-                scope,
-                artifact,
-                claim["field"],
-                e.id,
-                e.key,
-                hd(e.extent),
-                List.last(e.extent)
-              ])
-
-        write(db, "task_claim_event", [scope, task, claim["field"], artifact])
-        write(db, "task_claim_refresh", [scope, task, claim["field"]])
-        withdraw_changed_selection(db, scope, task, claim["field"])
-      end
+      record_claims(db, scope, task, body, packet, result_id, {occurred, recorded})
 
       unless historical do
-        if candidate,
-          do: write(db, "task_current_advance", [number, scope, task, candidate.current_revision])
+        advance_task(candidate, db, number, scope, task)
 
-        for question <- body["questions"] do
-          identity =
-            digest([
-              task,
-              String.downcase(String.trim(question["text"])),
-              String.downcase(String.trim(question["missing_fact"]))
-            ])
+        record_questions(body, task, db, scope, occurred, recorded, result_id)
 
-          artifact =
-            derived(db, scope, "task.question", "inferred", occurred, recorded, question, [
-              result_id
-            ])
-
-          query(db, "task_question_create", [scope, task, identity, artifact])
-        end
-
-        for link <- body["links"] do
-          case link do
-            %{"kind" => "child", "target_ref" => target} ->
-              write(db, "task_parent", [packet.candidates[target].task, scope, task])
-
-            %{"kind" => "resume"} ->
-              write(db, "task_focus_update", [scope, task, revision])
-
-            _ ->
-              :ok
-          end
-        end
+        record_task_links(body, db, packet, scope, task, revision)
       end
     end
   end
@@ -267,24 +174,10 @@ defmodule Jarvis.Journal.Tasks do
 
         body ->
           claims =
-            Enum.flat_map(query(p.db, "task_claim_rows", [scope, task]), fn [field, id] ->
-              case visible(p, scope, id, grants) do
-                nil -> []
-                value -> [%{field: field, artifact: id, value: value}]
-              end
-            end)
+            visible_claims(p, scope, task, grants)
 
           questions =
-            Enum.flat_map(query(p.db, "task_question_rows", [scope, task]), fn [
-                                                                                 question,
-                                                                                 status,
-                                                                                 id
-                                                                               ] ->
-              case visible(p, scope, id, grants) do
-                nil -> []
-                value -> [%{question: question, status: status, artifact: id, value: value}]
-              end
-            end)
+            open_questions(p, scope, task, grants)
 
           [
             %{
@@ -315,7 +208,7 @@ defmodule Jarvis.Journal.Tasks do
 
       case query(p.db, "task_selected_revision", [scope, task]) do
         [[rev, ^expected]] ->
-          unless visible?(p, scope, expected, grants), do: fail(:denied)
+          require_visible_revision(p, scope, expected, grants)
           [[number]] = query(p.db, "task_next_revision", [scope, task])
           claim = %{"field" => field, "value" => correction, "basis" => "owner_declared"}
 
@@ -350,10 +243,7 @@ defmodule Jarvis.Journal.Tasks do
           write(p.db, "task_claim_event", [scope, task, field, claim_id])
           write(p.db, "task_claim_refresh", [scope, task, field])
 
-          if field == "disposition" do
-            closure = if correction in ~w(completed abandoned), do: claim_id, else: nil
-            write(p.db, "task_owner_status", [correction, closure, scope, task])
-          end
+          record_disposition(field, correction, claim_id, p, scope, task)
 
           withdraw_changed_selection(p.db, scope, task, field)
           %{task: task, revision: next}
@@ -373,43 +263,203 @@ defmodule Jarvis.Journal.Tasks do
       [[latest]] = query(p.db, "scope_cut", [scope])
       cut = min(cut, latest)
 
-      case query(p.db, "task_at_cut", [scope, task, cut, until_us]) do
-        [[revision, effective, _]] ->
-          if not visible?(p, scope, revision, grants), do: fail(:denied)
-
-          claims =
-            for [field, artifact] <-
-                  query(p.db, "task_claims_at_cut", [scope, task, cut, until_us]),
-                value = visible(p, scope, artifact, grants),
-                not is_nil(value),
-                do: %{field: field, artifact: artifact, value: value}
-
-          originals =
-            [revision | Enum.map(claims, & &1.artifact)]
-            |> Enum.flat_map(&query(p.db, "lineage_originals", [scope, &1, scope, scope]))
-            |> Enum.uniq_by(&Enum.at(&1, 1))
-            |> Enum.take(32)
-            |> Enum.flat_map(fn [ord, id, kind, _, _, time, _, _] = row ->
-              if ord <= cut and descriptor(p, scope, row, grants, "owner_display"),
-                do: [%{id: id, kind: kind, occurred_us: time}],
-                else: []
-            end)
-
-          %{
-            task: task,
-            revision: revision,
-            cut: cut,
-            effective_us: effective,
-            claims: claims,
-            originals: originals,
-            basis: "eligible effective-time claims; owner declarations distinguished"
-          }
-
-        _ ->
-          fail(:not_found)
-      end
+      resume_at_cut(p, scope, task, cut, until_us, grants)
     end)
   end
 
   def resume(_, _, _, _, _, _), do: {:error, :invalid_query}
+
+  defp eligible_candidate(lineage, route, p, scope, grants, claim, field) do
+    with true <- lineage != [] and length(lineage) <= 64,
+         true <-
+           Enum.all?(lineage, fn row ->
+             match?(
+               {_, %{interpret: %{route: ^route}}},
+               descriptor(p, scope, row, grants, "interpret")
+             )
+           end),
+         %{bytes: bytes} <- verified_part(p.db, scope, claim, "body"),
+         {:ok, %{"field" => ^field, "value" => value}} <- JSON.decode(bytes) do
+      [%{field: field, artifact: claim, value: value, lineage: lineage}]
+    else
+      _ -> []
+    end
+  end
+
+  defp current_lineage?(p, scope, claim, route, grants) do
+    case query(p.db, "lineage_originals", [scope, claim, scope, scope]) do
+      [] ->
+        false
+
+      originals ->
+        Enum.all?(originals, fn row ->
+          match?(
+            {_, %{interpret: %{route: ^route}}},
+            descriptor(p, scope, row, grants, "interpret")
+          )
+        end)
+    end
+  end
+
+  defp record_task_links(body, db, packet, scope, task, revision) do
+    for link <- body["links"] do
+      case link do
+        %{"kind" => "child", "target_ref" => target} ->
+          write(db, "task_parent", [packet.candidates[target].task, scope, task])
+
+        %{"kind" => "resume"} ->
+          write(db, "task_focus_update", [scope, task, revision])
+
+        _ ->
+          :ok
+      end
+    end
+  end
+
+  defp open_questions(p, scope, task, grants) do
+    Enum.flat_map(query(p.db, "task_question_rows", [scope, task]), fn [
+                                                                         question,
+                                                                         status,
+                                                                         id
+                                                                       ] ->
+      case visible(p, scope, id, grants) do
+        nil -> []
+        value -> [%{question: question, status: status, artifact: id, value: value}]
+      end
+    end)
+  end
+
+  defp record_disposition(field, correction, claim_id, p, scope, task) do
+    if field == "disposition" do
+      closure = if correction in ~w(completed abandoned), do: claim_id, else: nil
+      write(p.db, "task_owner_status", [correction, closure, scope, task])
+    end
+  end
+
+  defp resume_at_cut(p, scope, task, cut, until_us, grants) do
+    case query(p.db, "task_at_cut", [scope, task, cut, until_us]) do
+      [[revision, effective, _]] ->
+        if not visible?(p, scope, revision, grants), do: fail(:denied)
+
+        claims =
+          for [field, artifact] <-
+                query(p.db, "task_claims_at_cut", [scope, task, cut, until_us]),
+              value = visible(p, scope, artifact, grants),
+              not is_nil(value),
+              do: %{field: field, artifact: artifact, value: value}
+
+        originals =
+          [revision | Enum.map(claims, & &1.artifact)]
+          |> Enum.flat_map(&query(p.db, "lineage_originals", [scope, &1, scope, scope]))
+          |> Enum.uniq_by(&Enum.at(&1, 1))
+          |> Enum.take(32)
+          |> Enum.flat_map(&resume_original(p, scope, grants, cut, &1))
+
+        %{
+          task: task,
+          revision: revision,
+          cut: cut,
+          effective_us: effective,
+          claims: claims,
+          originals: originals,
+          basis: "eligible effective-time claims; owner declarations distinguished"
+        }
+
+      _ ->
+        fail(:not_found)
+    end
+  end
+
+  defp selected_claims(selected, p, scope, route, grants) do
+    Enum.flat_map(selected, fn [field, claim] ->
+      if field in ~w(objective activity blocker stage resource) do
+        lineage = query(p.db, "lineage_originals", [scope, claim, scope, scope])
+
+        eligible_candidate(lineage, route, p, scope, grants, claim, field)
+      else
+        []
+      end
+    end)
+  end
+
+  defp record_questions(body, task, db, scope, occurred, recorded, result_id) do
+    for question <- body["questions"] do
+      identity =
+        digest([
+          task,
+          String.downcase(String.trim(question["text"])),
+          String.downcase(String.trim(question["missing_fact"]))
+        ])
+
+      artifact =
+        derived(db, scope, "task.question", "inferred", occurred, recorded, question, [
+          result_id
+        ])
+
+      query(db, "task_question_create", [scope, task, identity, artifact])
+    end
+  end
+
+  defp visible_claims(p, scope, task, grants) do
+    Enum.flat_map(query(p.db, "task_claim_rows", [scope, task]), fn [field, id] ->
+      case visible(p, scope, id, grants) do
+        nil -> []
+        value -> [%{field: field, artifact: id, value: value}]
+      end
+    end)
+  end
+
+  defp require_visible_revision(p, scope, expected, grants) do
+    unless visible?(p, scope, expected, grants), do: fail(:denied)
+  end
+
+  defp advance_task(candidate, db, number, scope, task) do
+    if candidate,
+      do: write(db, "task_current_advance", [number, scope, task, candidate.current_revision])
+  end
+
+  defp record_claims(db, scope, task, body, packet, result_id, {occurred, recorded}) do
+    for claim <- body["changes"] do
+      evidence = Enum.map(claim["refs"], &packet.refs[&1])
+
+      support =
+        Enum.map(evidence, fn e ->
+          %{"original" => e.id, "part" => e.key, "extent" => e.extent}
+        end)
+
+      artifact =
+        derived(
+          db,
+          scope,
+          "task.claim",
+          "inferred",
+          occurred,
+          recorded,
+          Map.put(claim, "support", support),
+          [result_id | Enum.map(evidence, & &1.id)]
+        )
+
+      for e <- evidence,
+          do:
+            write(db, "support_edge", [
+              scope,
+              artifact,
+              claim["field"],
+              e.id,
+              e.key,
+              hd(e.extent),
+              List.last(e.extent)
+            ])
+
+      write(db, "task_claim_event", [scope, task, claim["field"], artifact])
+      write(db, "task_claim_refresh", [scope, task, claim["field"]])
+      withdraw_changed_selection(db, scope, task, claim["field"])
+    end
+  end
+
+  defp resume_original(p, scope, grants, cut, [ord, id, kind, _, _, time, _, _] = row) do
+    if ord <= cut and descriptor(p, scope, row, grants, "owner_display"),
+      do: [%{id: id, kind: kind, occurred_us: time}],
+      else: []
+  end
 end

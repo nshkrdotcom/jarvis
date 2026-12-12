@@ -89,11 +89,7 @@ defmodule Jarvis.Observation do
   defp work_representation?(%{"representation" => "git_context"} = sample) do
     base = Map.drop(sample, ~w(anchor_id request_id commit offset total_bytes))
 
-    work_representation?(Map.put(base, "representation", "git_diff")) and
-      Contract.id?(sample["anchor_id"]) and Contract.id?(sample["request_id"]) and
-      (is_nil(sample["commit"]) or revision?(sample["commit"])) and
-      is_integer(sample["offset"]) and sample["offset"] >= 0 and
-      is_integer(sample["total_bytes"]) and sample["total_bytes"] in 1..262_144 and
+    valid_patch?(base, sample) and sample["total_bytes"] in 1..262_144 and
       is_binary(sample["text"]) and byte_size(sample["text"]) > 0 and
       sample["offset"] + byte_size(sample["text"]) <= sample["total_bytes"] and
       sample["complete"] ==
@@ -103,14 +99,7 @@ defmodule Jarvis.Observation do
   defp work_representation?(sample) do
     (Contract.keys?(sample, ~w(application resource_id label revision text scan)) and
        application?(sample["application"])) or
-      (Contract.keys?(
-         sample,
-         ~w(application resource_id label revision text scan representation complete content_sha256)
-       ) and
-         is_nil(sample["application"]) and
-         sample["representation"] in ~w(git_diff file_excerpt git_status) and
-         is_boolean(sample["complete"]) and
-         is_binary(sample["content_sha256"]) and
+      (valid_sample_fields?(sample) and
          Regex.match?(~r/\A[0-9a-f]{64}\z/, sample["content_sha256"]) and
          (not sample["complete"] or sample["content_sha256"] == sample["revision"]))
   end
@@ -118,11 +107,7 @@ defmodule Jarvis.Observation do
   # Legacy single-sample records remain valid. Paged coverage counts only
   # this page's inclusions/withholdings, not paths not yet examined.
   defp valid_coverage?(%{"offset" => _} = coverage) do
-    Contract.keys?(coverage, ~w(paths included withheld partial offset examined remaining)) and
-      coverage_counts?(coverage, ~w(paths included withheld offset examined remaining)) and
-      coverage["included"] + coverage["withheld"] == coverage["examined"] and
-      coverage["offset"] + coverage["examined"] + coverage["remaining"] == coverage["paths"] and
-      (coverage["examined"] > 0 or coverage["paths"] == 0) and
+    valid_coverage_fields?(coverage) and
       is_boolean(coverage["partial"]) and
       (coverage["partial"] or
          (coverage["offset"] == 0 and coverage["remaining"] == 0 and coverage["withheld"] == 0))
@@ -234,4 +219,31 @@ defmodule Jarvis.Observation do
   defp valid_data?(:heartbeat, data), do: Contract.keys?(data, [])
 
   defp valid_data?(_, _), do: false
+
+  defp valid_patch?(base, sample) do
+    work_representation?(Map.put(base, "representation", "git_diff")) and
+      Contract.id?(sample["anchor_id"]) and Contract.id?(sample["request_id"]) and
+      (is_nil(sample["commit"]) or revision?(sample["commit"])) and
+      is_integer(sample["offset"]) and sample["offset"] >= 0 and
+      is_integer(sample["total_bytes"])
+  end
+
+  defp valid_sample_fields?(sample) do
+    Contract.keys?(
+      sample,
+      ~w(application resource_id label revision text scan representation complete content_sha256)
+    ) and
+      is_nil(sample["application"]) and
+      sample["representation"] in ~w(git_diff file_excerpt git_status) and
+      is_boolean(sample["complete"]) and
+      is_binary(sample["content_sha256"])
+  end
+
+  defp valid_coverage_fields?(coverage) do
+    Contract.keys?(coverage, ~w(paths included withheld partial offset examined remaining)) and
+      coverage_counts?(coverage, ~w(paths included withheld offset examined remaining)) and
+      coverage["included"] + coverage["withheld"] == coverage["examined"] and
+      coverage["offset"] + coverage["examined"] + coverage["remaining"] == coverage["paths"] and
+      (coverage["examined"] > 0 or coverage["paths"] == 0)
+  end
 end

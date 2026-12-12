@@ -60,9 +60,7 @@ defmodule Jarvis.Journal.Evidence do
     Enum.find_value(Journal.streams(p), fn {{s, src, _} = stream, d} ->
       g = grants[stream]
 
-      if s == scope and src == source and
-           SourceItem.resource_allowed?(representation, d.locator, resource) and
-           d.representation == representation and
+      if matches_stream?(s, scope, src, source, representation, d, resource) and
            Jarvis.Journal.Retention.visible?(p, scope, Enum.at(row, 1)) and
            SourceItem.allowed?(d, purpose) and match?(%{retain: true}, g) and
            grant?(g, purpose) and
@@ -145,4 +143,10 @@ defmodule Jarvis.Journal.Evidence do
       )
 
   def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+  defp matches_stream?(s, scope, src, source, representation, d, resource) do
+    s == scope and src == source and
+      SourceItem.resource_allowed?(representation, d.locator, resource) and
+      d.representation == representation
+  end
 end

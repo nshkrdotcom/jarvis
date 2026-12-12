@@ -26,12 +26,7 @@ defmodule Jarvis.Core.WorldModel.Assistance do
     attempt = Ledger.latest_scan_attempt(ledger, project, id)
 
     status =
-      cond do
-        freshness == "current" -> "resolved"
-        attempt && attempt["status"] in ~w(pending running) -> "acquiring"
-        attempt && attempt["status"] not in ~w(verified) -> "deferred"
-        true -> "open"
-      end
+      question_status(freshness, attempt)
 
     %{
       "id" => "project_scan",
@@ -84,4 +79,13 @@ defmodule Jarvis.Core.WorldModel.Assistance do
   end
 
   def propose_scan(_, _), do: {:error, :no_scan_suggestion}
+
+  defp question_status(freshness, attempt) do
+    cond do
+      freshness == "current" -> "resolved"
+      attempt && attempt["status"] in ~w(pending running) -> "acquiring"
+      attempt && attempt["status"] not in ~w(verified) -> "deferred"
+      true -> "open"
+    end
+  end
 end

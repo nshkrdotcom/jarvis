@@ -124,24 +124,7 @@ defmodule Jarvis.WorkQueue do
         observe = fn phase -> provider(c, gate, cap, job, phase) end
         result = Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
 
-        case settle(
-               permit,
-               fn ->
-                 Interpretation.settle(
-                   c.journal,
-                   c.grants,
-                   job,
-                   result,
-                   System.system_time(:microsecond)
-                 )
-               end,
-               10
-             ) do
-          {:ok, :accepted} -> :ok
-          {:ok, :unavailable} -> {:snooze, 5}
-          {:error, :denied} -> :ok
-          _ -> {:error, :settlement_unavailable}
-        end
+        settle_interpretation(permit, c, job, result)
 
       {:ok, :idle} ->
         :ok
@@ -160,16 +143,7 @@ defmodule Jarvis.WorkQueue do
         permit = fn -> GenServer.call(gate, {:work_permit, cap, :project, c.binding}) == :ok end
         result = c.memory.adapter.execute(Map.put(c.memory, :permit, permit), job)
 
-        case settle(permit, fn -> Memory.settle(c.journal, c.grants, job, result) end, 10) do
-          {:ok, disposition} when disposition in [:applied, :retired, :published, :withdrawn] ->
-            {:snooze, 1}
-
-          {:error, :denied} ->
-            :ok
-
-          _ ->
-            {:snooze, 5}
-        end
+        settle_projection(permit, c, job, result)
 
       {:ok, _} ->
         :ok
@@ -206,12 +180,7 @@ defmodule Jarvis.WorkQueue do
     with :ok <- GenServer.call(gate, {:work_provider, cap, :interpret, c.binding, :issued}) do
       case Interpretation.provider_phase(c.journal, job, :issued) do
         {:ok, :ok} ->
-          if GenServer.call(gate, {:work_permit, cap, :interpret, c.binding}) == :ok do
-            :ok
-          else
-            provider(c, gate, cap, job, :returned)
-            {:error, :denied}
-          end
+          confirm_issue(gate, cap, c, job)
 
         _ ->
           GenServer.call(gate, {:work_provider, cap, :interpret, c.binding, :returned})
@@ -239,6 +208,49 @@ defmodule Jarvis.WorkQueue do
           other
       end
     else
+      {:error, :denied}
+    end
+  end
+
+  defp settle_interpretation(permit, c, job, result) do
+    case settle(
+           permit,
+           fn ->
+             Interpretation.settle(
+               c.journal,
+               c.grants,
+               job,
+               result,
+               System.system_time(:microsecond)
+             )
+           end,
+           10
+         ) do
+      {:ok, :accepted} -> :ok
+      {:ok, :unavailable} -> {:snooze, 5}
+      {:error, :denied} -> :ok
+      _ -> {:error, :settlement_unavailable}
+    end
+  end
+
+  defp settle_projection(permit, c, job, result) do
+    case settle(permit, fn -> Memory.settle(c.journal, c.grants, job, result) end, 10) do
+      {:ok, disposition} when disposition in [:applied, :retired, :published, :withdrawn] ->
+        {:snooze, 1}
+
+      {:error, :denied} ->
+        :ok
+
+      _ ->
+        {:snooze, 5}
+    end
+  end
+
+  defp confirm_issue(gate, cap, c, job) do
+    if GenServer.call(gate, {:work_permit, cap, :interpret, c.binding}) == :ok do
+      :ok
+    else
+      provider(c, gate, cap, job, :returned)
       {:error, :denied}
     end
   end

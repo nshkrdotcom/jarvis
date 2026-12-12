@@ -66,15 +66,7 @@ defmodule Jarvis.Core.WorkingContext do
     Enum.reduce(rows, [], fn row, groups ->
       case groups do
         [[_ | _] = group | rest] ->
-          older = hd(group)
-          oldest = List.last(group)
-          t = Enum.at(row, 5)
-          start = Enum.at(oldest, 5)
-          previous = Enum.at(older, 5)
-
-          if length(group) < @max_members and is_integer(t) and is_integer(start) and
-               is_integer(previous) and t >= previous and t - start <= 2_000_000 and
-               compatible?.(older, row), do: [[row | group] | rest], else: [[row] | groups]
+          extend_group(group, row, compatible?, rest, groups)
 
         [] ->
           [[row]]
@@ -171,8 +163,7 @@ defmodule Jarvis.Core.WorkingContext do
       "interval" => interval,
       "members" => Enum.map(members, &Enum.at(&1, 1)),
       "policy" => "source-resource-segment-v2",
-      "coverage" =>
-        if(gap? or omitted > 0 or is_nil(interval), do: "partial", else: "observed_members"),
+      "coverage" => episode_coverage(gap?, omitted, interval),
       "omitted" => omitted
     }
   end
@@ -203,9 +194,7 @@ defmodule Jarvis.Core.WorkingContext do
 
           size = byte_size(JSON.encode!(row))
 
-          if used + size <= @max_bytes - 8192,
-            do: {[{row, entry} | acc], used + size},
-            else: {acc, used}
+          fit_entry(used, size, row, entry, acc)
         else
           {acc, used}
         end
@@ -410,4 +399,26 @@ defmodule Jarvis.Core.WorkingContext do
   end
 
   defp hash(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
+  defp extend_group(group, row, compatible?, rest, groups) do
+    older = hd(group)
+    oldest = List.last(group)
+    t = Enum.at(row, 5)
+    start = Enum.at(oldest, 5)
+    previous = Enum.at(older, 5)
+
+    if length(group) < @max_members and is_integer(t) and is_integer(start) and
+         is_integer(previous) and t >= previous and t - start <= 2_000_000 and
+         compatible?.(older, row), do: [[row | group] | rest], else: [[row] | groups]
+  end
+
+  defp episode_coverage(gap?, omitted, interval) do
+    if(gap? or omitted > 0 or is_nil(interval), do: "partial", else: "observed_members")
+  end
+
+  defp fit_entry(used, size, row, entry, acc) do
+    if used + size <= @max_bytes - 8192,
+      do: {[{row, entry} | acc], used + size},
+      else: {acc, used}
+  end
 end

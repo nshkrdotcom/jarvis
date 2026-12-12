@@ -48,7 +48,7 @@ defmodule Jarvis.Core.WorldModel.TaskQuestions do
       Enum.zip(selected, decorated)
       |> Enum.map_reduce([], fn {{_, basis, revisions, original}, question}, acc ->
         {view, rows} =
-          detail(ledger, project, task, question, basis, revisions, original, acquired, plans)
+          detail(ledger, project, task, question, {basis, revisions, original}, acquired, plans)
 
         {view, rows ++ acc}
       end)
@@ -120,7 +120,7 @@ defmodule Jarvis.Core.WorldModel.TaskQuestions do
   defp task_id(row), do: get_in(row || %{}, ~w(data task_context task id))
   defp task_revision(row), do: get_in(row, ~w(data task_context task revision))
 
-  defp detail(ledger, project, task, q, basis, revisions, original, acquired, plans) do
+  defp detail(ledger, project, task, q, {basis, revisions, original}, acquired, plans) do
     links =
       q["acquired_evidence"]
       |> Enum.filter(&(task_id(acquired[&1["evidence_id"]]) == task["id"]))

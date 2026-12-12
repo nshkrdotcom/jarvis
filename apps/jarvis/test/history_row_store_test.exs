@@ -14,9 +14,8 @@ defmodule Jarvis.HistoryRowStoreTest do
     "conflicted" => 0
   }
 
-  setup do
-    dir = Path.join(System.tmp_dir!(), "jarvis-row-store-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(dir)
+  @moduletag :tmp_dir
+  setup %{tmp_dir: dir} do
     on_exit(fn -> File.rm_rf!(dir) end)
     %{path: Path.join(dir, "profile.sqlite3")}
   end
@@ -199,35 +198,6 @@ defmodule Jarvis.HistoryRowStoreTest do
     {Knowledge.settle(running, context["id"], "accepted", result, @now + 101), context}
   end
 
-  # Populate the exact previous D025 physical envelope and inline row payloads.
-  defp row_v1(db, data) do
-    header = %{
-      "format" => "jarvis_history_rows_v1",
-      "ledger" => Map.drop(data, ~w(work_samples world_knowledge)),
-      "work_order" => Enum.map(data["work_samples"], & &1["id"]),
-      "interpretation_ids" => Enum.sort(Map.keys(data["world_knowledge"]))
-    }
-
-    for {kind, rows} <- [
-          {"work", data["work_samples"]},
-          {"interpretation", Map.values(data["world_knowledge"])}
-        ],
-        row <- rows do
-      assert :done =
-               one(
-                 db,
-                 "INSERT INTO jarvis_history_rows(kind,id,project_id,payload) VALUES (?,?,?,?)",
-                 [kind, row["id"], row["project_id"], JSON.encode!(row)]
-               )
-    end
-
-    assert :done =
-             one(db, "UPDATE jarvis_ledger SET revision=?,payload=?", [
-               data["revision"],
-               JSON.encode!(header)
-             ])
-  end
-
   defp physical_interpretation(db, id) do
     assert {:row, [payload]} =
              one(
@@ -239,19 +209,19 @@ defmodule Jarvis.HistoryRowStoreTest do
     JSON.decode!(payload)
   end
 
-  test "D025 rows migrate losslessly to exact references with mixed contexts and rollback", %{
-    path: path
-  } do
+  test "mixed contexts round trip through exact references and failed header updates roll back",
+       %{
+         path: path
+       } do
     {data, context} = mixed_fixture()
     initial = Ledger.bump(data)
     assert Ledger.valid?(initial)
     assert {:ok, db} = SQLite.open(path)
 
     try do
-      row_v1(db, initial)
+      assert {:ok, ^db} = SQLite.save(db, 0, initial)
       assert {:ok, ^initial} = SQLite.load(db)
-      inline = initial["world_knowledge"][context["id"]]
-      assert physical_interpretation(db, context["id"]) == inline
+      stored = physical_interpretation(db, context["id"])
 
       assert :ok =
                SQL.execute(
@@ -261,7 +231,7 @@ defmodule Jarvis.HistoryRowStoreTest do
 
       next = Ledger.bump(initial)
       assert {:error, :store_write_failed} = SQLite.save(db, initial["revision"], initial, next)
-      assert physical_interpretation(db, context["id"]) == inline
+      assert physical_interpretation(db, context["id"]) == stored
       assert {:ok, ^initial} = SQLite.load(db)
 
       assert :ok =
@@ -452,10 +422,15 @@ defmodule Jarvis.HistoryRowStoreTest do
     assert History.valid_summary_context?(context)
   end
 
-  test "legacy migration is atomic, exact and downgrade fails closed", %{path: path} do
-    initial = fixture(4) |> Ledger.bump()
-    assert Ledger.valid?(initial)
-    legacy(path, initial)
+  test "refuses a previous inline database without changing the file", %{path: path} do
+    legacy(path, Ledger.bump(fixture(4)))
+    before = File.read!(path)
+    assert {:error, :store_initialization_failed} = SQLite.open(path)
+    assert File.read!(path) == before
+  end
+
+  test "the first commit publishes rows and header together", %{path: path} do
+    initial = Ledger.new()
     assert {:ok, db} = SQLite.open(path)
 
     try do
@@ -468,7 +443,7 @@ defmodule Jarvis.HistoryRowStoreTest do
                  "CREATE TRIGGER fail_header BEFORE UPDATE ON jarvis_ledger BEGIN SELECT RAISE(ABORT,'fixture'); END"
                )
 
-      next = Ledger.bump(initial)
+      next = Ledger.bump(fixture(4))
       assert {:error, :store_write_failed} = SQLite.save(db, initial["revision"], initial, next)
       assert {:ok, ^initial} = SQLite.load(db)
       assert {:row, [0]} = one(db, "SELECT COUNT(*) FROM jarvis_history_rows")
@@ -493,7 +468,7 @@ defmodule Jarvis.HistoryRowStoreTest do
 
     try do
       assert {:ok, restored} = SQLite.load(db)
-      assert restored == Ledger.bump(initial)
+      assert restored == Ledger.bump(fixture(4))
     after
       SQLite.close(db)
     end

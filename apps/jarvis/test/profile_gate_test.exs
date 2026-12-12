@@ -163,24 +163,16 @@ defmodule Jarvis.ProfileGateTest do
       view = fn -> as_pid(session, fn -> Jarvis.live_view(gate, handle) end) end
 
       assert {:ok, %{relation: unquote(expected), completion: :unknown, model: status}} =
-               await(view, 150)
+               Jarvis.TestEvents.after_event(gate, [:jarvis, :live, :settled], fn ->
+                 case view.() do
+                   {:ok, %{model: :pending}} -> :wait
+                   result -> {:done, result}
+                 end
+               end)
 
       assert status == if(unquote(expected) == :unresolved, do: :unsupported, else: :accepted)
       assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
       assert {:error, :denied} = view.()
-    end
-  end
-
-  defp await(_, 0), do: flunk("live interpretation did not settle")
-
-  defp await(view, n) do
-    case view.() do
-      {:ok, %{model: :pending}} ->
-        Process.sleep(5)
-        await(view, n - 1)
-
-      value ->
-        value
     end
   end
 end

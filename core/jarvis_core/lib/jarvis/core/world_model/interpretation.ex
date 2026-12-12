@@ -227,9 +227,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
       case previous_reason do
         reason
         when reason in ~w(invalid_interpretation_reference invalid_interpretation_anchor invalid_interpretation_comparison) ->
-          if working_comparison?(context),
-            do: comparison_prompt(context, reason),
-            else: citation_retry_prompt(context, reason)
+          summary_prompt(context, reason)
 
         "invalid_interpretation_text" ->
           base <>
@@ -353,27 +351,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
         row = e |> Map.take(~w(kind observed_at_ms data)) |> Map.put("ref", "e#{n}")
 
         row =
-          if context["purpose"] == "interpret_work" do
-            # Original evidence stays intact in the retained context. Opaque
-            # identifiers are unnecessary for the model's semantic reading.
-            row
-            |> Map.put("role", work_role(context, n))
-            |> Map.update!("data", fn data ->
-              projected =
-                Map.take(data, ~w(label text representation complete coverage application scan))
-
-              anchor = get_in(context, ["evidence", Access.at(0), "data"])
-
-              if n > 1 and is_binary(data["commit"]) and data["commit"] == anchor["commit"] and
-                   is_map(anchor["coverage"]) and Map.has_key?(anchor["coverage"], "offset") do
-                Map.put(projected, "same_commit_as_anchor", true)
-              else
-                projected
-              end
-            end)
-          else
-            row
-          end
+          projected_evidence(context, row, n)
 
         if context["purpose"] == "summarize_history" and
              e["kind"] in ~w(resource_focus resource_revision resource_excerpt) do
@@ -520,13 +498,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
       end
 
     {shape, citations} =
-      cond do
-        is_binary(raw) and byte_size(raw) <= 128 -> {:string, String.split(raw, ",")}
-        is_binary(raw) -> {:oversize, []}
-        is_list(raw) -> {:array, []}
-        is_nil(raw) -> {:missing, []}
-        true -> {:other, []}
-      end
+      citation_shape(raw)
 
     valid = Enum.filter(citations, &(&1 in refs)) |> Enum.uniq()
     groups = summary_groups(context, previous_reason)
@@ -604,10 +576,7 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
       not Contract.text?(item["text"], 512) or String.trim(item["text"]) == "" ->
         {:error, :invalid_interpretation_text}
 
-      not is_list(citations) or length(citations) not in 1..map_size(refs) or
-        Enum.uniq(citations) != citations or
-        not Enum.all?(citations, &Map.has_key?(refs, &1)) or
-          Enum.sort(citations) != citations ->
+      invalid_citations?(citations, refs) ->
         {:error, :invalid_interpretation_reference}
 
       true ->
@@ -635,5 +604,56 @@ defmodule Jarvis.Core.WorldModel.Interpretation do
       is_list(item["evidence_ids"]) and length(item["evidence_ids"]) in 1..length(ids) and
       Enum.uniq(item["evidence_ids"]) == item["evidence_ids"] and
       Enum.all?(item["evidence_ids"], &(&1 in ids))
+  end
+
+  defp summary_prompt(context, reason) do
+    if working_comparison?(context),
+      do: comparison_prompt(context, reason),
+      else: citation_retry_prompt(context, reason)
+  end
+
+  defp project_input(n, data, anchor, projected) do
+    if n > 1 and is_binary(data["commit"]) and data["commit"] == anchor["commit"] and
+         is_map(anchor["coverage"]) and Map.has_key?(anchor["coverage"], "offset") do
+      Map.put(projected, "same_commit_as_anchor", true)
+    else
+      projected
+    end
+  end
+
+  defp citation_shape(raw) do
+    cond do
+      is_binary(raw) and byte_size(raw) <= 128 -> {:string, String.split(raw, ",")}
+      is_binary(raw) -> {:oversize, []}
+      is_list(raw) -> {:array, []}
+      is_nil(raw) -> {:missing, []}
+      true -> {:other, []}
+    end
+  end
+
+  defp invalid_citations?(citations, refs) do
+    not is_list(citations) or length(citations) not in 1..map_size(refs) or
+      Enum.uniq(citations) != citations or
+      not Enum.all?(citations, &Map.has_key?(refs, &1)) or
+      Enum.sort(citations) != citations
+  end
+
+  defp projected_evidence(context, row, n) do
+    if context["purpose"] == "interpret_work" do
+      # Original evidence stays intact in the retained context. Opaque
+      # identifiers are unnecessary for the model's semantic reading.
+      row
+      |> Map.put("role", work_role(context, n))
+      |> Map.update!("data", fn data ->
+        projected =
+          Map.take(data, ~w(label text representation complete coverage application scan))
+
+        anchor = get_in(context, ["evidence", Access.at(0), "data"])
+
+        project_input(n, data, anchor, projected)
+      end)
+    else
+      row
+    end
   end
 end

@@ -43,49 +43,8 @@ defmodule Jarvis.Core.Ledger do
     |> HistorySchedule.normalize()
   end
 
-  # Existing schema-1 profiles migrate additively at the next atomic commit.
-  def normalize(data) when is_map(data),
-    do:
-      data
-      |> Map.put_new("review_sessions", %{})
-      |> Map.put_new("managed_read_serial", 0)
-      |> Knowledge.normalize()
-      |> Intent.normalize()
-      |> Resources.normalize()
-      |> ResourceHistory.normalize()
-      |> Planning.normalize()
-      |> Acquisition.normalize()
-      |> HistorySchedule.normalize()
-
-  def normalize(data), do: data
-
   def valid?(data) do
-    data = normalize(data)
-
-    Contract.keys?(
-      data,
-      @collections ++
-        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history work_samples checkout_frontiers checkout_progress checkout_reconciliations checkout_older checkout_workspace checkout_investigations archive_counts archive_refs memory_corrections intent resources resource_history managed_read_serial task_plans acquisition_plans history_schedules)
-    ) and
-      data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
-      Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and
-      ResourceHistory.valid?(data) and Planning.valid?(data) and Acquisition.valid?(data) and
-      HistorySchedule.valid?(data) and
-      (data["managed_read_serial"] === 0 or Contract.sequence?(data["managed_read_serial"])) and
-      is_integer(data["revision"]) and data["revision"] >= 0 and
-      Enum.all?(@collections, fn k ->
-        is_map(data[k]) and not is_struct(data[k]) and map_size(data[k]) <= @max_jobs
-      end) and
-      is_list(data["episodes"]) and length(data["episodes"]) <= 256 and
-      is_map(data["open_focus"]) and map_size(data["open_focus"]) <= 32 and
-      Enum.all?(data["open_focus"], fn {source, row} ->
-        Contract.id?(source) and valid_episode?(row)
-      end) and
-      (is_nil(data["profile"]) or Contract.id?(data["profile"])) and
-      Enum.all?(data["jobs"], fn {id, row} ->
-        not is_map(row) or row["managed_read"] != true or
-          (managed_id?(id) and managed_serial(id) <= data["managed_read_serial"])
-      end) and
+    valid_jobs?(data) and
       Enum.all?(@collections, fn collection ->
         Enum.all?(data[collection], fn {id, row} ->
           Contract.id?(id) and is_map(row) and not is_struct(row) and
@@ -127,9 +86,7 @@ defmodule Jarvis.Core.Ledger do
     do:
       row["id"] == id and Contract.id?(row["digest"]) and is_binary(row["status"]) and
         (row["status"] == "deleted" or Contract.id?(row["project_id"])) and
-        (not Map.has_key?(row, "managed_read") or
-           (row["managed_read"] == true and managed_id?(id) and
-              (row["type"] in ~w(resource.read project.scan) or row["status"] == "deleted"))) and
+        valid_managed_read?(row, id) and
         (not Map.has_key?(row, "question_ref") or valid_question_ref?(row["question_ref"]))
 
   defp valid_row?("receipts", id, row),
@@ -306,8 +263,6 @@ defmodule Jarvis.Core.Ledger do
   end
 
   def recover(data, now, episode_limit \\ 64) do
-    data = normalize(data)
-
     interrupted =
       data["open_focus"] |> Map.values() |> Enum.map(&Map.put(&1, "reason", "incomplete"))
 
@@ -460,5 +415,50 @@ defmodule Jarvis.Core.Ledger do
       "last_episode" => Enum.max_by(episodes, & &1["ended_at_ms"], fn -> nil end),
       "reminders" => Enum.sort_by(reminders, &{&1["due_at_ms"], &1["id"]}) |> Enum.take(16)
     }
+  end
+
+  defp valid_collections?(data) do
+    valid_keys?(data) and
+      HistorySchedule.valid?(data) and
+      (data["managed_read_serial"] === 0 or Contract.sequence?(data["managed_read_serial"])) and
+      is_integer(data["revision"]) and data["revision"] >= 0 and
+      Enum.all?(@collections, fn k ->
+        is_map(data[k]) and not is_struct(data[k]) and map_size(data[k]) <= @max_jobs
+      end)
+  end
+
+  defp valid_managed_read?(row, id) do
+    not Map.has_key?(row, "managed_read") or
+      (row["managed_read"] == true and managed_id?(id) and
+         (row["type"] in ~w(resource.read project.scan) or row["status"] == "deleted"))
+  end
+
+  defp valid_metadata?(data) do
+    valid_collections?(data) and
+      is_list(data["episodes"]) and length(data["episodes"]) <= 256 and
+      is_map(data["open_focus"]) and map_size(data["open_focus"]) <= 32 and
+      Enum.all?(data["open_focus"], fn {source, row} ->
+        Contract.id?(source) and valid_episode?(row)
+      end) and
+      (is_nil(data["profile"]) or Contract.id?(data["profile"]))
+  end
+
+  defp valid_keys?(data) do
+    Contract.keys?(
+      data,
+      @collections ++
+        ~w(schema revision episodes open_focus profile review_sessions world_knowledge scan_history work_samples checkout_frontiers checkout_progress checkout_reconciliations checkout_older checkout_workspace checkout_investigations archive_counts archive_refs memory_corrections intent resources resource_history managed_read_serial task_plans acquisition_plans history_schedules)
+    ) and
+      data["schema"] == 1 and Jarvis.Core.Review.valid?(data["review_sessions"]) and
+      Knowledge.valid?(data) and Intent.valid?(data) and Resources.valid?(data) and
+      ResourceHistory.valid?(data) and Planning.valid?(data) and Acquisition.valid?(data)
+  end
+
+  defp valid_jobs?(data) do
+    valid_metadata?(data) and
+      Enum.all?(data["jobs"], fn {id, row} ->
+        not is_map(row) or row["managed_read"] != true or
+          (managed_id?(id) and managed_serial(id) <= data["managed_read_serial"])
+      end)
   end
 end

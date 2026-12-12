@@ -68,11 +68,7 @@ defmodule Jarvis.Journal.Retention do
             :error -> clock(p, deadline)
           end
 
-        case result do
-          {:ok, cut} when cut < deadline -> :visible
-          {:ok, _} -> :expired
-          _ -> :clock_uncertain
-        end
+        deadline_visibility(result, deadline)
     end
   end
 
@@ -92,9 +88,7 @@ defmodule Jarvis.Journal.Retention do
         {:ok, cut} ->
           roots = Enum.map(query(p.db, "retention_due", [scope, cut]), &hd/1)
 
-          if roots == [],
-            do: :idle,
-            else: Jarvis.Journal.Restriction.withdraw(p.db, scope, roots, :expired)
+          expire_roots(roots, p, scope)
 
         _ ->
           :idle
@@ -104,4 +98,18 @@ defmodule Jarvis.Journal.Retention do
 
   defp clock(%{expiry_clock: clock}, deadline) when is_function(clock, 1), do: clock.(deadline)
   defp clock(_, _), do: {:error, :clock_uncertain}
+
+  defp deadline_visibility(result, deadline) do
+    case result do
+      {:ok, cut} when cut < deadline -> :visible
+      {:ok, _} -> :expired
+      _ -> :clock_uncertain
+    end
+  end
+
+  defp expire_roots(roots, p, scope) do
+    if roots == [],
+      do: :idle,
+      else: Jarvis.Journal.Restriction.withdraw(p.db, scope, roots, :expired)
+  end
 end

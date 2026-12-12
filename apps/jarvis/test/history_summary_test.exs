@@ -63,22 +63,8 @@ defmodule Jarvis.HistorySummaryTest do
 
   defp advance(clock), do: Agent.update(clock, &(&1 + 1_000))
 
-  defp wait(fun, attempts \\ 300)
-  defp wait(_, 0), do: flunk("history summary fixture did not settle")
-
-  defp wait(fun, attempts) do
-    case fun.() do
-      {:done, value} ->
-        value
-
-      :wait ->
-        Process.sleep(10)
-        wait(fun, attempts - 1)
-    end
-  end
-
   defp summary(server, id) do
-    wait(fn ->
+    Jarvis.TestEvents.commit(server, fn ->
       case Jarvis.history_summary(server, "work", id) do
         {:ok, %{"status" => "running"}} -> :wait
         {:ok, record} -> {:done, record}
@@ -238,7 +224,7 @@ defmodule Jarvis.HistorySummaryTest do
       assert {:ok, %{status: :accepted}} =
                Jarvis.confirm(server, preview.operation_id, preview.digest)
 
-      wait(fn ->
+      Jarvis.TestEvents.commit(server, fn ->
         case Jarvis.job(server, preview.operation_id) do
           {:ok, %{job: %{"status" => "verified"}}} -> {:done, :ok}
           _ -> :wait

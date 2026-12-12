@@ -21,12 +21,7 @@ defmodule Jarvis.Core.WorldModel.Resources do
         valid_row?(row) and row["id"] == id and
           Map.has_key?(ledger["projects"], row["project_id"]) and
           (is_nil(row["excerpt"]) or
-             (valid_evidence?(row["excerpt"]) and
-                row["excerpt"]["record_id"] == id and
-                row["excerpt"]["project_id"] == row["project_id"] and
-                row["excerpt"]["data"]["revision"] == row["revision"] and
-                row["excerpt"]["data"]["label"] == row["label"] and
-                row["excerpt"]["data"]["kind"] == row["kind"] and
+             (valid_excerpt?(row, id) and
                 valid_operation?(ledger, row)))
       end)
   end
@@ -180,16 +175,7 @@ defmodule Jarvis.Core.WorldModel.Resources do
           ledger
           |> update_in(["resources"], &Map.delete(&1, id))
           |> update_in(["jobs"], fn jobs ->
-            Map.new(jobs, fn {job_id, job} ->
-              if job["project_id"] == project and
-                   get_in(job, ["resource_ref", "resource_id"]) == id do
-                {job_id,
-                 Map.take(job, ~w(id digest intent status managed_read))
-                 |> Map.put("status", "deleted")}
-              else
-                {job_id, job}
-              end
-            end)
+            retire_resource_jobs(jobs, project, id)
           end)
 
         {:ok, next, nil}
@@ -269,11 +255,7 @@ defmodule Jarvis.Core.WorldModel.Resources do
         id = job["world_question"]
 
         if MapSet.member?(ids, id) do
-          Map.update(acc, id, job, fn previous ->
-            if {job["created_at_ms"], job["id"]} > {previous["created_at_ms"], previous["id"]},
-              do: job,
-              else: previous
-          end)
+          keep_latest_job(acc, id, job)
         else
           acc
         end
@@ -306,5 +288,35 @@ defmodule Jarvis.Core.WorldModel.Resources do
       "last_operation_id" => if(attempt, do: attempt["id"], else: nil),
       "resolution_evidence_ids" => if(row["excerpt"], do: [row["excerpt"]["id"]], else: [])
     }
+  end
+
+  defp valid_excerpt?(row, id) do
+    valid_evidence?(row["excerpt"]) and
+      row["excerpt"]["record_id"] == id and
+      row["excerpt"]["project_id"] == row["project_id"] and
+      row["excerpt"]["data"]["revision"] == row["revision"] and
+      row["excerpt"]["data"]["label"] == row["label"] and
+      row["excerpt"]["data"]["kind"] == row["kind"]
+  end
+
+  defp retire_resource_jobs(jobs, project, id) do
+    Map.new(jobs, fn {job_id, job} ->
+      if job["project_id"] == project and
+           get_in(job, ["resource_ref", "resource_id"]) == id do
+        {job_id,
+         Map.take(job, ~w(id digest intent status managed_read))
+         |> Map.put("status", "deleted")}
+      else
+        {job_id, job}
+      end
+    end)
+  end
+
+  defp keep_latest_job(acc, id, job) do
+    Map.update(acc, id, job, fn previous ->
+      if {job["created_at_ms"], job["id"]} > {previous["created_at_ms"], previous["id"]},
+        do: job,
+        else: previous
+    end)
   end
 end

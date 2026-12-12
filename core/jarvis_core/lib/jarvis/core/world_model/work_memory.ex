@@ -138,7 +138,7 @@ defmodule Jarvis.Core.WorldModel.WorkMemory do
       active =
         case workspace do
           %{"complete" => true, "resources" => resources} ->
-            if resource in resources, do: "changed", else: "not_observed_changed"
+            resource_status(resource, resources)
 
           _ ->
             "unknown"
@@ -184,13 +184,7 @@ defmodule Jarvis.Core.WorldModel.WorkMemory do
     # Preserve a chronology, including a prior observation of a relevant
     # resource; do not let many pages of one commit monopolize recall.
     {selected, _} =
-      Enum.reduce(rows, {[], %{}}, fn row, {acc, counts} ->
-        group = {row["project_id"], row["data"]["commit"] || row["data"]["label"]}
-
-        if length(acc) < 7 and Map.get(counts, group, 0) < 3,
-          do: {acc ++ [row], Map.update(counts, group, 1, &(&1 + 1))},
-          else: {acc, counts}
-      end)
+      diversify(rows)
 
     selected
     |> Enum.with_index(1)
@@ -340,22 +334,12 @@ defmodule Jarvis.Core.WorldModel.WorkMemory do
     duplicates = length(refs) - length(Enum.uniq(refs))
 
     group_allowed =
-      refs != [] and unknown == 0 and duplicates == 0 and
-        length(refs) <= length(allowed) and (shape == :array or (shape == :string and ordered))
+      valid_group?(refs, unknown, duplicates, allowed, shape, ordered)
 
     text_valid = Contract.text?(text, 3000) and String.trim(text) != ""
 
     check =
-      cond do
-        not Contract.keys?(data, ~w(answer evidence_refs)) -> :invalid_answer_shape
-        not text_valid -> :invalid_answer_text
-        shape not in [:string, :array] -> :invalid_citation_shape
-        refs == [] -> :empty_citations
-        unknown > 0 -> :unknown_citations
-        duplicates > 0 -> :duplicate_citations
-        not group_allowed -> :invalid_citation_group
-        true -> :ok
-      end
+      classify_answer(data, text_valid, shape, refs, unknown, duplicates, group_allowed)
 
     metadata = %{
       check: check,
@@ -440,4 +424,36 @@ defmodule Jarvis.Core.WorldModel.WorkMemory do
         row,
         ~w(ref id project_id observed_at_ms label representation commit complete interpretation_id verification)
       )
+
+  defp resource_status(resource, resources) do
+    if resource in resources, do: "changed", else: "not_observed_changed"
+  end
+
+  defp diversify(rows) do
+    Enum.reduce(rows, {[], %{}}, fn row, {acc, counts} ->
+      group = {row["project_id"], row["data"]["commit"] || row["data"]["label"]}
+
+      if length(acc) < 7 and Map.get(counts, group, 0) < 3,
+        do: {acc ++ [row], Map.update(counts, group, 1, &(&1 + 1))},
+        else: {acc, counts}
+    end)
+  end
+
+  defp classify_answer(data, text_valid, shape, refs, unknown, duplicates, group_allowed) do
+    cond do
+      not Contract.keys?(data, ~w(answer evidence_refs)) -> :invalid_answer_shape
+      not text_valid -> :invalid_answer_text
+      shape not in [:string, :array] -> :invalid_citation_shape
+      refs == [] -> :empty_citations
+      unknown > 0 -> :unknown_citations
+      duplicates > 0 -> :duplicate_citations
+      not group_allowed -> :invalid_citation_group
+      true -> :ok
+    end
+  end
+
+  defp valid_group?(refs, unknown, duplicates, allowed, shape, ordered) do
+    refs != [] and unknown == 0 and duplicates == 0 and
+      length(refs) <= length(allowed) and (shape == :array or (shape == :string and ordered))
+  end
 end

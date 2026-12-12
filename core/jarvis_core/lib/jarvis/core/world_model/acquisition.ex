@@ -202,11 +202,7 @@ defmodule Jarvis.Core.WorldModel.Acquisition do
     question = user_id(project, id)
 
     update_in(ledger, ["jobs"], fn jobs ->
-      Map.new(jobs, fn {key, job} ->
-        if job["project_id"] == project and get_in(job, ["question_ref", "id"]) == question,
-          do: {key, Map.delete(job, "question_ref")},
-          else: {key, job}
-      end)
+      retire_question_jobs(jobs, project, question)
     end)
   end
 
@@ -268,7 +264,7 @@ defmodule Jarvis.Core.WorldModel.Acquisition do
             |> Map.put("acquired_evidence", links)
             |> Map.put(
               "last_acquisition",
-              if(last, do: Map.take(last, ~w(id status resource_ref question_ref)), else: nil)
+              question_attempt(last)
             )
           else
             question
@@ -278,5 +274,17 @@ defmodule Jarvis.Core.WorldModel.Acquisition do
       end)
 
     {questions, Enum.uniq_by(evidence, & &1["id"])}
+  end
+
+  defp retire_question_jobs(jobs, project, question) do
+    Map.new(jobs, fn {key, job} ->
+      if job["project_id"] == project and get_in(job, ["question_ref", "id"]) == question,
+        do: {key, Map.delete(job, "question_ref")},
+        else: {key, job}
+    end)
+  end
+
+  defp question_attempt(last) do
+    if(last, do: Map.take(last, ~w(id status resource_ref question_ref)), else: nil)
   end
 end

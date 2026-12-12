@@ -7,7 +7,7 @@ defmodule Jarvis.Cognition.Hindsight do
   def execute(key, config, job) do
     with true <- byte_size(key) in 32..256 and Regex.match?(~r/\A[A-Za-z0-9_.-]+\z/, key),
          request = fn method, path, body ->
-           if config.permit.(), do: request(key, method, path, body), else: {:error, :denied}
+           authorized_request(config, key, method, path, body)
          end,
          :ok <- probe(request, config.openapi) do
       case job do
@@ -71,20 +71,7 @@ defmodule Jarvis.Cognition.Hindsight do
             "operation_id" => op
           }
 
-          case object(request.(:post, root <> "/memories", body)) do
-            {:ok, code,
-             %{"success" => true, "bank_id" => ^bank, "items_count" => 1, "operation_id" => ^op}}
-            when code in [200, 202] ->
-              if poll(request, root, bank, op) == :completed,
-                do: verify_document(request, root, job),
-                else: :pending
-
-            {:ok, 409, _} ->
-              :conflict
-
-            _ ->
-              :unknown
-          end
+          publish_memory(request, root, body, bank, op, job)
 
         :conflict ->
           :conflict
@@ -117,11 +104,7 @@ defmodule Jarvis.Cognition.Hindsight do
 
       {:ok, 200, %{"operation_id" => ^op, "bank_id" => ^bank, "status" => status} = row} ->
         if Map.get(row, "child_operations", []) == [] do
-          case status do
-            "completed" -> :completed
-            s when s in ["pending", "processing"] -> :pending
-            _ -> :conflict
-          end
+          poll_outcome(status)
         else
           :conflict
         end
@@ -242,6 +225,35 @@ defmodule Jarvis.Cognition.Hindsight do
       {:cont, {request, %{response | body: bytes <> chunk}}}
     else
       {:halt, {request, %{response | body: :limit}}}
+    end
+  end
+
+  defp authorized_request(config, key, method, path, body) do
+    if config.permit.(), do: request(key, method, path, body), else: {:error, :denied}
+  end
+
+  defp publish_memory(request, root, body, bank, op, job) do
+    case object(request.(:post, root <> "/memories", body)) do
+      {:ok, code,
+       %{"success" => true, "bank_id" => ^bank, "items_count" => 1, "operation_id" => ^op}}
+      when code in [200, 202] ->
+        if poll(request, root, bank, op) == :completed,
+          do: verify_document(request, root, job),
+          else: :pending
+
+      {:ok, 409, _} ->
+        :conflict
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defp poll_outcome(status) do
+    case status do
+      "completed" -> :completed
+      s when s in ["pending", "processing"] -> :pending
+      _ -> :conflict
     end
   end
 end

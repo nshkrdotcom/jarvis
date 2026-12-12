@@ -39,12 +39,7 @@ defmodule Jarvis.Core.WorldModel.Resumption do
     plan_ref = Enum.find(plan_records, &(&1["kind"] == "task_plan"))
 
     plan_view =
-      if plan do
-        plan
-        |> Map.take(~w(readiness waiting_for readiness_evidence_ids readiness_basis))
-        |> Map.put("evidence_id", plan_ref["id"])
-        |> Map.put("progress_evidence_ids", get_in(plan, ["progress", "evidence_ids"]) || [])
-      end
+      plan_summary(plan, plan_ref)
 
     episodes =
       ledger["episodes"]
@@ -177,5 +172,14 @@ defmodule Jarvis.Core.WorldModel.Resumption do
     }
 
     {view, [association, metadata] ++ List.wrap(excerpt)}
+  end
+
+  defp plan_summary(plan, plan_ref) do
+    if plan do
+      plan
+      |> Map.take(~w(readiness waiting_for readiness_evidence_ids readiness_basis))
+      |> Map.put("evidence_id", plan_ref["id"])
+      |> Map.put("progress_evidence_ids", get_in(plan, ["progress", "evidence_ids"]) || [])
+    end
   end
 end

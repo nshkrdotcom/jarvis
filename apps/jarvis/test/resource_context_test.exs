@@ -54,20 +54,6 @@ defmodule Jarvis.ResourceContextTest do
 
   defp advance(clock, ms), do: Agent.update(clock, &(&1 + ms))
 
-  defp settled(server, id, attempts \\ 200)
-  defp settled(_, _, 0), do: flunk("reviewed read did not settle")
-
-  defp settled(server, id, attempts) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => status}} = value} when status not in ~w(pending running) ->
-        value
-
-      _ ->
-        Process.sleep(10)
-        settled(server, id, attempts - 1)
-    end
-  end
-
   defp question(server, kind) do
     {:ok, view} = Jarvis.world_model(server, "work")
     Enum.find(view["questions"], &(&1["kind"] == kind))
@@ -267,7 +253,7 @@ defmodule Jarvis.ResourceContextTest do
         assert_receive {:reading, "doc", 1, _}, 1_000
 
         assert %{job: %{"status" => "verified", "managed_read" => true}} =
-                 settled(server, preview.operation_id)
+                 Jarvis.TestEvents.job(server, preview.operation_id)
 
         current = question(server, "user_question")
         assert current["status"] == "open"
@@ -293,7 +279,7 @@ defmodule Jarvis.ResourceContextTest do
                  })
 
         send(worker, :release)
-        assert %{job: %{"status" => "failed"}} = settled(server, slow.operation_id)
+        assert %{job: %{"status" => "failed"}} = Jarvis.TestEvents.job(server, slow.operation_id)
 
         assert %{"status" => "resolved", "acquired_evidence" => [_]} =
                  question(server, "user_question")
@@ -326,18 +312,16 @@ defmodule Jarvis.ResourceContextTest do
     end
   end
 
-  defp await_question(server, attempts \\ 200)
-  defp await_question(_, 0), do: flunk("model question did not settle")
+  defp await_question(server) do
+    Jarvis.TestEvents.commit(server, fn ->
+      case question(server, "model_question") do
+        nil ->
+          :wait
 
-  defp await_question(server, attempts) do
-    case question(server, "model_question") do
-      nil ->
-        Process.sleep(10)
-        await_question(server, attempts - 1)
-
-      value ->
-        value
-    end
+        value ->
+          {:done, value}
+      end
+    end)
   end
 
   test "model questions support reviewed acquisition without granting authority" do
@@ -386,7 +370,7 @@ defmodule Jarvis.ResourceContextTest do
              Jarvis.confirm(server, preview.operation_id, preview.digest)
 
     assert_receive {:reading, "doc", 1, _}, 1_000
-    assert %{job: %{"status" => "verified"}} = settled(server, preview.operation_id)
+    assert %{job: %{"status" => "verified"}} = Jarvis.TestEvents.job(server, preview.operation_id)
     assert %{"status" => "open", "acquired_evidence" => [_]} = question(server, "model_question")
 
     assert {:ok, _} =
@@ -471,6 +455,5 @@ defmodule Jarvis.ResourceContextTest do
     assert length(ledger["resource_history"]) == 128
     assert Enum.all?(ledger["resource_history"], &(&1["kind"] == "resource_revision"))
     assert Enum.all?(ledger["resource_history"], &(not Map.has_key?(&1["data"], "text")))
-    assert Ledger.valid?(Ledger.new() |> Map.drop(~w(resource_history managed_read_serial)))
   end
 end

@@ -107,9 +107,9 @@ defmodule Jarvis.Core.WorldModel do
     acquisition_plans = Acquisition.rows(ledger, project_id, limit)
     plan_evidence = Planning.evidence(ledger, project_id, task_plans)
     task_resume = Resumption.selected(ledger, project_id)
-    resume_evidence = if task_resume, do: task_resume["evidence"], else: []
+    resume_evidence = task_evidence(task_resume)
     task_questions = TaskQuestions.selected(ledger, project_id)
-    task_question_evidence = if task_questions, do: task_questions["evidence"], else: []
+    task_question_evidence = task_evidence(task_questions)
 
     task_steps =
       if task_resume, do: TaskSteps.build(ledger, project_id, task_resume, task_questions)
@@ -222,10 +222,9 @@ defmodule Jarvis.Core.WorldModel do
       "continuity_summaries" => summaries,
       "intent" => intent,
       "task_plans" => task_plans,
-      "task_resume" => if(task_resume, do: Map.delete(task_resume, "evidence"), else: nil),
-      "task_questions" =>
-        if(task_questions, do: Map.delete(task_questions, "evidence"), else: nil),
-      "task_steps" => if(task_steps, do: Map.delete(task_steps, "evidence"), else: nil),
+      "task_resume" => without_evidence(task_resume),
+      "task_questions" => without_evidence(task_questions),
+      "task_steps" => without_evidence(task_steps),
       "acquisition_plans" => acquisition_plans,
       "resources" => Enum.take(Resources.view(ledger, project_id), limit),
       "active_resources" => Graph.refs(active_resources),
@@ -641,4 +640,12 @@ defmodule Jarvis.Core.WorldModel do
        do: Graph.assertion(entity, "resource." <> kind, e["data"], "observed", "historical", [e])
 
   defp record_assertion(_, _), do: nil
+
+  defp without_evidence(value) do
+    if value, do: Map.delete(value, "evidence")
+  end
+
+  defp task_evidence(task) do
+    if task, do: task["evidence"], else: []
+  end
 end

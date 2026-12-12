@@ -207,13 +207,7 @@ defmodule Jarvis.Core.CognitiveProposal do
         Enum.any?(citations, fn ref ->
           entry = context.refs[ref]
 
-          entry.kind == "runner.case" and
-            match?(
-              %{"run" => run, "revision" => revision, "outcome" => outcome}
-              when is_binary(run) and is_binary(revision) and
-                     outcome in ["passed", "failed", "error"],
-              Map.get(entry, :fields, %{})
-            )
+          verified_runner?(entry)
         end)
 
       "abandon" ->
@@ -227,4 +221,14 @@ defmodule Jarvis.Core.CognitiveProposal do
   defp sufficient?("stage", _, _, _), do: false
   defp sufficient?("progress", _, _, _), do: false
   defp sufficient?(_, _, _, _), do: true
+
+  defp verified_runner?(entry) do
+    entry.kind == "runner.case" and
+      match?(
+        %{"run" => run, "revision" => revision, "outcome" => outcome}
+        when is_binary(run) and is_binary(revision) and
+               outcome in ["passed", "failed", "error"],
+        Map.get(entry, :fields, %{})
+      )
+  end
 end

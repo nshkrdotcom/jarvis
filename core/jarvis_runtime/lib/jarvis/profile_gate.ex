@@ -1,6 +1,9 @@
 defmodule Jarvis.ProfileGate do
   @moduledoc "Volatile instance authority. No payloads in reservations or queued view handles."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias Jarvis.{Capacity, Diagnostics, Intake, Journal, LivePacket, WorkQueue}
   alias Jarvis.Core.SourceItem
   alias Jarvis.Journal.{Evidence, Query, Tasks, Memory}
@@ -12,6 +15,7 @@ defmodule Jarvis.ProfileGate do
   @impl true
   def init(%{owner: owner, capability: <<_::256>> = cap, grants: grants} = options) do
     Process.flag(:sensitive, true)
+    Process.flag(:trap_exit, true)
     true = local?(owner)
 
     journal =
@@ -396,20 +400,7 @@ defmodule Jarvis.ProfileGate do
     case Enum.find(s.offers, fn {_, o} -> o.token == token and o.pid == pid end) do
       {stream, _} ->
         if Map.has_key?(s.journals, stream) do
-          if s.db_job || s.persistence_pending do
-            {:reply, {:error, :busy}, s}
-          else
-            lease = make_ref()
-            s = drop_stream(s, stream)
-            s = %{s | offers: Map.delete(s.offers, stream)}
-            p = s.journals[stream]
-
-            if authorized_retained?(s.grants[stream], p) do
-              {:defer, {:open, stream, pid, lease, s.binding}, fn -> Journal.handoff(p) end, s}
-            else
-              deny(s)
-            end
-          end
+          open_retained(s, stream, pid)
         else
           lease = make_ref()
           s = drop_stream(s, stream)
@@ -471,8 +462,8 @@ defmodule Jarvis.ProfileGate do
          } <-
            s.grants[stream],
          true <- authorized?(s.grants[stream], s, stream),
-         %{events: [%{context: {^scope, ^window, _}} | _] = events} <- packet,
-         true <- length(events) <= 128,
+         %{events: [%{context: {^scope, ^window, _}} | _] = events} when length(events) <= 128 <-
+           packet,
          true <- length(events) <= Map.get(spec, :items, 128),
          true <-
            is_integer(first) and first > 0 and first <= 9_223_372_036_854_775_807 - length(events),
@@ -485,7 +476,7 @@ defmodule Jarvis.ProfileGate do
       s = %{s | intake: Intake.release(held, id, self())}
 
       case live_ack(frontier, first, last, digest) do
-        :new -> publish_live(s, stream, frontier, first, last, digest, packet, result, t)
+        :new -> publish_live(s, stream, frontier, {first, last, digest}, packet, result, t)
         {:ok, receipt} -> {:reply, {:ok, %{receipt | next_seq: frontier.next_seq}}, s}
         {:error, _} = error -> {:reply, error, s}
       end
@@ -522,6 +513,7 @@ defmodule Jarvis.ProfileGate do
             timeout: nil
         }
 
+        :telemetry.execute([:jarvis, :live, :settled], %{}, %{instance: self()})
         {:reply, :ok, put_in(s.views[stream], entry)}
 
       _ ->
@@ -580,21 +572,7 @@ defmodule Jarvis.ProfileGate do
       end
 
     if sources != [] do
-      run = fn ->
-        Enum.reduce_while(sources, {:ok, []}, fn {_, p}, {:ok, acc} ->
-          case if(is_nil(query), do: Journal.history(p), else: Journal.search(p, query)) do
-            {:ok, rows} -> {:cont, {:ok, acc ++ rows}}
-            error -> {:halt, error}
-          end
-        end)
-        |> case do
-          {:ok, rows} ->
-            {:ok, rows |> Enum.sort_by(&{&1.occurred_us, &1.recorded_us}, :desc) |> Enum.take(8)}
-
-          error ->
-            error
-        end
-      end
+      run = fn -> read_histories(sources, query) end
 
       {:read, {:history, pid, key}, run, s}
     else
@@ -608,10 +586,9 @@ defmodule Jarvis.ProfileGate do
   defp dispatch(
          {:work_acquire, cap, kind, key},
          pid,
-         %{queue_cap: cap, phase: :armed, journal: p} = s,
+         %{queue_cap: cap, phase: :armed, journal: %{} = p} = s,
          _
-       )
-       when not is_nil(p) do
+       ) do
     scope = Enum.find(Evidence.scopes(p), &(WorkQueue.scope_key(&1) == key))
 
     cond do
@@ -629,7 +606,7 @@ defmodule Jarvis.ProfileGate do
       kind == :project and is_map(s.memory) ->
         acquire_work(s, :projection, kind, pid, scope)
 
-      kind == :project and is_nil(s.memory) ->
+      kind == :project ->
         {:reply, {:error, :disabled}, s}
 
       true ->
@@ -726,26 +703,7 @@ defmodule Jarvis.ProfileGate do
 
     if registered or action in [:returned, :uncertain, :release] do
       result =
-        case action do
-          :acquire ->
-            if read_key(s) == key,
-              do: Capacity.acquire(s.capacity, :model, worker, binding, :answer),
-              else: {:error, :denied}
-
-          :issued ->
-            if read_key(s) == key,
-              do: Capacity.phase(s.capacity, :model, worker, binding, :answer, :issued),
-              else: {:error, :denied}
-
-          phase when phase in [:returned, :uncertain] ->
-            Capacity.phase(s.capacity, :model, worker, binding, :answer, phase)
-
-          :release ->
-            Capacity.release(s.capacity, :model, worker, binding, :answer)
-
-          _ ->
-            {:error, :denied}
-        end
+        semantic_capacity(action, s, key, worker, binding)
 
       {:reply, result, s}
     else
@@ -754,45 +712,19 @@ defmodule Jarvis.ProfileGate do
   end
 
   defp dispatch(
-         {kind, scope, question, actor, nonce},
+         {kind, scope, question, <<_::binary-size(64)>> = actor, <<_::binary-size(32)>> = nonce},
          pid,
          %{principals: %{sessions: pid}, journal: %{}} = s,
          _
        )
        when kind in [:semantic_answer, :synthesize_answer] and is_binary(question) and
-              byte_size(question) in 1..1024 and is_binary(actor) and
-              byte_size(actor) == 64 and is_binary(nonce) and byte_size(nonce) == 32 do
+              byte_size(question) in 1..1024 do
     case read_key(s) do
       nil ->
         deny(s)
 
       key ->
-        {p, grants} = read_context(s)
-        gate = self()
-        memory = s.memory
-
-        run = fn ->
-          permit = fn ->
-            GenServer.call(gate, {:semantic_permit, key, nonce}) == :ok and
-              GenServer.call(pid, {:read_permit, nonce, actor}) == :ok
-          end
-
-          case kind do
-            :synthesize_answer ->
-              capacity = fn action ->
-                GenServer.call(gate, {:query_capacity, key, nonce, action})
-              end
-
-              Query.synthesize(p, scope, grants, question, permit, capacity)
-
-            :semantic_answer ->
-              if is_map(memory) and String.valid?(question) and permit.(),
-                do: Memory.recall(p, scope, grants, memory, question, permit),
-                else: Query.answer(p, scope, grants, question, %{memory: :unavailable})
-          end
-        end
-
-        {:read, {:semantic, pid, key, nonce}, run, s}
+        semantic_read(kind, scope, question, actor, nonce, pid, key, s)
     end
   end
 
@@ -951,7 +883,7 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp publish_live(s, stream, frontier, first, last, digest, packet, result, t) do
+  defp publish_live(s, stream, frontier, {first, last, digest}, packet, result, t) do
     handle = make_ref()
 
     entry = %{
@@ -988,9 +920,7 @@ defmodule Jarvis.ProfileGate do
     s = close(s)
 
     cond do
-      not newer or s.maintenance or s.persistence_pending or not is_nil(s.db_job) or
-        active_capacity?(s) or
-        map_size(s.discoveries) > 0 or map_size(s.readers) > 0 ->
+      arm_blocked?(newer, s) or map_size(s.readers) > 0 ->
         deny(s)
 
       is_nil(s.journal) ->
@@ -1012,18 +942,7 @@ defmodule Jarvis.ProfileGate do
       if next.journal do
         p = next.journal
 
-        case start_io(
-               next,
-               :wake_work,
-               fn ->
-                 Enum.each(Evidence.scopes(p), &WorkQueue.wake(p, &1))
-                 :ok
-               end,
-               nil
-             ) do
-          {:ok, job, n} -> put_in(n.readers[job.monitor], job)
-          _ -> next
-        end
+        resume_backlog(next, p)
       else
         next
       end
@@ -1077,29 +996,7 @@ defmodule Jarvis.ProfileGate do
         if health.model_busy or health.model_quarantined do
           {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
         else
-          case Task.Supervisor.start_child(s.tasks, run) do
-            {:ok, pid} ->
-              case Capacity.acquire(s.capacity, :model, pid, binding, :live) do
-                :ok ->
-                  send(pid, {:run, start})
-
-                  {s,
-                   %{
-                     entry
-                     | worker: pid,
-                       timeout: t + 20_000,
-                       wanted: nil,
-                       value: Map.put(entry.value, :model, :pending)
-                   }}
-
-                _ ->
-                  Process.exit(pid, :shutdown)
-                  {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
-              end
-
-            _ ->
-              {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
-          end
+          start_live_worker(s, run, binding, start, entry, t)
         end
 
       _ ->
@@ -1297,8 +1194,7 @@ defmodule Jarvis.ProfileGate do
 
   defp sweep(s, t) do
     s =
-      if s.persistence_pending || (s.deadline && t >= s.deadline) || !local?(s.owner) ||
-           Enum.any?(s.principals, fn {_, p} -> !local?(p) end), do: close(s), else: s
+      sweep_authority(s, t)
 
     s =
       Enum.reduce(s.leases, s, fn {stream, {pid, _}}, acc ->
@@ -1336,10 +1232,7 @@ defmodule Jarvis.ProfileGate do
     # Dropping a wake under pressure is safe: the durable cursor is intact.
     if scope && map_size(s.readers) < 3 &&
          not Enum.any?(s.readers, fn {_, j} -> j.action == {:wake_work, key} end) do
-      case start_io(s, {:wake_work, key}, fn -> WorkQueue.wake(p, scope) end, nil) do
-        {:ok, job, next} -> {:noreply, put_in(next.readers[job.monitor], job)}
-        _ -> {:noreply, s}
-      end
+      wake_scope(s, key, p, scope)
     else
       {:noreply, s}
     end
@@ -1397,17 +1290,178 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
+  def handle_info({:EXIT, pid, _}, s) when pid in [s.queue, s.tasks, s.io_tasks, s.capacity] do
+    {:stop, :service_lost, s}
+  end
+
   def handle_info(_, s), do: {:noreply, s}
 
   @impl true
   def terminate(_, s) do
     # A normal gate exit must not leave linked supervisors running against a
     # closed repository. Local authority has already been revoked.
-    Enum.each([s.queue, s.tasks, s.io_tasks], fn
-      pid when is_pid(pid) -> if Process.alive?(pid), do: Supervisor.stop(pid, :shutdown, 4_000)
-      _ -> :ok
-    end)
+    Enum.each([s.queue, s.tasks, s.io_tasks, s.capacity], &stop_service/1)
+  end
 
-    if Process.alive?(s.capacity), do: GenServer.stop(s.capacity, :normal)
+  defp stop_service(nil), do: :ok
+
+  defp stop_service(pid) do
+    GenServer.stop(pid, :shutdown, 4_000)
+  catch
+    :exit, {:noproc, _} -> :ok
+    :exit, {:timeout, _} -> Process.exit(pid, :kill)
+  end
+
+  defp open_retained(s, stream, pid) do
+    if s.db_job || s.persistence_pending do
+      {:reply, {:error, :busy}, s}
+    else
+      lease = make_ref()
+      s = drop_stream(s, stream)
+      s = %{s | offers: Map.delete(s.offers, stream)}
+      p = s.journals[stream]
+
+      handoff_retained(s, stream, p, pid, lease)
+    end
+  end
+
+  defp collect_history(query, p, acc) do
+    case if(is_nil(query), do: Journal.history(p), else: Journal.search(p, query)) do
+      {:ok, rows} -> {:cont, {:ok, acc ++ rows}}
+      error -> {:halt, error}
+    end
+  end
+
+  defp semantic_capacity(action, s, key, worker, binding) do
+    case action do
+      :acquire ->
+        if read_key(s) == key,
+          do: Capacity.acquire(s.capacity, :model, worker, binding, :answer),
+          else: {:error, :denied}
+
+      :issued ->
+        if read_key(s) == key,
+          do: Capacity.phase(s.capacity, :model, worker, binding, :answer, :issued),
+          else: {:error, :denied}
+
+      phase when phase in [:returned, :uncertain] ->
+        Capacity.phase(s.capacity, :model, worker, binding, :answer, phase)
+
+      :release ->
+        Capacity.release(s.capacity, :model, worker, binding, :answer)
+
+      _ ->
+        {:error, :denied}
+    end
+  end
+
+  defp recall_memory(memory, question, permit, p, scope, grants) do
+    if is_map(memory) and String.valid?(question) and permit.(),
+      do: Memory.recall(p, scope, grants, memory, question, permit),
+      else: Query.answer(p, scope, grants, question, %{memory: :unavailable})
+  end
+
+  defp arm_blocked?(newer, s) do
+    not newer or s.maintenance or s.persistence_pending or not is_nil(s.db_job) or
+      active_capacity?(s) or
+      map_size(s.discoveries) > 0
+  end
+
+  defp resume_backlog(next, p) do
+    case start_io(
+           next,
+           :wake_work,
+           fn ->
+             Enum.each(Evidence.scopes(p), &WorkQueue.wake(p, &1))
+             :ok
+           end,
+           nil
+         ) do
+      {:ok, job, n} -> put_in(n.readers[job.monitor], job)
+      _ -> next
+    end
+  end
+
+  defp start_live_worker(s, run, binding, start, entry, t) do
+    case Task.Supervisor.start_child(s.tasks, run) do
+      {:ok, pid} ->
+        case Capacity.acquire(s.capacity, :model, pid, binding, :live) do
+          :ok ->
+            send(pid, {:run, start})
+
+            {s,
+             %{
+               entry
+               | worker: pid,
+                 timeout: t + 20_000,
+                 wanted: nil,
+                 value: Map.put(entry.value, :model, :pending)
+             }}
+
+          _ ->
+            Process.exit(pid, :shutdown)
+            {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
+        end
+
+      _ ->
+        {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
+    end
+  end
+
+  defp sweep_authority(s, t) do
+    if s.persistence_pending || (s.deadline && t >= s.deadline) || !local?(s.owner) ||
+         Enum.any?(s.principals, fn {_, p} -> !local?(p) end), do: close(s), else: s
+  end
+
+  defp wake_scope(s, key, p, scope) do
+    case start_io(s, {:wake_work, key}, fn -> WorkQueue.wake(p, scope) end, nil) do
+      {:ok, job, next} -> {:noreply, put_in(next.readers[job.monitor], job)}
+      _ -> {:noreply, s}
+    end
+  end
+
+  defp read_histories(sources, query) do
+    Enum.reduce_while(sources, {:ok, []}, fn {_, p}, {:ok, acc} ->
+      collect_history(query, p, acc)
+    end)
+    |> case do
+      {:ok, rows} ->
+        {:ok, rows |> Enum.sort_by(&{&1.occurred_us, &1.recorded_us}, :desc) |> Enum.take(8)}
+
+      error ->
+        error
+    end
+  end
+
+  defp handoff_retained(s, stream, p, pid, lease) do
+    if authorized_retained?(s.grants[stream], p) do
+      {:defer, {:open, stream, pid, lease, s.binding}, fn -> Journal.handoff(p) end, s}
+    else
+      deny(s)
+    end
+  end
+
+  defp semantic_read(kind, scope, question, actor, nonce, pid, key, s) do
+    {p, grants} = read_context(s)
+    gate = self()
+    memory = s.memory
+
+    permit = fn ->
+      GenServer.call(gate, {:semantic_permit, key, nonce}) == :ok and
+        GenServer.call(pid, {:read_permit, nonce, actor}) == :ok
+    end
+
+    capacity = fn action -> GenServer.call(gate, {:query_capacity, key, nonce, action}) end
+
+    run =
+      case kind do
+        :synthesize_answer ->
+          fn -> Query.synthesize(p, scope, grants, question, permit, capacity) end
+
+        :semantic_answer ->
+          fn -> recall_memory(memory, question, permit, p, scope, grants) end
+      end
+
+    {:read, {:semantic, pid, key, nonce}, run, s}
   end
 end

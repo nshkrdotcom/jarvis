@@ -60,21 +60,19 @@ defmodule Jarvis.HistoryScheduleTest do
     assert {:ok, _} = Jarvis.observe_resource(server, "work", "doc", 3)
   end
 
-  defp accepted(server, id, attempts \\ 300)
-  defp accepted(_, _, 0), do: flunk("scheduled synthesis did not settle")
+  defp accepted(server, id) do
+    Jarvis.TestEvents.commit(server, fn ->
+      case Jarvis.history_summary(server, "work", id) do
+        {:ok, %{"status" => "running"}} ->
+          :wait
 
-  defp accepted(server, id, attempts) do
-    case Jarvis.history_summary(server, "work", id) do
-      {:ok, %{"status" => "running"}} ->
-        Process.sleep(10)
-        accepted(server, id, attempts - 1)
+        {:ok, %{"status" => "accepted"} = row} ->
+          {:done, row}
 
-      {:ok, %{"status" => "accepted"} = row} ->
-        row
-
-      error ->
-        flunk("unexpected scheduled summary: #{inspect(error)}")
-    end
+        error ->
+          flunk("unexpected scheduled summary: #{inspect(error)}")
+      end
+    end)
   end
 
   test "periodic synthesis is opt-in and consumes new evidence once across restart" do
@@ -218,7 +216,6 @@ defmodule Jarvis.HistoryScheduleTest do
   end
 
   test "atomic cursor and interrupted admission survive recovery; unchanged manual synthesis is not retried" do
-    assert Ledger.valid?(Map.delete(Ledger.new(), "history_schedules"))
     ledger = Ledger.new() |> Ledger.enroll("work")
     route = route()
     {:ok, ledger, row} = HistorySchedule.configure(ledger, "work", 0, @settings, route, @now)

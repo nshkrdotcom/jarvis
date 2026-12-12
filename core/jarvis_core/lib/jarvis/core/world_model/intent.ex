@@ -22,33 +22,9 @@ defmodule Jarvis.Core.WorldModel.Intent do
   def valid?(ledger) do
     data = ledger["intent"]
 
-    is_map(ledger["projects"]) and
-      Contract.keys?(data, ~w(goals tasks selected questions corrections)) and
-      Enum.all?(@limits, fn {kind, limit} ->
-        rows = data[kind]
-
-        is_map(rows) and not is_struct(rows) and map_size(rows) <= limit and
-          Enum.all?(rows, fn {id, row} ->
-            valid_row?(kind, row) and id == row["id"] and
-              Map.has_key?(ledger["projects"], row["project_id"])
-          end)
-      end) and
-      Enum.all?(data["tasks"], fn {_, row} ->
-        related?(data["goals"], row["goal_id"], row["project_id"])
-      end) and
-      Enum.all?(data["questions"], fn {_, row} ->
-        related?(data["tasks"], row["task_id"], row["project_id"])
-      end) and
-      is_map(data["selected"]) and not is_struct(data["selected"]) and
+    valid_intent_fields?(ledger, data) and not is_struct(data["selected"]) and
       map_size(data["selected"]) <= 256 and
-      Enum.all?(data["selected"], fn {project, selection} ->
-        Contract.keys?(selection, ~w(task_id selected_at_ms)) and
-          Contract.utc_ms?(selection["selected_at_ms"]) and
-          case data["tasks"][selection["task_id"]] do
-            %{"project_id" => ^project, "status" => status} -> status in @selectable
-            _ -> false
-          end
-      end) and
+      valid_selections?(data) and
       Enum.all?(data["corrections"], fn {id, row} ->
         case ledger["world_knowledge"][id] do
           %{"project_id" => project, "status" => "accepted"} -> project == row["project_id"]
@@ -120,14 +96,7 @@ defmodule Jarvis.Core.WorldModel.Intent do
     Contract.keys?(context, ~w(task goal selected_at_ms)) and
       Contract.utc_ms?(context["selected_at_ms"]) and valid_row?("tasks", context["task"]) and
       context["task"]["project_id"] == project and context["task"]["status"] in @selectable and
-      case context["goal"] do
-        nil ->
-          is_nil(context["task"]["goal_id"])
-
-        goal ->
-          valid_row?("goals", goal) and goal["project_id"] == project and
-            goal["id"] == context["task"]["goal_id"]
-      end
+      goal_matches?(context, project)
   end
 
   def attach(row, ledger, project) do
@@ -239,15 +208,7 @@ defmodule Jarvis.Core.WorldModel.Intent do
       next = update_in(ledger, ["intent", kind], &Map.delete(&1, id))
 
       next =
-        if kind == "tasks" do
-          next
-          |> update_in(["episodes"], &Enum.map(&1, fn row -> scrub_task(row, project, id) end))
-          |> update_in(["open_focus"], fn rows ->
-            Map.new(rows, fn {source, row} -> {source, scrub_task(row, project, id)} end)
-          end)
-        else
-          next
-        end
+        forget_task(kind, next, project, id)
 
       {:ok, next, nil}
     else
@@ -415,9 +376,76 @@ defmodule Jarvis.Core.WorldModel.Intent do
   def forget(ledger, project) do
     Enum.reduce(Map.keys(@limits), ledger, fn kind, acc ->
       update_in(acc, ["intent", kind], fn rows ->
-        Map.reject(rows, fn {_, row} -> row["project_id"] == project end)
+        forget_project_rows(rows, project)
       end)
     end)
     |> update_in(["intent", "selected"], &Map.delete(&1, project))
+  end
+
+  defp valid_intent_fields?(ledger, data) do
+    is_map(ledger["projects"]) and
+      Contract.keys?(data, ~w(goals tasks selected questions corrections)) and
+      valid_rows?(data, ledger) and
+      Enum.all?(data["tasks"], fn {_, row} ->
+        related?(data["goals"], row["goal_id"], row["project_id"])
+      end) and
+      Enum.all?(data["questions"], fn {_, row} ->
+        related?(data["tasks"], row["task_id"], row["project_id"])
+      end) and
+      is_map(data["selected"])
+  end
+
+  defp goal_matches?(context, project) do
+    case context["goal"] do
+      nil ->
+        is_nil(context["task"]["goal_id"])
+
+      goal ->
+        valid_row?("goals", goal) and goal["project_id"] == project and
+          goal["id"] == context["task"]["goal_id"]
+    end
+  end
+
+  defp scrub_sources(rows, project, id) do
+    Map.new(rows, fn {source, row} -> {source, scrub_task(row, project, id)} end)
+  end
+
+  defp forget_project_rows(rows, project) do
+    Map.reject(rows, fn {_, row} -> row["project_id"] == project end)
+  end
+
+  defp valid_selections?(data) do
+    Enum.all?(data["selected"], fn {project, selection} ->
+      Contract.keys?(selection, ~w(task_id selected_at_ms)) and
+        Contract.utc_ms?(selection["selected_at_ms"]) and
+        case data["tasks"][selection["task_id"]] do
+          %{"project_id" => ^project, "status" => status} -> status in @selectable
+          _ -> false
+        end
+    end)
+  end
+
+  defp forget_task(kind, next, project, id) do
+    if kind == "tasks" do
+      next
+      |> update_in(["episodes"], &Enum.map(&1, fn row -> scrub_task(row, project, id) end))
+      |> update_in(["open_focus"], fn rows ->
+        scrub_sources(rows, project, id)
+      end)
+    else
+      next
+    end
+  end
+
+  defp valid_rows?(data, ledger) do
+    Enum.all?(@limits, fn {kind, limit} ->
+      rows = data[kind]
+
+      is_map(rows) and not is_struct(rows) and map_size(rows) <= limit and
+        Enum.all?(rows, fn {id, row} ->
+          valid_row?(kind, row) and id == row["id"] and
+            Map.has_key?(ledger["projects"], row["project_id"])
+        end)
+    end)
   end
 end

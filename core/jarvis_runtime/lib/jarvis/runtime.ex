@@ -41,6 +41,7 @@ defmodule Jarvis.Runtime do
 
   @impl true
   def init(opts) do
+    if recorder = opts[:diagnostics], do: Trace.attach(recorder)
     Process.flag(:sensitive, true)
     # Supervisor shutdown must run terminate/2 and close the durable store.
     Process.flag(:trap_exit, true)
@@ -66,7 +67,6 @@ defmodule Jarvis.Runtime do
          {:ok, store_ref} <- startup_step(:store_open, fn -> store.open(config) end),
          {:ok, ledger} <- startup_step(:store_load, fn -> store.load(store_ref) end),
          true <- startup_step(:ledger_validate, fn -> Ledger.valid?(ledger) end),
-         ledger = Ledger.normalize(ledger),
          true <- startup_step(:profile_match, fn -> ledger["profile"] in [nil, profile] end),
          {:ok, workers} <- Task.Supervisor.start_link(max_children: @max_runs) do
       now = wall.()
@@ -128,12 +128,10 @@ defmodule Jarvis.Runtime do
         tick: nil
       }
 
-      case startup_step(:startup_commit, fn -> commit(state, initial) end) do
+      case commit_initial(state, initial) do
         {:ok, next} ->
           {:ok, next} =
-            startup_step(:model_projection, fn ->
-              {:ok, next |> refresh_models() |> schedule()}
-            end)
+            project_startup_models(next)
 
           Trace.emit(:runtime_started, %{
             component: :runtime,
@@ -273,20 +271,12 @@ defmodule Jarvis.Runtime do
       owner ->
         case World.checkout_grants(state.world, projects, state.clock.()) do
           {:ok, world} ->
-            if world != state.world or is_nil(owner) do
-              Trace.emit(:checkout_authority, %{
-                component: :runtime,
-                status: :configured,
-                project_count: length(projects)
-              })
-            end
+            report_checkout_change(world, state, owner, projects)
 
             owner = owner || {pid, Process.monitor(pid)}
             state = %{state | checkout_owner: owner}
 
-            if world == state.world,
-              do: {:reply, :ok, state},
-              else: world_reply(state, world, :ok)
+            commit_world_change(world, state)
 
           error ->
             {:reply, error, state}
@@ -337,9 +327,7 @@ defmodule Jarvis.Runtime do
     reply =
       with :ok <- memory_scope(state, project),
            true <-
-             (Keyword.keyword?(opts) and
-                Enum.all?(Keyword.keys(opts), &(&1 in [:kind, :term, :before, :limit]))) ||
-               {:error, :invalid_memory_query},
+             validate_memory_options(opts),
            kind = Keyword.get(opts, :kind, "work"),
            term = Keyword.get(opts, :term, ""),
            before = Keyword.get(opts, :before),
@@ -347,9 +335,8 @@ defmodule Jarvis.Runtime do
            true <-
              (kind in ["work", "interpretation"] and is_binary(term) and byte_size(term) <= 128 and
                 String.valid?(term) and is_integer(limit) and limit in 1..31 and
-                valid_memory_cursor?(before)) || {:error, :invalid_memory_query},
-           {:ok, page} <- memory_page(state, project, kind, term, before, limit) do
-        {:ok, page}
+                valid_memory_cursor?(before)) || {:error, :invalid_memory_query} do
+        memory_page(state, project, kind, term, before, limit)
       end
 
     {:reply, reply, state}
@@ -404,20 +391,7 @@ defmodule Jarvis.Runtime do
            not Enum.any?(state.active, fn {_, entry} -> entry.kind == :work_query end) ||
              {:error, :work_in_progress},
          prior =
-           Enum.find_value(state.work_answer_order, fn key ->
-             case state.work_answers[key] do
-               %{
-                 owner: ^owner,
-                 projects: ^projects,
-                 answer: %{"status" => "answered"},
-                 question: previous
-               } ->
-                 previous
-
-               _ ->
-                 nil
-             end
-           end),
+           prior_answer(state, owner, projects),
          {:ok, packet} <-
            memory_packet(state, projects, WorkMemory.retrieval_question(question, prior)) do
       id = nonce()
@@ -452,14 +426,7 @@ defmodule Jarvis.Runtime do
       }
 
       next =
-        if (packet != [] and route) && route.mode in [:local, :test] && route.structured? &&
-             map_size(state.active) < @max_runs do
-          start_worker(next, entry, @interpret_timeout, fn ->
-            Cognition.answer_work(route, question, packet, prior)
-          end)
-        else
-          settle_worker(next, entry, {:error, :local_answer_unavailable})
-        end
+        answer_from_packet(packet, route, state, next, entry, question, prior)
 
       {:reply, {:ok, id}, next}
     else
@@ -531,10 +498,12 @@ defmodule Jarvis.Runtime do
   end
 
   defp dispatch_call({:command, %Command{kind: :project_status} = cmd}, _from, state) do
-    with {:ok, status} <- World.command(state.world, cmd) do
-      {:reply, {:ok, Map.put(status, :recall, recall(state, cmd.project_id))}, state}
-    else
-      error -> {:reply, error, state}
+    case World.command(state.world, cmd) do
+      {:ok, status} ->
+        {:reply, {:ok, Map.put(status, :recall, recall(state, cmd.project_id))}, state}
+
+      error ->
+        {:reply, error, state}
     end
   end
 
@@ -554,7 +523,7 @@ defmodule Jarvis.Runtime do
       reply =
         if state.storage_ok? do
           view =
-            if limit == 16, do: state.models[project], else: world_model(state, project, limit)
+            project_model(limit, state, project)
 
           {:ok,
            view
@@ -596,29 +565,7 @@ defmodule Jarvis.Runtime do
         end
 
       result =
-        if reason do
-          Map.merge(frame, %{
-            "disposition" => "clear",
-            "reason" => reason,
-            "token" => nil,
-            "view" => nil
-          })
-        else
-          view = Map.fetch!(state.models, project)
-
-          current = frame_token(state, project, view)
-
-          if token == current do
-            Map.merge(frame, %{"disposition" => "unchanged", "token" => current, "view" => nil})
-          else
-            view =
-              view
-              |> Map.put("as_of_ms", now)
-              |> Map.put("ledger_revision", state.ledger["revision"])
-
-            Map.merge(frame, %{"disposition" => "replace", "token" => current, "view" => view})
-          end
-        end
+        frame_disposition(reason, frame, state, project, token, now)
 
       {:reply, {:ok, result}, state}
     else
@@ -755,12 +702,7 @@ defmodule Jarvis.Runtime do
   defp dispatch_call({:configure_background, route_id}, _from, state) do
     case validate_background_route(state.routes, route_id) do
       :ok ->
-        if route_id == state.background_route do
-          {:reply, :ok, state}
-        else
-          next = cancel_attention(%{state | background_route: route_id, attention_last: %{}})
-          {:reply, if(next.storage_ok?, do: :ok, else: {:error, :store_write_failed}), next}
-        end
+        select_background_route(route_id, state)
 
       error ->
         {:reply, error, state}
@@ -815,23 +757,7 @@ defmodule Jarvis.Runtime do
            {:ok, limit} <- WorldModel.limit(opts),
            true <- History.valid_range?(from, until_ms) || {:error, :invalid_history_range} do
         if state.store == Jarvis.Store.SQLite do
-          case Jarvis.Store.SQLite.work_range(
-                 state.store_ref,
-                 state.ledger["revision"],
-                 project,
-                 from,
-                 until_ms,
-                 limit
-               ) do
-            {:ok, :inline} ->
-              History.project(state.ledger, project, from, until_ms, limit)
-
-            {:ok, selection} ->
-              History.project(state.ledger, project, from, until_ms, limit, selection)
-
-            error ->
-              error
-          end
+          read_stored_range(state, project, from, until_ms, limit)
         else
           History.project(state.ledger, project, from, until_ms, limit)
         end
@@ -1177,16 +1103,7 @@ defmodule Jarvis.Runtime do
 
       # Task selection and changes to its frozen text/revision are atomic with
       # the old interval closure. No interval is retroactively re-attributed.
-      if Intent.context(state.ledger, project) == Intent.context(ledger, project) do
-        reply_commit(state, ledger, {:ok, value})
-      else
-        world = World.cut_context(state.world, project, state.clock.())
-
-        case update_world(state, world, ledger) do
-          {:ok, next} -> {:reply, {:ok, value}, schedule(next)}
-          {:error, next} -> {:reply, {:error, :store_write_failed}, next}
-        end
-      end
+      commit_intent_change(state, project, ledger, value)
     else
       error -> {:reply, error, state}
     end
@@ -1295,12 +1212,7 @@ defmodule Jarvis.Runtime do
             do: job_id
 
       state =
-        Enum.reduce(ids, state, fn job_id, acc ->
-          case cancel_job(acc, job_id) do
-            {_, next} -> next
-            :unknown -> acc
-          end
-        end)
+        cancel_related_jobs(ids, state)
 
       ledger =
         state.ledger
@@ -1314,13 +1226,7 @@ defmodule Jarvis.Runtime do
           end)
         )
         |> update_in(["jobs"], fn jobs ->
-          Enum.reduce(ids, jobs, fn job_id, acc ->
-            Map.update!(
-              acc,
-              job_id,
-              &(Map.take(&1, ~w(id digest intent status)) |> Map.put("status", "deleted"))
-            )
-          end)
+          cancel_jobs(ids, jobs)
         end)
 
       world = %{
@@ -1675,9 +1581,7 @@ defmodule Jarvis.Runtime do
 
       ledger =
         Enum.reduce(~w(checkpoints reminders workflows), state.ledger, fn collection, acc ->
-          update_in(acc, [collection], fn rows ->
-            Map.reject(rows, fn {_, row} -> row["project_id"] == project end)
-          end)
+          remove_project_records(acc, collection, project)
         end)
 
       ledger =
@@ -1691,14 +1595,7 @@ defmodule Jarvis.Runtime do
         |> Resources.forget_project(project)
         |> HistorySchedule.clear(project)
         |> update_in(["jobs"], fn jobs ->
-          Map.new(jobs, fn {id, job} ->
-            if job["project_id"] == project,
-              do:
-                {id,
-                 Map.take(job, ~w(id digest intent status managed_read))
-                 |> Map.put("status", "deleted")},
-              else: {id, job}
-          end)
+          retire_project_jobs(jobs, project)
         end)
 
       world = World.pause(state.world, state.clock.())
@@ -1878,6 +1775,10 @@ defmodule Jarvis.Runtime do
          {:ok, _} = result
        ) do
     if attention_current?(state, entry) do
+      :telemetry.execute([:jarvis, :interpretation, :awaiting_confirmation], %{}, %{
+        instance: self()
+      })
+
       # Require an observation admitted AFTER the model returned. A native
       # pause/disconnect before that confirmation cannot accept late output.
       %{
@@ -1917,13 +1818,7 @@ defmodule Jarvis.Runtime do
   end
 
   @impl true
-  def format_status(status) do
-    Map.new(status, fn
-      {:log, _} -> {:log, []}
-      {key, _} when key in [:state, :message, :reason] -> {key, :redacted}
-      pair -> pair
-    end)
-  end
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
 
   @impl true
   def terminate(reason, state) do
@@ -2068,36 +1963,7 @@ defmodule Jarvis.Runtime do
               term <- ["" | terms],
               do: {kind, memory_page(state, project, kind, term, nil, 8)}
 
-        if Enum.all?(pages, fn {_, result} -> match?({:ok, _}, result) end) do
-          w = for {"work", {:ok, page}} <- pages, row <- page["records"], do: row
-
-          i =
-            for {"interpretation", {:ok, page}} <- pages,
-                row <- page["records"],
-                do: Map.delete(row, "user_correction")
-
-          # Original anchor from a cold accepted context must remain independently
-          # addressable or be explicitly a frozen-only historical observation.
-          originals =
-            i
-            |> Enum.uniq_by(& &1["context"]["anchor_id"])
-            |> Enum.flat_map(fn row ->
-              case WorkMemory.anchor(row) do
-                %{"id" => id} ->
-                  case memory_record(state, project, "work", id) do
-                    {:ok, evidence} -> [evidence]
-                    _ -> []
-                  end
-
-                _ ->
-                  []
-              end
-            end)
-
-          {:cont, {:ok, works ++ w ++ originals, interpretations ++ i}}
-        else
-          {:halt, {:error, :history_recall_unavailable}}
-        end
+        hydrate_packet(pages, state, project, works, interpretations)
       end)
 
     with {:ok, works, interpretations} <- result do
@@ -2148,14 +2014,7 @@ defmodule Jarvis.Runtime do
     with :ok <- Capability.validate(capability, version, args, project),
          :ok <- availability(state, capability, args) do
       if capability == "workflow.draft" do
-        with {:ok, recipe} <- Workflow.validate(args["recipe"], project) do
-          {:ok,
-           %{
-             "capability" => capability,
-             "version" => version,
-             "args" => Map.put(args, "recipe", recipe)
-           }}
-        end
+        normalize_recipe(args, project, capability, version)
       else
         {:ok, %{"capability" => capability, "version" => version, "args" => args}}
       end
@@ -2296,14 +2155,7 @@ defmodule Jarvis.Runtime do
           ledger = update_in(ledger, ["jobs", id], &Map.merge(&1, job_metadata(entry.plan)))
           next = %{state | previews: Map.delete(state.previews, id)}
 
-          case commit(next, ledger) do
-            {:ok, next} ->
-              next = dispatch(next, id, entry.plan)
-              {:ok, %{operation_id: id, status: :accepted}, next}
-
-            {:error, next} ->
-              {:error, :store_write_failed, next}
-          end
+          commit_confirmation(next, ledger, id, entry)
         else
           {:duplicate, job} -> {:ok, %{already_submitted: true, job: job}, state}
           error -> error
@@ -2333,21 +2185,15 @@ defmodule Jarvis.Runtime do
          :ok <- Acquisition.check(state.ledger, plan.project, Map.get(plan, :question_ref)),
          :ok <- TaskSteps.check(state.ledger, plan.project, Map.get(plan, :task_step_ref)),
          :ok <- resource_read_available(state, plan),
-         :ok <- validate_steps(state, plan.steps, plan.project) do
-      :ok
-    end
+         do: validate_steps(state, plan.steps, plan.project)
   end
 
   defp resource_read_available(state, %{
          steps: [%{"capability" => "resource.read", "args" => args}]
        }) do
-    if Enum.any?(state.runs, fn {_, run} ->
-         Enum.any?(run.steps, fn step ->
-           step["capability"] == "resource.read" and step["args"] == args
-         end)
-       end),
-       do: {:error, :resource_read_in_progress},
-       else: :ok
+    if resource_read_running?(state, args),
+      do: {:error, :resource_read_in_progress},
+      else: :ok
   end
 
   defp resource_read_available(_, _), do: :ok
@@ -2464,35 +2310,7 @@ defmodule Jarvis.Runtime do
         state
 
       run ->
-        cond do
-          Enum.any?(state.active, fn {_, a} -> a.id == id end) ->
-            state
-
-          authorize_project(state, run.project) != :ok or run.session != state.session ->
-            finish_run(state, id, "cancelled")
-
-          revision_current(state, run.recipe_ref) != :ok or
-              revision_current(state, run.edit) != :ok ->
-            finish_run(state, id, "failed")
-
-          Acquisition.check(state.ledger, run.project, Map.get(run, :question_ref)) != :ok ->
-            finish_run(state, id, "failed")
-
-          TaskSteps.check(state.ledger, run.project, Map.get(run, :task_step_ref)) != :ok ->
-            finish_run(state, id, "failed")
-
-          run.index >= length(run.steps) ->
-            finish_run(state, id, if(run.simulated?, do: "simulated", else: "verified"))
-
-          Enum.at(run.steps, run.index)["capability"] == "project.scan" and
-              Enum.any?(state.active, fn {_, a} ->
-                a.kind == :scan and a.project == run.project
-              end) ->
-            finish_run(state, id, "failed")
-
-          true ->
-            execute_step(state, id, run, Enum.at(run.steps, run.index))
-        end
+        advance_run(state, id, run)
     end
   end
 
@@ -2511,97 +2329,7 @@ defmodule Jarvis.Runtime do
     with :ok <- Capability.validate(capability, step["version"], step["args"], run.project),
          :ok <- availability(state, capability, step["args"]),
          {:ok, ledger} <- reserve_step(state.ledger, id, step_id, step, run, now) do
-      case capability do
-        "project.scan" ->
-          ledger =
-            ledger
-            |> put_in(["jobs", step_id, "status"], "running")
-            |> put_in(["jobs", id, "step"], run.index)
-
-          case commit(state, ledger) do
-            {:ok, next} ->
-              {module, config} = next.executor
-
-              work = fn ->
-                case module.scan(run.project, step_id, config) do
-                  {:ok, facts} ->
-                    if Ledger.valid_scan?(facts),
-                      do: {:ok, facts},
-                      else: {:error, :invalid_scan_result}
-
-                  _ ->
-                    {:error, :scan_failed}
-                end
-              end
-
-              start_worker(
-                next,
-                %{kind: :scan, id: id, step_id: step_id, project: run.project},
-                @scan_timeout,
-                work
-              )
-
-            {:error, next} ->
-              next
-          end
-
-        "resource.read" ->
-          args = step["args"]
-          ledger = put_in(ledger, ["jobs", step_id, "status"], "running")
-
-          case commit(state, ledger) do
-            {:ok, next} ->
-              {module, config} = next.executor
-              task_context = Intent.context(next.ledger, run.project)
-
-              work = fn ->
-                case module.read_resource(
-                       run.project,
-                       args["resource_id"],
-                       args["revision"],
-                       step_id,
-                       config
-                     ) do
-                  {:ok, result} ->
-                    if Resources.valid_result?(result, args["revision"]),
-                      do: {:ok, result},
-                      else: {:error, :invalid_resource_result}
-
-                  _ ->
-                    {:error, :resource_read_failed}
-                end
-              end
-
-              entry = %{
-                kind: :resource_read,
-                id: id,
-                step_id: step_id,
-                project: run.project,
-                args: args,
-                task_context: task_context
-              }
-
-              start_worker(next, entry, @scan_timeout, work)
-
-            {:error, next} ->
-              next
-          end
-
-        "project.verify" ->
-          step_success(state, ledger, id, step_id, run, "simulated")
-
-        "workflow.draft" ->
-          case save_recipe(ledger, run, step["args"]["recipe"], step_id, now) do
-            {:ok, ledger} -> step_success(state, ledger, id, step_id, run, "verified")
-            _ -> step_failure(state, ledger, id, step_id, "failed")
-          end
-
-        _ ->
-          case Ledger.record(ledger, capability, step["args"], step_id, now) do
-            {:ok, ledger} -> step_success(state, ledger, id, step_id, run, "verified")
-            _ -> step_failure(state, ledger, id, step_id, "failed")
-          end
-      end
+      execute_reserved(state, ledger, run, id, step_id, step, now)
     else
       _ -> finish_run(state, id, "failed")
     end
@@ -2816,9 +2544,7 @@ defmodule Jarvis.Runtime do
         else
           _ ->
             status =
-              if result in [{:error, :deadline_elapsed}, {:error, :worker_failed}],
-                do: "uncertain",
-                else: "failed"
+              worker_failure_status(result)
 
             step_failure(
               state,
@@ -2854,9 +2580,7 @@ defmodule Jarvis.Runtime do
         else
           _ ->
             status =
-              if result in [{:error, :deadline_elapsed}, {:error, :worker_failed}],
-                do: "uncertain",
-                else: "failed"
+              worker_failure_status(result)
 
             step_failure(state, state.ledger, entry.id, entry.step_id, status)
         end
@@ -2866,16 +2590,7 @@ defmodule Jarvis.Runtime do
   defp settle_worker(state, %{review?: true, phase: :scan} = entry, result) do
     if review_current?(state, entry) do
       {ledger, fresh?} =
-        case result do
-          {:ok, facts} ->
-            case Ledger.scan(state.ledger, entry.project, facts, state.wall.()) do
-              {:ok, ledger} -> {ledger, true}
-              _ -> {Ledger.mark_scan_stale(state.ledger, entry.project), false}
-            end
-
-          _ ->
-            {Ledger.mark_scan_stale(state.ledger, entry.project), false}
-        end
+        settle_scan(result, state, entry)
 
       # Preserve the admission-time checkpoint reference; only the read-only scan
       # phase may replace the earlier Git snapshot before the model is dispatched.
@@ -2949,10 +2664,7 @@ defmodule Jarvis.Runtime do
         match?({:ok, _}, result) ->
           {:ok, candidate} = result
 
-          case WorldModel.Interpretation.validate_result(entry.context, candidate) do
-            {:ok, validated} -> {"accepted", validated}
-            _ -> {"failed", :invalid_interpretation}
-          end
+          validate_interpretation(entry, candidate)
 
         match?({:error, _}, result) ->
           {:error, reason} = result
@@ -3044,22 +2756,11 @@ defmodule Jarvis.Runtime do
 
       entries != [] ->
         ledger =
-          Enum.reduce(entries, state.ledger, fn {_, entry}, acc ->
-            stop_worker(entry)
-
-            if entry.kind == :scan,
-              do:
-                acc
-                |> Ledger.mark_scan_stale(entry.project)
-                |> Ledger.settle(entry.step_id, "uncertain", state.wall.()),
-              else: acc
-          end)
+          settle_cancelled_jobs(entries, state)
 
         # A cancelled review never publishes late output, although provider stop is unknown.
         status =
-          if Enum.any?(entries, fn {_, e} -> Map.get(e, :review?, false) end),
-            do: "cancelled",
-            else: "uncertain"
+          cancel_entries(entries)
 
         ledger = Ledger.settle(ledger, id, status, state.wall.())
 
@@ -3111,53 +2812,7 @@ defmodule Jarvis.Runtime do
           {:ok, existing, state}
 
         nil ->
-          evidence = Review.evidence(scope, recall(state, project))
-
-          route =
-            case if(route_id,
-                   do: select_route(state, route_id),
-                   else: {:error, :no_selected_model}
-                 ) do
-              {:ok, %{mode: mode} = r} when mode in [:local, :test] -> r
-              _ -> nil
-            end
-
-          entry = %{
-            id: id,
-            project: project,
-            scope: scope,
-            review?: true,
-            kind: :cognition,
-            epoch: state.session,
-            route_id: route && route.id,
-            note: note
-          }
-
-          case Ledger.reserve(state.ledger, id, id, "session.review", project, state.wall.()) do
-            {:ok, ledger} ->
-              ledger =
-                update_in(
-                  ledger,
-                  ["jobs", id],
-                  &Map.merge(&1, %{
-                    "scope" => scope,
-                    "evidence" => evidence,
-                    "route_id" => entry.route_id
-                  })
-                )
-
-              case commit(state, ledger) do
-                {:ok, next} ->
-                  next = enqueue_review(next, entry)
-                  {:ok, Ledger.job(next.ledger, id), next}
-
-                {:error, next} ->
-                  {:error, :store_write_failed, next}
-              end
-
-            error ->
-              error
-          end
+          build_review(scope, state, project, route_id, id, note)
       end
     else
       nil -> {:error, :no_eligible_session}
@@ -3203,16 +2858,7 @@ defmodule Jarvis.Runtime do
   defp enqueue_review(state, entry) do
     if review_busy?(state) do
       state =
-        if state.review_pending do
-          case commit(
-                 state,
-                 Ledger.settle(state.ledger, state.review_pending.id, "skipped", state.wall.())
-               ) do
-            {_, next} -> next
-          end
-        else
-          state
-        end
+        replace_pending_review(state)
 
       if state.storage_ok?, do: %{state | review_pending: entry}, else: state
     else
@@ -3235,18 +2881,7 @@ defmodule Jarvis.Runtime do
 
       case commit(state, ledger) do
         {:ok, next} ->
-          if next.executor && next.auto_scan? && MapSet.member?(next.enabled, "project.scan") &&
-               not Enum.any?(next.active, fn {_, a} ->
-                 a.kind == :scan and a.project == entry.project
-               end) do
-            {module, config} = next.executor
-
-            start_worker(next, Map.put(entry, :phase, :scan), 15_000, fn ->
-              module.scan(entry.project, entry.id, config)
-            end)
-          else
-            start_review_model(next, entry)
-          end
+          maybe_scan_review(next, entry)
 
         {:error, next} ->
           next
@@ -3376,11 +3011,7 @@ defmodule Jarvis.Runtime do
       &Map.reject(&1, fn {_, row} -> row["project_id"] == project end)
     )
     |> update_in(["jobs"], fn jobs ->
-      Map.new(jobs, fn {id, job} ->
-        if job["type"] == "session.review" and job["project_id"] == project,
-          do: {id, Map.take(job, ~w(id digest intent status)) |> Map.put("status", "deleted")},
-          else: {id, job}
-      end)
+      forget_review_jobs(jobs, project)
     end)
   end
 
@@ -3412,51 +3043,7 @@ defmodule Jarvis.Runtime do
     projection = recall(state, project)
 
     card =
-      if scope do
-        result = if job, do: state.results[job["id"]], else: nil
-        evidence = if job, do: job["evidence"], else: Review.evidence(scope, projection)
-
-        entry =
-          if job do
-            Enum.find_value(state.active, fn {_, e} ->
-              if e.id == job["id"] and Map.get(e, :review?, false), do: e
-            end) ||
-              if state.review_pending && state.review_pending.id == job["id"],
-                do: state.review_pending
-          end
-
-        evidence =
-          cond do
-            result -> result["evidence"]
-            entry -> volatile_evidence(state, entry)
-            true -> evidence
-          end
-
-        status =
-          cond do
-            is_nil(job) -> "not_requested"
-            job["status"] == "completed" and is_nil(result) -> "unavailable"
-            true -> job["status"]
-          end
-
-        %{
-          "version" => 1,
-          "scope" => scope,
-          "evidence" => evidence,
-          "deterministic" => Review.deterministic(scope, evidence),
-          "job" => job && Map.take(job, ~w(id status reason route_id)),
-          "status" => status,
-          "result" => result && result["review"],
-          "checkpoint" => projection["checkpoint"]
-        }
-      else
-        %{
-          "version" => 1,
-          "scope" => nil,
-          "status" => "no_session",
-          "checkpoint" => projection["checkpoint"]
-        }
-      end
+      build_review_card(scope, job, state, projection)
 
     Map.put(card, "revision", Contract.digest(card))
   end
@@ -3592,43 +3179,7 @@ defmodule Jarvis.Runtime do
     Enum.each(batch, fn
       %Jarvis.Observation{source_id: source, kind: kind, data: data} = obs
       when source == state.world.checkout_source and kind != :heartbeat ->
-        sample = if is_map(data), do: Map.get(data, :sample) || %{}, else: %{}
-        sample = if is_map(sample), do: sample, else: %{}
-        coverage = Map.get(sample, "coverage") || %{}
-        coverage = if is_map(coverage), do: coverage, else: %{}
-
-        Trace.emit(
-          :checkout_admission,
-          Map.merge(Trace.outcome(outcome), %{
-            component: :runtime,
-            kind: kind,
-            project: if(is_map(data), do: Map.get(data, :project_id)),
-            generation: obs.generation,
-            sequence: obs.sequence,
-            commit: Map.get(sample, "commit"),
-            parent: Map.get(sample, "parent"),
-            offset: Map.get(coverage, "offset"),
-            remaining: Map.get(coverage, "remaining"),
-            revision: next.ledger["revision"],
-            frontier: if(is_map(data), do: Map.get(data, :previous)),
-            base: if(is_map(data), do: Map.get(data, :base)),
-            head: if(is_map(data), do: Map.get(data, :head))
-          })
-        )
-
-        if kind == :checkout_reconcile and outcome == :ok do
-          Trace.emit(:history_reconciled, %{
-            component: :runtime,
-            project: data.project_id,
-            frontier: data.previous,
-            base: data.base,
-            head: data.head,
-            generation: obs.generation,
-            sequence: obs.sequence,
-            revision: next.ledger["revision"],
-            retained: true
-          })
-        end
+        apply_sample(data, outcome, kind, obs, next)
 
       _ ->
         :ok
@@ -3688,22 +3239,7 @@ defmodule Jarvis.Runtime do
         # equality before adding a retention reference; old inline-only legacy
         # copies remain frozen without inventing independently retained rows.
         refs =
-          Enum.reduce(rows, restored["archive_refs"], fn
-            {"interpretation", row}, refs ->
-              Enum.reduce(row["context"]["evidence"], refs, fn e, acc ->
-                if e["kind"] == "work_sample" and e not in restored["work_samples"] and
-                     Jarvis.Store.SQLite.cold_record(
-                       state.store_ref,
-                       state.ledger["revision"],
-                       project,
-                       "work",
-                       e["id"]
-                     ) == {:ok, e}, do: Map.put(acc, e["id"], project), else: acc
-              end)
-
-            _, refs ->
-              refs
-          end)
+          restore_archive_refs(rows, restored, state, project)
 
         {:ok, Map.put(restored, "archive_refs", refs), rows}
       end
@@ -3967,20 +3503,7 @@ defmodule Jarvis.Runtime do
         prior = state.ledger["open_focus"][id]
 
         marker =
-          if prior && prior["id"] == marker_id && stop - prior["ended_at_ms"] < 5_000 do
-            prior
-          else
-            %{
-              "id" => marker_id,
-              "source_id" => id,
-              "project_id" => stream.project_id,
-              "started_at_ms" => start,
-              "ended_at_ms" => stop,
-              "duration_ms" => max(0, stream.last_seen_at_ms - stream.started_at_ms),
-              "reason" => "incomplete"
-            }
-            |> Intent.attach(state.ledger, stream.project_id)
-          end
+          update_boundary(prior, marker_id, stop, id, stream, start, state)
 
         Map.put(acc, id, marker)
       else
@@ -4005,10 +3528,7 @@ defmodule Jarvis.Runtime do
          else: ledger
 
     ledger =
-      if state.ledger["jobs"] != ledger["jobs"] or
-           state.ledger["resources"] != ledger["resources"],
-         do: Ledger.compact_reads(ledger),
-         else: ledger
+      update_ledger(state, ledger)
 
     ledger = Intent.prune(ledger)
 
@@ -4073,10 +3593,7 @@ defmodule Jarvis.Runtime do
       })
     )
 
-    case result do
-      {:ok, store_ref} -> {:ok, %{state | ledger: next, store_ref: store_ref}}
-      _ -> storage_failure(state)
-    end
+    committed_store(result, state, next)
   rescue
     error ->
       Trace.exception(:store_failure, error, __STACKTRACE__, %{
@@ -4140,10 +3657,7 @@ defmodule Jarvis.Runtime do
       |> revoke_task_steps()
       |> refresh_models()
 
-    if next.visual_selections != before.visual_selections or
-         next.attention != before.attention or next.work_result != before.work_result or
-         (next.attention != [] and next.active != before.active) or
-         next.ledger["history_schedules"] != before.ledger["history_schedules"] or
+    if projections_changed?(next, before) or
          (map_size(next.ledger["history_schedules"]) > 0 and
             (next.active != before.active or next.runs != before.runs or
                next.review_pending != before.review_pending or
@@ -4166,9 +3680,7 @@ defmodule Jarvis.Runtime do
           plan
 
         ref ->
-          if TaskSteps.check(state.ledger, plan.project, ref) == :ok,
-            do: plan,
-            else: Map.put(plan, :task_step_ref, :invalid)
+          revoke_stale_step(state, plan, ref)
       end
     end
 
@@ -4367,23 +3879,7 @@ defmodule Jarvis.Runtime do
       old_episodes = MapSet.new(before.ledger["episodes"], & &1["id"])
 
       episodes =
-        for row <- Enum.reverse(state.ledger["episodes"]),
-            not MapSet.member?(old_episodes, row["id"]),
-            row["reason"] in ~w(idle session_inactive workspace_changed task_changed),
-            row["duration_ms"] >= @min_episode_ms,
-            not Enum.any?(state.ledger["work_samples"], fn sample ->
-              sample["project_id"] == row["project_id"] and
-                sample["observed_at_ms"] >= row["started_at_ms"] and
-                sample["observed_at_ms"] <= row["ended_at_ms"]
-            end),
-            source = row["source_id"],
-            stream = state.world.streams[source],
-            previous = before.world.streams[source],
-            not is_nil(stream) and not is_nil(previous),
-            stream.generation == previous.generation and stream.missing == previous.missing,
-            binding = {source, stream.generation, stream.missing},
-            binding_current?(state, binding),
-            do: attention_entry(state, Knowledge.episode_context(row), binding)
+        episode_candidates(state, old_episodes, before)
 
       old_work = MapSet.new(before.ledger["work_samples"], & &1["id"])
 
@@ -4414,18 +3910,7 @@ defmodule Jarvis.Runtime do
             do: attention_entry(state, Knowledge.resource_context(evidence), nil)
 
       work =
-        for row <- state.ledger["work_samples"],
-            not MapSet.member?(old_work, row["id"]),
-            row == Knowledge.latest_work(state.ledger, row["project_id"], row["record_id"]),
-            source = row["data"]["source_id"],
-            stream = state.world.streams[source],
-            not is_nil(stream),
-            stream.project_id == row["project_id"] and
-              stream.application == row["data"]["application"],
-            stream.session == :active and stream.engaged == true,
-            binding = {source, stream.generation, stream.missing},
-            binding_current?(state, binding),
-            do: attention_entry(state, Knowledge.work_context(row, state.ledger), binding)
+        changed_samples(state, old_work)
 
       Enum.reduce(work ++ episodes ++ scans ++ resources, state, &enqueue_attention(&2, &1))
     else
@@ -4469,10 +3954,7 @@ defmodule Jarvis.Runtime do
       end)
 
     cooldown =
-      case state.attention_last[{project, "interpret_work"}] do
-        nil -> 0
-        last -> max(0, last + 5_000 - state.clock.())
-      end
+      checkout_cooldown(state, project)
 
     coverage
     |> Map.put("scheduler", Atom.to_string(scheduler))
@@ -4493,57 +3975,7 @@ defmodule Jarvis.Runtime do
     if source && stream && route && running(state) == :ok do
       binding = {source, stream.generation, stream.missing}
 
-      if binding_current?(state, binding) do
-        busy = state.attention ++ Map.values(state.active)
-
-        candidates =
-          state.ledger["work_samples"]
-          |> Enum.reverse()
-          |> Enum.filter(fn row ->
-            row["data"]["source_id"] == source and Knowledge.semantic_work?(row) and
-              World.checkout_authorized?(state.world, source, row["project_id"])
-          end)
-          |> Enum.reject(fn row ->
-            Enum.any?(
-              busy,
-              &(&1.kind == :world_interpretation and &1.project == row["project_id"])
-            )
-          end)
-          |> Enum.sort_by(&Knowledge.checkout_attention_priority(state.ledger, &1))
-          |> Enum.reduce({MapSet.new(), []}, fn row, {chosen, entries} = acc ->
-            project = row["project_id"]
-
-            if MapSet.member?(chosen, project) do
-              acc
-            else
-              case Knowledge.checkout_candidate(state.ledger, row, route, state.wall.()) do
-                nil ->
-                  acc
-
-                context ->
-                  {MapSet.put(chosen, project),
-                   [attention_entry(state, context, binding) | entries]}
-              end
-            end
-          end)
-          |> elem(1)
-          |> Enum.reverse()
-
-        Enum.reduce(candidates, state, fn entry, acc ->
-          if length(acc.attention) < @attention_limit and attention_current?(acc, entry) do
-            Trace.emit(
-              :interpretation_queued,
-              Map.put(worker_trace(entry), :queue_depth, length(acc.attention) + 1)
-            )
-
-            %{acc | attention: acc.attention ++ [entry]}
-          else
-            acc
-          end
-        end)
-      else
-        state
-      end
+      collect_bound_checkout(state, binding, source, route)
     else
       state
     end
@@ -4652,28 +4084,7 @@ defmodule Jarvis.Runtime do
         previous_reason = get_in(state.ledger, ["world_knowledge", entry.id, "reason"])
         entry = Map.put(entry, :previous_reason, previous_reason)
 
-        case Knowledge.start(state.ledger, entry.context, route, state.wall.()) do
-          {:ok, ledger} ->
-            case commit(state, ledger) do
-              {:ok, next} ->
-                launch_attention(next, entry, route, now)
-
-              {:error, next} ->
-                next
-            end
-
-          {:error, reason} ->
-            Trace.emit(
-              :interpretation_admission,
-              Map.merge(worker_trace(entry), %{
-                status: :error,
-                reason: reason,
-                stage: :ledger_admission
-              })
-            )
-
-            start_attention(%{state | attention_dropped: state.attention_dropped + 1})
-        end
+        launch_interpretation(state, entry, route, now)
       else
         start_attention(state)
       end
@@ -4729,10 +4140,7 @@ defmodule Jarvis.Runtime do
           HistorySchedule.matches?(row, route),
           is_integer(row["next_due_at_ms"]) do
         cooldown =
-          case state.attention_last[{project, "summarize_history"}] do
-            nil -> 0
-            last -> max(0, last + @attention_cooldown - now)
-          end
+          history_due?(state, project, now)
 
         {max(cooldown, max(0, row["next_due_at_ms"] - wall)), row}
       end
@@ -4779,10 +4187,7 @@ defmodule Jarvis.Runtime do
           {:ok, ledger} ->
             ledger = HistorySchedule.advance(ledger, row, now, "admitted", entry.id)
 
-            case commit(state, ledger) do
-              {:ok, next} -> launch_attention(next, entry, route, state.clock.())
-              {:error, next} -> next
-            end
+            commit_history_attempt(state, ledger, entry, route)
 
           {:error, _} ->
             ledger = HistorySchedule.advance(state.ledger, row, now, "unavailable", nil)
@@ -4807,24 +4212,7 @@ defmodule Jarvis.Runtime do
         if state.storage_ok?, do: WorldModel.scope_keys(state.ledger, state.world, now), else: %{}
 
       models =
-        Map.new(scope_keys, fn {project, scope_key} ->
-          if state.model_scope_keys[project] == scope_key and Map.has_key?(state.models, project) do
-            {project, state.models[project]}
-          else
-            view =
-              WorldModel.project(
-                state.ledger,
-                state.world,
-                project,
-                now,
-                state.anchor_mono,
-                state.anchor_wall,
-                16
-              )
-
-            {project, Map.put(view, "semantic_revision", WorldModel.semantic_revision(view))}
-          end
-        end)
+        collect_scope_models(scope_keys, state, now)
 
       ids = Enum.sort(Enum.uniq(Map.keys(state.models) ++ Map.keys(models)))
 
@@ -4833,24 +4221,7 @@ defmodule Jarvis.Runtime do
           old = state.models[project]["semantic_revision"]
           current = models[project]["semantic_revision"]
 
-          if old == current do
-            acc
-          else
-            cursor = acc.change_cursor + 1
-
-            change = %{
-              "cursor" => cursor,
-              "project_id" => project,
-              "semantic_revision" => current,
-              "kind" => if(is_nil(current), do: "removed", else: "updated")
-            }
-
-            %{
-              acc
-              | change_cursor: cursor,
-                changes: Enum.take([change | acc.changes], @change_limit)
-            }
-          end
+          record_model_change(old, current, acc, project)
         end)
 
       %{next | models: models, model_key: key, model_scope_keys: scope_keys}
@@ -4875,9 +4246,7 @@ defmodule Jarvis.Runtime do
     if running(state) == :ok do
       case update_world(state, World.expire(state.world, now, state.ttl)) do
         {:ok, next} ->
-          case commit(next, Ledger.fire_due(next.ledger, next.wall.())) do
-            {_, final} -> final
-          end
+          commit_due_timers(next)
 
         {:error, next} ->
           next
@@ -4905,11 +4274,7 @@ defmodule Jarvis.Runtime do
           attention_delays ++
           Enum.map(periodic_candidates(state), &elem(&1, 0)) ++
           if(due, do: [max(0, due - state.wall.())], else: []) ++
-          for(
-            {_, s} <- state.world.streams,
-            s.generation && is_integer(s.last_seen_at_ms),
-            do: max(0, s.last_seen_at_ms + state.ttl - now)
-          ) ++
+          stream_deadlines(state, now) ++
           for(
             {_, s} <- state.world.streams,
             is_integer(s.resource_seen_at_ms),
@@ -4936,4 +4301,909 @@ defmodule Jarvis.Runtime do
         not Ledger.managed_namespace?(id)
 
   defp nonce, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+  defp project_startup_models(next) do
+    startup_step(:model_projection, fn ->
+      {:ok, next |> refresh_models() |> schedule()}
+    end)
+  end
+
+  defp commit_world_change(world, state) do
+    if world == state.world,
+      do: {:reply, :ok, state},
+      else: world_reply(state, world, :ok)
+  end
+
+  defp validate_memory_options(opts) do
+    (Keyword.keyword?(opts) and
+       Enum.all?(Keyword.keys(opts), &(&1 in [:kind, :term, :before, :limit]))) ||
+      {:error, :invalid_memory_query}
+  end
+
+  defp answer_from_packet(packet, route, state, next, entry, question, prior) do
+    if (packet != [] and route) && route.mode in [:local, :test] && route.structured? &&
+         map_size(state.active) < @max_runs do
+      start_worker(next, entry, @interpret_timeout, fn ->
+        Cognition.answer_work(route, question, packet, prior)
+      end)
+    else
+      settle_worker(next, entry, {:error, :local_answer_unavailable})
+    end
+  end
+
+  defp project_model(limit, state, project) do
+    if limit == 16, do: state.models[project], else: world_model(state, project, limit)
+  end
+
+  defp frame_disposition(reason, frame, state, project, token, now) do
+    if reason do
+      Map.merge(frame, %{
+        "disposition" => "clear",
+        "reason" => reason,
+        "token" => nil,
+        "view" => nil
+      })
+    else
+      view = Map.fetch!(state.models, project)
+
+      current = frame_token(state, project, view)
+
+      if token == current do
+        Map.merge(frame, %{"disposition" => "unchanged", "token" => current, "view" => nil})
+      else
+        view =
+          view
+          |> Map.put("as_of_ms", now)
+          |> Map.put("ledger_revision", state.ledger["revision"])
+
+        Map.merge(frame, %{"disposition" => "replace", "token" => current, "view" => view})
+      end
+    end
+  end
+
+  defp select_background_route(route_id, state) do
+    if route_id == state.background_route do
+      {:reply, :ok, state}
+    else
+      next = cancel_attention(%{state | background_route: route_id, attention_last: %{}})
+      {:reply, if(next.storage_ok?, do: :ok, else: {:error, :store_write_failed}), next}
+    end
+  end
+
+  defp read_stored_range(state, project, from, until_ms, limit) do
+    case Jarvis.Store.SQLite.work_range(
+           state.store_ref,
+           state.ledger["revision"],
+           project,
+           from,
+           until_ms,
+           limit
+         ) do
+      {:ok, selection} ->
+        History.project(state.ledger, project, from, until_ms, limit, selection)
+
+      error ->
+        error
+    end
+  end
+
+  defp commit_intent_change(state, project, ledger, value) do
+    if Intent.context(state.ledger, project) == Intent.context(ledger, project) do
+      reply_commit(state, ledger, {:ok, value})
+    else
+      world = World.cut_context(state.world, project, state.clock.())
+
+      case update_world(state, world, ledger) do
+        {:ok, next} -> {:reply, {:ok, value}, schedule(next)}
+        {:error, next} -> {:reply, {:error, :store_write_failed}, next}
+      end
+    end
+  end
+
+  defp cancel_jobs(ids, jobs) do
+    Enum.reduce(ids, jobs, fn job_id, acc ->
+      Map.update!(
+        acc,
+        job_id,
+        &(Map.take(&1, ~w(id digest intent status)) |> Map.put("status", "deleted"))
+      )
+    end)
+  end
+
+  defp retire_project_jobs(jobs, project) do
+    Map.new(jobs, fn {id, job} ->
+      if job["project_id"] == project,
+        do:
+          {id,
+           Map.take(job, ~w(id digest intent status managed_read))
+           |> Map.put("status", "deleted")},
+        else: {id, job}
+    end)
+  end
+
+  defp resolve_anchor(row, state, project) do
+    case WorkMemory.anchor(row) do
+      %{"id" => id} ->
+        case memory_record(state, project, "work", id) do
+          {:ok, evidence} -> [evidence]
+          _ -> []
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  defp normalize_recipe(args, project, capability, version) do
+    with {:ok, recipe} <- Workflow.validate(args["recipe"], project) do
+      {:ok,
+       %{
+         "capability" => capability,
+         "version" => version,
+         "args" => Map.put(args, "recipe", recipe)
+       }}
+    end
+  end
+
+  defp commit_confirmation(next, ledger, id, entry) do
+    case commit(next, ledger) do
+      {:ok, next} ->
+        next = dispatch(next, id, entry.plan)
+        {:ok, %{operation_id: id, status: :accepted}, next}
+
+      {:error, next} ->
+        {:error, :store_write_failed, next}
+    end
+  end
+
+  defp resource_read_running?(state, args) do
+    Enum.any?(state.runs, fn {_, run} ->
+      Enum.any?(run.steps, fn step ->
+        step["capability"] == "resource.read" and step["args"] == args
+      end)
+    end)
+  end
+
+  defp advance_run(state, id, run) do
+    cond do
+      Enum.any?(state.active, fn {_, a} -> a.id == id end) ->
+        state
+
+      authorize_project(state, run.project) != :ok or run.session != state.session ->
+        finish_run(state, id, "cancelled")
+
+      not run_current?(state, run) ->
+        finish_run(state, id, "failed")
+
+      run.index >= length(run.steps) ->
+        finish_run(state, id, if(run.simulated?, do: "simulated", else: "verified"))
+
+      scan_step?(run, state) ->
+        finish_run(state, id, "failed")
+
+      true ->
+        execute_step(state, id, run, Enum.at(run.steps, run.index))
+    end
+  end
+
+  defp commit_step(state, ledger, run, args, step_id, id) do
+    case commit(state, ledger) do
+      {:ok, next} ->
+        {module, config} = next.executor
+        task_context = Intent.context(next.ledger, run.project)
+
+        work = fn ->
+          execute_read_step(module, run, args, step_id, config)
+        end
+
+        entry = %{
+          kind: :resource_read,
+          id: id,
+          step_id: step_id,
+          project: run.project,
+          args: args,
+          task_context: task_context
+        }
+
+        start_worker(next, entry, @scan_timeout, work)
+
+      {:error, next} ->
+        next
+    end
+  end
+
+  defp worker_failure_status(result) do
+    if result in [{:error, :deadline_elapsed}, {:error, :worker_failed}],
+      do: "uncertain",
+      else: "failed"
+  end
+
+  defp settle_scan(result, state, entry) do
+    case result do
+      {:ok, facts} ->
+        case Ledger.scan(state.ledger, entry.project, facts, state.wall.()) do
+          {:ok, ledger} -> {ledger, true}
+          _ -> {Ledger.mark_scan_stale(state.ledger, entry.project), false}
+        end
+
+      _ ->
+        {Ledger.mark_scan_stale(state.ledger, entry.project), false}
+    end
+  end
+
+  defp validate_interpretation(entry, candidate) do
+    case WorldModel.Interpretation.validate_result(entry.context, candidate) do
+      {:ok, validated} -> {"accepted", validated}
+      _ -> {"failed", :invalid_interpretation}
+    end
+  end
+
+  defp cancel_entries(entries) do
+    if Enum.any?(entries, fn {_, e} -> Map.get(e, :review?, false) end),
+      do: "cancelled",
+      else: "uncertain"
+  end
+
+  defp build_review(scope, state, project, route_id, id, note) do
+    evidence = Review.evidence(scope, recall(state, project))
+
+    route =
+      case if(route_id,
+             do: select_route(state, route_id),
+             else: {:error, :no_selected_model}
+           ) do
+        {:ok, %{mode: mode} = r} when mode in [:local, :test] -> r
+        _ -> nil
+      end
+
+    entry = %{
+      id: id,
+      project: project,
+      scope: scope,
+      review?: true,
+      kind: :cognition,
+      epoch: state.session,
+      route_id: route && route.id,
+      note: note
+    }
+
+    case Ledger.reserve(state.ledger, id, id, "session.review", project, state.wall.()) do
+      {:ok, ledger} ->
+        ledger =
+          update_in(
+            ledger,
+            ["jobs", id],
+            &Map.merge(&1, %{
+              "scope" => scope,
+              "evidence" => evidence,
+              "route_id" => entry.route_id
+            })
+          )
+
+        case commit(state, ledger) do
+          {:ok, next} ->
+            next = enqueue_review(next, entry)
+            {:ok, Ledger.job(next.ledger, id), next}
+
+          {:error, next} ->
+            {:error, :store_write_failed, next}
+        end
+
+      error ->
+        error
+    end
+  end
+
+  defp replace_pending_review(state) do
+    if state.review_pending do
+      case commit(
+             state,
+             Ledger.settle(state.ledger, state.review_pending.id, "skipped", state.wall.())
+           ) do
+        {_, next} -> next
+      end
+    else
+      state
+    end
+  end
+
+  defp maybe_scan_review(next, entry) do
+    if next.executor && next.auto_scan? && MapSet.member?(next.enabled, "project.scan") &&
+         not Enum.any?(next.active, fn {_, a} ->
+           a.kind == :scan and a.project == entry.project
+         end) do
+      {module, config} = next.executor
+
+      start_worker(next, Map.put(entry, :phase, :scan), 15_000, fn ->
+        module.scan(entry.project, entry.id, config)
+      end)
+    else
+      start_review_model(next, entry)
+    end
+  end
+
+  defp forget_review_jobs(jobs, project) do
+    Map.new(jobs, fn {id, job} ->
+      if job["type"] == "session.review" and job["project_id"] == project,
+        do: {id, Map.take(job, ~w(id digest intent status)) |> Map.put("status", "deleted")},
+        else: {id, job}
+    end)
+  end
+
+  defp active_review_status(state, job) do
+    Enum.find_value(state.active, fn {_, e} ->
+      if e.id == job["id"] and Map.get(e, :review?, false), do: e
+    end) ||
+      if state.review_pending && state.review_pending.id == job["id"],
+        do: state.review_pending
+  end
+
+  defp apply_sample(data, outcome, kind, obs, next) do
+    sample = observation_sample(data)
+    sample = if is_map(sample), do: sample, else: %{}
+    coverage = Map.get(sample, "coverage") || %{}
+    coverage = if is_map(coverage), do: coverage, else: %{}
+
+    Trace.emit(
+      :checkout_admission,
+      Map.merge(Trace.outcome(outcome), %{
+        component: :runtime,
+        kind: kind,
+        project: if(is_map(data), do: Map.get(data, :project_id)),
+        generation: obs.generation,
+        sequence: obs.sequence,
+        commit: Map.get(sample, "commit"),
+        parent: Map.get(sample, "parent"),
+        offset: Map.get(coverage, "offset"),
+        remaining: Map.get(coverage, "remaining"),
+        revision: next.ledger["revision"],
+        frontier: if(is_map(data), do: Map.get(data, :previous)),
+        base: if(is_map(data), do: Map.get(data, :base)),
+        head: if(is_map(data), do: Map.get(data, :head))
+      })
+    )
+
+    trace_reconciliation(kind, outcome, data, obs, next)
+  end
+
+  defp restore_evidence(row, refs, restored, state, project) do
+    Enum.reduce(row["context"]["evidence"], refs, fn e, acc ->
+      if e["kind"] == "work_sample" and e not in restored["work_samples"] and
+           Jarvis.Store.SQLite.cold_record(
+             state.store_ref,
+             state.ledger["revision"],
+             project,
+             "work",
+             e["id"]
+           ) == {:ok, e}, do: Map.put(acc, e["id"], project), else: acc
+    end)
+  end
+
+  defp update_boundary(prior, marker_id, stop, id, stream, start, state) do
+    if prior && prior["id"] == marker_id && stop - prior["ended_at_ms"] < 5_000 do
+      prior
+    else
+      %{
+        "id" => marker_id,
+        "source_id" => id,
+        "project_id" => stream.project_id,
+        "started_at_ms" => start,
+        "ended_at_ms" => stop,
+        "duration_ms" => max(0, stream.last_seen_at_ms - stream.started_at_ms),
+        "reason" => "incomplete"
+      }
+      |> Intent.attach(state.ledger, stream.project_id)
+    end
+  end
+
+  defp update_ledger(state, ledger) do
+    if state.ledger["jobs"] != ledger["jobs"] or
+         state.ledger["resources"] != ledger["resources"],
+       do: Ledger.compact_reads(ledger),
+       else: ledger
+  end
+
+  defp projections_changed?(next, before) do
+    next.visual_selections != before.visual_selections or
+      next.attention != before.attention or next.work_result != before.work_result or
+      (next.attention != [] and next.active != before.active) or
+      next.ledger["history_schedules"] != before.ledger["history_schedules"]
+  end
+
+  defp revoke_stale_step(state, plan, ref) do
+    if TaskSteps.check(state.ledger, plan.project, ref) == :ok,
+      do: plan,
+      else: Map.put(plan, :task_step_ref, :invalid)
+  end
+
+  defp episode_candidates(state, old_episodes, before) do
+    for row <- Enum.reverse(state.ledger["episodes"]),
+        not MapSet.member?(old_episodes, row["id"]),
+        row["reason"] in ~w(idle session_inactive workspace_changed task_changed),
+        row["duration_ms"] >= @min_episode_ms,
+        not Enum.any?(state.ledger["work_samples"], fn sample ->
+          sample["project_id"] == row["project_id"] and
+            sample["observed_at_ms"] >= row["started_at_ms"] and
+            sample["observed_at_ms"] <= row["ended_at_ms"]
+        end),
+        source = row["source_id"],
+        stream = state.world.streams[source],
+        previous = before.world.streams[source],
+        not is_nil(stream) and not is_nil(previous),
+        stream.generation == previous.generation and stream.missing == previous.missing,
+        binding = {source, stream.generation, stream.missing},
+        binding_current?(state, binding),
+        do: attention_entry(state, Knowledge.episode_context(row), binding)
+  end
+
+  defp checkout_cooldown(state, project) do
+    case state.attention_last[{project, "interpret_work"}] do
+      nil -> 0
+      last -> max(0, last + 5_000 - state.clock.())
+    end
+  end
+
+  defp collect_candidate(row, chosen, acc, state, route, binding, entries) do
+    project = row["project_id"]
+
+    if MapSet.member?(chosen, project) do
+      acc
+    else
+      case Knowledge.checkout_candidate(state.ledger, row, route, state.wall.()) do
+        nil ->
+          acc
+
+        context ->
+          {MapSet.put(chosen, project), [attention_entry(state, context, binding) | entries]}
+      end
+    end
+  end
+
+  defp launch_interpretation(state, entry, route, now) do
+    case Knowledge.start(state.ledger, entry.context, route, state.wall.()) do
+      {:ok, ledger} ->
+        case commit(state, ledger) do
+          {:ok, next} ->
+            launch_attention(next, entry, route, now)
+
+          {:error, next} ->
+            next
+        end
+
+      {:error, reason} ->
+        Trace.emit(
+          :interpretation_admission,
+          Map.merge(worker_trace(entry), %{
+            status: :error,
+            reason: reason,
+            stage: :ledger_admission
+          })
+        )
+
+        start_attention(%{state | attention_dropped: state.attention_dropped + 1})
+    end
+  end
+
+  defp history_due?(state, project, now) do
+    case state.attention_last[{project, "summarize_history"}] do
+      nil -> 0
+      last -> max(0, last + @attention_cooldown - now)
+    end
+  end
+
+  defp commit_history_attempt(state, ledger, entry, route) do
+    case commit(state, ledger) do
+      {:ok, next} -> launch_attention(next, entry, route, state.clock.())
+      {:error, next} -> next
+    end
+  end
+
+  defp record_model_change(old, current, acc, project) do
+    if old == current do
+      acc
+    else
+      cursor = acc.change_cursor + 1
+
+      change = %{
+        "cursor" => cursor,
+        "project_id" => project,
+        "semantic_revision" => current,
+        "kind" => if(is_nil(current), do: "removed", else: "updated")
+      }
+
+      %{
+        acc
+        | change_cursor: cursor,
+          changes: Enum.take([change | acc.changes], @change_limit)
+      }
+    end
+  end
+
+  defp commit_due_timers(next) do
+    case commit(next, Ledger.fire_due(next.ledger, next.wall.())) do
+      {_, final} -> final
+    end
+  end
+
+  defp stream_deadlines(state, now) do
+    for(
+      {_, s} <- state.world.streams,
+      s.generation && is_integer(s.last_seen_at_ms),
+      do: max(0, s.last_seen_at_ms + state.ttl - now)
+    )
+  end
+
+  defp commit_initial(state, initial) do
+    startup_step(:startup_commit, fn -> commit(state, initial) end)
+  end
+
+  defp report_checkout_change(world, state, owner, projects) do
+    if world != state.world or is_nil(owner) do
+      Trace.emit(:checkout_authority, %{
+        component: :runtime,
+        status: :configured,
+        project_count: length(projects)
+      })
+    end
+  end
+
+  defp prior_answer(state, owner, projects) do
+    Enum.find_value(state.work_answer_order, fn key ->
+      case state.work_answers[key] do
+        %{
+          owner: ^owner,
+          projects: ^projects,
+          answer: %{"status" => "answered"},
+          question: previous
+        } ->
+          previous
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp cancel_related_jobs(ids, state) do
+    Enum.reduce(ids, state, fn job_id, acc ->
+      case cancel_job(acc, job_id) do
+        {_, next} -> next
+        :unknown -> acc
+      end
+    end)
+  end
+
+  defp remove_project_records(acc, collection, project) do
+    update_in(acc, [collection], fn rows ->
+      Map.reject(rows, fn {_, row} -> row["project_id"] == project end)
+    end)
+  end
+
+  defp hydrate_packet(pages, state, project, works, interpretations) do
+    if Enum.all?(pages, fn {_, result} -> match?({:ok, _}, result) end) do
+      w = for {"work", {:ok, page}} <- pages, row <- page["records"], do: row
+
+      i =
+        for {"interpretation", {:ok, page}} <- pages,
+            row <- page["records"],
+            do: Map.delete(row, "user_correction")
+
+      # Original anchor from a cold accepted context must remain independently
+      # addressable or be explicitly a frozen-only historical observation.
+      originals =
+        i
+        |> Enum.uniq_by(& &1["context"]["anchor_id"])
+        |> Enum.flat_map(fn row ->
+          resolve_anchor(row, state, project)
+        end)
+
+      {:cont, {:ok, works ++ w ++ originals, interpretations ++ i}}
+    else
+      {:halt, {:error, :history_recall_unavailable}}
+    end
+  end
+
+  defp commit_scan_step(state, ledger, run, step_id, id) do
+    case commit(state, ledger) do
+      {:ok, next} ->
+        {module, config} = next.executor
+
+        work = fn ->
+          run_scan(module, run, step_id, config)
+        end
+
+        start_worker(
+          next,
+          %{kind: :scan, id: id, step_id: step_id, project: run.project},
+          @scan_timeout,
+          work
+        )
+
+      {:error, next} ->
+        next
+    end
+  end
+
+  defp settle_cancelled_jobs(entries, state) do
+    Enum.reduce(entries, state.ledger, fn {_, entry}, acc ->
+      stop_worker(entry)
+
+      if entry.kind == :scan,
+        do:
+          acc
+          |> Ledger.mark_scan_stale(entry.project)
+          |> Ledger.settle(entry.step_id, "uncertain", state.wall.()),
+        else: acc
+    end)
+  end
+
+  defp build_review_card(scope, job, state, projection) do
+    if scope do
+      result = if job, do: state.results[job["id"]], else: nil
+      evidence = if job, do: job["evidence"], else: Review.evidence(scope, projection)
+
+      entry =
+        if job do
+          active_review_status(state, job)
+        end
+
+      evidence =
+        review_evidence(state, result, entry, evidence)
+
+      status =
+        review_status(job, result)
+
+      %{
+        "version" => 1,
+        "scope" => scope,
+        "evidence" => evidence,
+        "deterministic" => Review.deterministic(scope, evidence),
+        "job" => job && Map.take(job, ~w(id status reason route_id)),
+        "status" => status,
+        "result" => result && result["review"],
+        "checkpoint" => projection["checkpoint"]
+      }
+    else
+      %{
+        "version" => 1,
+        "scope" => nil,
+        "status" => "no_session",
+        "checkpoint" => projection["checkpoint"]
+      }
+    end
+  end
+
+  defp restore_archive_refs(rows, restored, state, project) do
+    Enum.reduce(rows, restored["archive_refs"], fn
+      {"interpretation", row}, refs ->
+        restore_evidence(row, refs, restored, state, project)
+
+      _, refs ->
+        refs
+    end)
+  end
+
+  defp committed_store(result, state, next) do
+    case result do
+      {:ok, store_ref} ->
+        :telemetry.execute([:jarvis, :ledger, :committed], %{revision: next["revision"]}, %{
+          instance: self()
+        })
+
+        {:ok, %{state | ledger: next, store_ref: store_ref}}
+
+      _ ->
+        storage_failure(state)
+    end
+  end
+
+  defp changed_samples(state, old_work) do
+    for row <- state.ledger["work_samples"],
+        not MapSet.member?(old_work, row["id"]),
+        row == Knowledge.latest_work(state.ledger, row["project_id"], row["record_id"]),
+        source = row["data"]["source_id"],
+        stream = state.world.streams[source],
+        not is_nil(stream),
+        stream.project_id == row["project_id"] and
+          stream.application == row["data"]["application"],
+        stream.session == :active and stream.engaged == true,
+        binding = {source, stream.generation, stream.missing},
+        binding_current?(state, binding),
+        do: attention_entry(state, Knowledge.work_context(row, state.ledger), binding)
+  end
+
+  defp schedule_checkout(candidates, state) do
+    Enum.reduce(candidates, state, fn entry, acc ->
+      if length(acc.attention) < @attention_limit and attention_current?(acc, entry) do
+        Trace.emit(
+          :interpretation_queued,
+          Map.put(worker_trace(entry), :queue_depth, length(acc.attention) + 1)
+        )
+
+        %{acc | attention: acc.attention ++ [entry]}
+      else
+        acc
+      end
+    end)
+  end
+
+  defp collect_scope_models(scope_keys, state, now) do
+    Map.new(scope_keys, fn {project, scope_key} ->
+      if state.model_scope_keys[project] == scope_key and Map.has_key?(state.models, project) do
+        {project, state.models[project]}
+      else
+        view =
+          WorldModel.project(
+            state.ledger,
+            state.world,
+            project,
+            now,
+            state.anchor_mono,
+            state.anchor_wall,
+            16
+          )
+
+        {project, Map.put(view, "semantic_revision", WorldModel.semantic_revision(view))}
+      end
+    end)
+  end
+
+  defp scan_step?(run, state) do
+    Enum.at(run.steps, run.index)["capability"] == "project.scan" and
+      Enum.any?(state.active, fn {_, a} ->
+        a.kind == :scan and a.project == run.project
+      end)
+  end
+
+  defp execute_read_step(module, run, args, step_id, config) do
+    case module.read_resource(
+           run.project,
+           args["resource_id"],
+           args["revision"],
+           step_id,
+           config
+         ) do
+      {:ok, result} ->
+        if Resources.valid_result?(result, args["revision"]),
+          do: {:ok, result},
+          else: {:error, :invalid_resource_result}
+
+      _ ->
+        {:error, :resource_read_failed}
+    end
+  end
+
+  defp observation_sample(data) do
+    if is_map(data), do: Map.get(data, :sample) || %{}, else: %{}
+  end
+
+  defp collect_bound_checkout(state, binding, source, route) do
+    if binding_current?(state, binding) do
+      busy = state.attention ++ Map.values(state.active)
+
+      candidates =
+        state.ledger["work_samples"]
+        |> Enum.reverse()
+        |> Enum.filter(fn row ->
+          row["data"]["source_id"] == source and Knowledge.semantic_work?(row) and
+            World.checkout_authorized?(state.world, source, row["project_id"])
+        end)
+        |> Enum.reject(fn row ->
+          Enum.any?(
+            busy,
+            &(&1.kind == :world_interpretation and &1.project == row["project_id"])
+          )
+        end)
+        |> Enum.sort_by(&Knowledge.checkout_attention_priority(state.ledger, &1))
+        |> Enum.reduce({MapSet.new(), []}, fn row, {chosen, entries} = acc ->
+          collect_candidate(row, chosen, acc, state, route, binding, entries)
+        end)
+        |> elem(1)
+        |> Enum.reverse()
+
+      schedule_checkout(candidates, state)
+    else
+      state
+    end
+  end
+
+  defp trace_reconciliation(kind, outcome, data, obs, next) do
+    if kind == :checkout_reconcile and outcome == :ok do
+      Trace.emit(:history_reconciled, %{
+        component: :runtime,
+        project: data.project_id,
+        frontier: data.previous,
+        base: data.base,
+        head: data.head,
+        generation: obs.generation,
+        sequence: obs.sequence,
+        revision: next.ledger["revision"],
+        retained: true
+      })
+    end
+  end
+
+  defp run_scan(module, run, step_id, config) do
+    case module.scan(run.project, step_id, config) do
+      {:ok, facts} ->
+        if Ledger.valid_scan?(facts),
+          do: {:ok, facts},
+          else: {:error, :invalid_scan_result}
+
+      _ ->
+        {:error, :scan_failed}
+    end
+  end
+
+  defp review_status(job, result) do
+    cond do
+      is_nil(job) -> "not_requested"
+      job["status"] == "completed" and is_nil(result) -> "unavailable"
+      true -> job["status"]
+    end
+  end
+
+  defp execute_reserved(state, ledger, run, id, step_id, step, now) do
+    capability = step["capability"]
+
+    case capability do
+      "project.scan" ->
+        ledger =
+          ledger
+          |> put_in(["jobs", step_id, "status"], "running")
+          |> put_in(["jobs", id, "step"], run.index)
+
+        commit_scan_step(state, ledger, run, step_id, id)
+
+      "resource.read" ->
+        args = step["args"]
+        ledger = put_in(ledger, ["jobs", step_id, "status"], "running")
+
+        commit_step(state, ledger, run, args, step_id, id)
+
+      "project.verify" ->
+        step_success(state, ledger, id, step_id, run, "simulated")
+
+      "workflow.draft" ->
+        settle_step(
+          save_recipe(ledger, run, step["args"]["recipe"], step_id, now),
+          state,
+          ledger,
+          id,
+          step_id,
+          run
+        )
+
+      _ ->
+        settle_step(
+          Ledger.record(ledger, capability, step["args"], step_id, now),
+          state,
+          ledger,
+          id,
+          step_id,
+          run
+        )
+    end
+  end
+
+  defp run_current?(state, run) do
+    revision_current(state, run.recipe_ref) == :ok and revision_current(state, run.edit) == :ok and
+      Acquisition.check(state.ledger, run.project, Map.get(run, :question_ref)) == :ok and
+      TaskSteps.check(state.ledger, run.project, Map.get(run, :task_step_ref)) == :ok
+  end
+
+  defp review_evidence(state, result, entry, evidence) do
+    cond do
+      result -> result["evidence"]
+      entry -> volatile_evidence(state, entry)
+      true -> evidence
+    end
+  end
+
+  defp settle_step(result, state, ledger, id, step_id, run) do
+    case result do
+      {:ok, ledger} -> step_success(state, ledger, id, step_id, run, "verified")
+      _ -> step_failure(state, ledger, id, step_id, "failed")
+    end
+  end
 end

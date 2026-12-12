@@ -106,7 +106,7 @@ defmodule Jarvis.Core.WorldModel.Context do
             |> Map.put("evidence", evidence)
             |> Map.put("consolidation", History.summarize(evidence))
 
-          if fits?(candidate), do: candidate, else: base
+          fit_packet(candidate, base)
         else
           base
         end
@@ -131,20 +131,7 @@ defmodule Jarvis.Core.WorldModel.Context do
             Map.get(question, "resolution_evidence_ids", []) ++
             Enum.map(Map.get(question, "acquired_evidence", []), & &1["evidence_id"])
 
-        if Enum.all?(refs, &Map.has_key?(index, &1)) do
-          evidence = Enum.uniq_by(acc["evidence"] ++ Enum.map(refs, &index[&1]), & &1["id"])
-
-          candidate = %{
-            acc
-            | "questions" => acc["questions"] ++ [question],
-              "evidence" => evidence,
-              "consolidation" => History.summarize(evidence)
-          }
-
-          {:cont, if(fits?(candidate), do: candidate, else: acc)}
-        else
-          {:cont, acc}
-        end
+        add_question_evidence(refs, index, acc, question)
       end
     end)
   end
@@ -168,5 +155,26 @@ defmodule Jarvis.Core.WorldModel.Context do
     evidence
     |> Enum.filter(&(&1["kind"] == kind))
     |> Enum.max_by(&{&1["observed_at_ms"], &1["id"]}, fn -> nil end)
+  end
+
+  defp fit_packet(candidate, base) do
+    if fits?(candidate), do: candidate, else: base
+  end
+
+  defp add_question_evidence(refs, index, acc, question) do
+    if Enum.all?(refs, &Map.has_key?(index, &1)) do
+      evidence = Enum.uniq_by(acc["evidence"] ++ Enum.map(refs, &index[&1]), & &1["id"])
+
+      candidate = %{
+        acc
+        | "questions" => acc["questions"] ++ [question],
+          "evidence" => evidence,
+          "consolidation" => History.summarize(evidence)
+      }
+
+      {:cont, if(fits?(candidate), do: candidate, else: acc)}
+    else
+      {:cont, acc}
+    end
   end
 end

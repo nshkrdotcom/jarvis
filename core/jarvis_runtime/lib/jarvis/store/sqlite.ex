@@ -3,8 +3,7 @@ defmodule Jarvis.Store.SQLite do
   Atomic private SQLite ledger. Work and interpretation records are stored as
   individually keyed rows; the metadata payload retains their exact membership
   and work order. Exact retained work originals are referenced by interpretation
-  contexts on disk, expanded before logical validation. Legacy inline and v1
-  row snapshots migrate on the first successful revision commit, never on open.
+  contexts on disk, expanded before logical validation. Only the current envelope is accepted.
   Indexed range reads preserve the existing logical history projection.
   """
   @behaviour Jarvis.Store
@@ -12,11 +11,10 @@ defmodule Jarvis.Store.SQLite do
   alias Jarvis.Core.Ledger
   alias Jarvis.Core.WorldModel.Knowledge
   alias Jarvis.Diagnostics, as: Trace
-  @compile {:no_warn_undefined, Exqlite.Sqlite3}
+
   @max_bytes 16_000_000
   @max_row_bytes 262_144
-  @row_format "jarvis_history_rows_v1"
-  @ref_format "jarvis_history_refs_v2"
+
   @format "jarvis_history_archive_v3"
   @history_time "json_extract(payload,'$.observed_at_ms')"
 
@@ -29,8 +27,7 @@ defmodule Jarvis.Store.SQLite do
 
   @impl true
   def open(path) when is_binary(path) do
-    with true <- Code.ensure_loaded?(SQL) || {:error, :sqlite_driver_missing},
-         {:ok, conn} <- SQL.open(path) do
+    with {:ok, conn} <- SQL.open(path) do
       case initialize(conn) do
         :ok ->
           {:ok, conn}
@@ -45,12 +42,45 @@ defmodule Jarvis.Store.SQLite do
   def open(_), do: {:error, :invalid_store_path}
 
   defp initialize(conn) do
-    with :ok <-
+    with :ok <- SQL.execute(conn, "PRAGMA busy_timeout=100"),
+         {:ok, mode} <- storage_mode(conn),
+         :ok <-
            SQL.execute(
              conn,
-             "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;"
-           ),
-         :ok <-
+             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;"
+           ) do
+      initialize_schema(conn, mode)
+    end
+  end
+
+  defp storage_mode(conn) do
+    case query(conn, "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1", []) do
+      {:ok, :done} ->
+        {:ok, :new}
+
+      {:ok, {:row, [1]}} ->
+        with {:ok, _, stored} <- read_header(conn), true <- valid_header?(stored) do
+          {:ok, :existing}
+        else
+          _ -> {:error, :invalid_store}
+        end
+
+      error ->
+        error
+    end
+  end
+
+  defp initialize_schema(_, :existing), do: :ok
+
+  defp initialize_schema(conn, :new) do
+    case transaction(conn, "BEGIN IMMEDIATE", fn -> create_schema(conn) end) do
+      {:ok, :created} -> :ok
+      error -> error
+    end
+  end
+
+  defp create_schema(conn) do
+    with :ok <-
            SQL.execute(
              conn,
              "CREATE TABLE IF NOT EXISTS jarvis_ledger (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)"
@@ -88,10 +118,10 @@ defmodule Jarvis.Store.SQLite do
            CREATE INDEX IF NOT EXISTS jarvis_resource_work ON jarvis_resource_observations(work_id);
            """),
          {:ok, :done} <-
-           query(conn, "INSERT OR IGNORE INTO jarvis_ledger VALUES (1,0,?)", [
-             JSON.encode!(Ledger.new())
+           query(conn, "INSERT INTO jarvis_ledger VALUES (1,0,?)", [
+             JSON.encode!(header(Ledger.new()))
            ]) do
-      :ok
+      {:ok, :created}
     end
   end
 
@@ -105,20 +135,20 @@ defmodule Jarvis.Store.SQLite do
              {:ok, data} <- restore(conn, stored),
              true <-
                (Ledger.valid?(data) and data["revision"] == revision) || {:error, :ledger_invalid},
-             :ok <- validate_archive(conn, Ledger.normalize(data)) do
-          {:ok, {data, format_version(stored)}}
+             :ok <- validate_archive(conn, data) do
+          {:ok, data}
         end
       end)
 
     case result do
-      {:ok, {data, version}} ->
+      {:ok, data} ->
         Trace.emit(:store_history, %{
           component: :sqlite,
           stage: :load,
           status: :ok,
-          normalized: version > 0,
-          format_version: version,
-          reference_count: if(version >= 2, do: reference_count(history_rows(data)), else: 0),
+          normalized: true,
+          format_version: 3,
+          reference_count: reference_count(history_rows(data)),
           work_count: length(Map.get(data, "work_samples", [])),
           interpretation_count: map_size(Map.get(data, "world_knowledge", %{})),
           cold_work_count: archive_total(data, "work"),
@@ -139,8 +169,7 @@ defmodule Jarvis.Store.SQLite do
                    :history_header_invalid,
                    :history_manifest_mismatch,
                    :history_row_invalid,
-                   :history_reference_invalid,
-                   :legacy_rows_present
+                   :history_reference_invalid
                  ] ->
               code
 
@@ -172,60 +201,17 @@ defmodule Jarvis.Store.SQLite do
     payload = JSON.encode!(envelope)
 
     result =
-      with true <- valid_header?(envelope) || {:error, :history_header_invalid},
-           true <- byte_size(payload) <= @max_bytes || {:error, :ledger_size_limit},
-           true <- data["revision"] == expected + 1 || {:error, :revision_conflict} do
-        transaction(conn, "BEGIN IMMEDIATE", fn ->
-          with {:ok, revision, stored} <- read_header(conn),
-               true <- revision == expected || {:error, :revision_conflict},
-               {:ok, old} <- previous_rows(conn, stored, previous, expected),
-               next = history_rows(data),
-               :ok <-
-                 write_archive(
-                   conn,
-                   previous || Ledger.normalize(stored["ledger"] || stored),
-                   Ledger.normalize(data),
-                   movements
-                 ),
-               {:ok, inserted, removed} <- write_delta(conn, old, next),
-               :ok <-
-                 index_resources(
-                   conn,
-                   old,
-                   next,
-                   movements,
-                   format_version(stored),
-                   previous || Ledger.normalize(stored["ledger"] || stored),
-                   data
-                 ),
-               {:ok, :done} <-
-                 query(
-                   conn,
-                   "UPDATE jarvis_ledger SET revision=?, payload=? WHERE id=1 AND revision=?",
-                   [data["revision"], payload, expected]
-                 ),
-               {:ok, 1} <- SQL.changes(conn) do
-            {:ok, {format_version(stored), inserted, removed, reference_count(next)}}
-          else
-            {:ok, n} when is_integer(n) -> {:error, :revision_conflict}
-            {:error, reason} when is_atom(reason) -> {:error, reason}
-            _ -> {:error, :sqlite_write_failed}
-          end
-        end)
-      end
+      write_snapshot(envelope, payload, data, expected, conn, previous, movements)
 
     case result do
-      {:ok, {previous_format, inserted, removed, references}} ->
-        migrated = previous_format != 3
-
-        if migrated or inserted > 0 or removed > 0 do
+      {:ok, {inserted, removed, references}} ->
+        if inserted > 0 or removed > 0 do
           Trace.emit(:store_history, %{
             component: :sqlite,
-            stage: if(migrated, do: :migration, else: :delta),
+            stage: :delta,
             status: :ok,
             normalized: true,
             format_version: 3,
-            previous_format: previous_format,
             reference_count: references,
             revision: data["revision"],
             previous_revision: expected,
@@ -280,8 +266,6 @@ defmodule Jarvis.Store.SQLite do
     end
   end
 
-  # The envelope is deliberately not a valid legacy Ledger. An older binary
-  # must fail closed rather than treating the separate history as empty.
   defp header(data) do
     %{
       "format" => @format,
@@ -290,11 +274,6 @@ defmodule Jarvis.Store.SQLite do
       "interpretation_ids" => Map.keys(Map.get(data, "world_knowledge", %{})) |> Enum.sort()
     }
   end
-
-  defp format_version(%{"format" => @format}), do: 3
-  defp format_version(%{"format" => @ref_format}), do: 2
-  defp format_version(%{"format" => @row_format}), do: 1
-  defp format_version(_), do: 0
 
   defp read_header(conn) do
     with {:ok, {:row, [revision, payload]}} <-
@@ -308,28 +287,15 @@ defmodule Jarvis.Store.SQLite do
     end
   end
 
-  defp restore(conn, %{"format" => format} = stored)
-       when format in [@format, @ref_format, @row_format] do
+  defp restore(conn, stored) do
     with true <- valid_header?(stored) || {:error, :history_header_invalid},
          {:ok, rows} <- read_rows(conn) do
       restore_rows(stored, rows)
     end
   end
 
-  defp restore(conn, %{"schema" => 1} = stored) do
-    # A legacy snapshot and separately populated history are ambiguous. Do
-    # not silently merge, discard or overwrite either representation.
-    case query(conn, "SELECT COUNT(*) FROM jarvis_history_rows", []) do
-      {:ok, {:row, [0]}} -> {:ok, stored}
-      {:ok, {:row, [_]}} -> {:error, :legacy_rows_present}
-      _ -> {:error, :invalid_store}
-    end
-  end
-
-  defp restore(_, _), do: {:error, :invalid_store}
-
   defp valid_header?(stored) do
-    stored["format"] in [@format, @ref_format, @row_format] and
+    stored["format"] == @format and
       Enum.sort(Map.keys(stored)) == ~w(format interpretation_ids ledger work_order) and
       is_map(stored["ledger"]) and
       not Map.has_key?(stored["ledger"], "work_samples") and
@@ -355,7 +321,7 @@ defmodule Jarvis.Store.SQLite do
 
     if MapSet.new(Map.keys(rows)) == expected do
       with {:ok, interpretations} <-
-             restore_interpretations(stored["format"], interpretation_ids, rows) do
+             restore_interpretations(interpretation_ids, rows) do
         data =
           stored["ledger"]
           |> Map.put("work_samples", Enum.map(work_ids, &Map.fetch!(rows, {"work", &1})))
@@ -364,20 +330,14 @@ defmodule Jarvis.Store.SQLite do
         # The fast save/4 path derives the old physical representation from
         # the owner's exact logical ledger. Require the same canonical packing
         # at load so it can never mistake a different stored row for unchanged.
-        if stored["format"] in [@format, @ref_format] and history_rows(data) != rows,
-          do: {:error, :history_reference_invalid},
-          else: {:ok, data}
+        verify_restored_rows(data, rows)
       end
     else
       {:error, :history_manifest_mismatch}
     end
   end
 
-  defp restore_interpretations(@row_format, ids, rows) do
-    {:ok, Map.new(ids, &{&1, Map.fetch!(rows, {"interpretation", &1})})}
-  end
-
-  defp restore_interpretations(format, ids, rows) when format in [@format, @ref_format] do
+  defp restore_interpretations(ids, rows) do
     Enum.reduce_while(ids, {:ok, %{}}, fn id, {:ok, restored} ->
       row = Map.fetch!(rows, {"interpretation", id})
 
@@ -393,15 +353,7 @@ defmodule Jarvis.Store.SQLite do
     evidence
     |> Enum.reduce_while({:ok, []}, fn
       %{"work_ref" => id} = ref, {:ok, acc} when map_size(ref) == 1 ->
-        case Map.get(rows, {"work", id}) do
-          %{"kind" => "work_sample", "id" => ^id, "project_id" => project} = original ->
-            if project == row["project_id"],
-              do: {:cont, {:ok, [original | acc]}},
-              else: {:halt, {:error, :history_reference_invalid}}
-
-          _ ->
-            {:halt, {:error, :history_reference_invalid}}
-        end
+        expand_work_reference(rows, id, row, acc)
 
       %{"kind" => _} = inline, {:ok, acc} ->
         if Map.has_key?(inline, "work_ref"),
@@ -455,13 +407,12 @@ defmodule Jarvis.Store.SQLite do
     end
   end
 
-  defp history_rows(data, format \\ @format) do
+  defp history_rows(data) do
     work = Map.new(Map.get(data, "work_samples", []), &{{"work", &1["id"]}, &1})
 
     interpretations =
       Map.new(Map.get(data, "world_knowledge", %{}), fn {id, row} ->
-        compacted = if format in [@format, @ref_format], do: compact_context(row, work), else: row
-        {{"interpretation", id}, compacted}
+        {{"interpretation", id}, compact_context(row, work)}
       end)
 
     Map.merge(work, interpretations)
@@ -474,15 +425,7 @@ defmodule Jarvis.Store.SQLite do
   # evidence and context digests, including order and prior commentary.
   defp compact_context(row, work) do
     update_in(row, ["context", "evidence"], fn evidence ->
-      Enum.map(evidence, fn original ->
-        id = original["id"]
-
-        if original["kind"] == "work_sample" and
-             original["project_id"] == row["project_id"] and
-             Map.get(work, {"work", id}) == original,
-           do: %{"work_ref" => id},
-           else: original
-      end)
+      compact_evidence(evidence, row, work)
     end)
   end
 
@@ -496,8 +439,7 @@ defmodule Jarvis.Store.SQLite do
     end)
   end
 
-  defp previous_rows(conn, %{"format" => format} = stored, nil, expected)
-       when format in [@format, @ref_format, @row_format] do
+  defp previous_rows(conn, stored, nil, expected) do
     with true <- valid_header?(stored),
          {:ok, rows} <- read_rows(conn),
          {:ok, data} <- restore_rows(stored, rows),
@@ -508,27 +450,15 @@ defmodule Jarvis.Store.SQLite do
     end
   end
 
-  defp previous_rows(_conn, %{"format" => format} = stored, previous, expected)
-       when format in [@format, @ref_format, @row_format] do
+  defp previous_rows(_conn, stored, previous, expected) do
     # Only the runtime uses this path, with its own last successful commit.
     # Do not accept a stale revision or a mismatched membership/order vector.
     if valid_header?(stored) and previous["revision"] == expected and
          Map.take(header(previous), ~w(work_order interpretation_ids)) ==
            Map.take(stored, ~w(work_order interpretation_ids)) do
-      {:ok, history_rows(previous, format)}
+      {:ok, history_rows(previous)}
     else
       {:error, :history_manifest_mismatch}
-    end
-  end
-
-  defp previous_rows(conn, stored, _previous, expected) do
-    # Legacy migration writes every retained row, then switches the envelope
-    # in the same transaction. A rollback leaves the inline snapshot intact.
-    with {:ok, data} <- restore(conn, stored),
-         true <- Ledger.valid?(data) and data["revision"] == expected do
-      {:ok, %{}}
-    else
-      _ -> {:error, :invalid_store}
     end
   end
 
@@ -561,17 +491,7 @@ defmodule Jarvis.Store.SQLite do
       if byte_size(payload) > @max_row_bytes do
         {:halt, {:error, :history_row_size_limit}}
       else
-        case query(
-               conn,
-               """
-               INSERT INTO jarvis_history_rows(kind,id,project_id,payload) VALUES (?,?,?,?)
-               ON CONFLICT(kind,id) DO UPDATE SET project_id=excluded.project_id,payload=excluded.payload
-               """,
-               [kind, id, row["project_id"], payload]
-             ) do
-          {:ok, :done} -> {:cont, :ok}
-          _ -> {:halt, {:error, :history_row_write_failed}}
-        end
+        upsert_history_row(conn, kind, id, row, payload)
       end
     end)
   end
@@ -583,93 +503,19 @@ defmodule Jarvis.Store.SQLite do
 
     result =
       transaction(conn, "BEGIN", fn ->
-        with {:ok, ^expected, stored} <- read_header(conn) do
-          cond do
-            format_version(stored) > 0 and valid_header?(stored) ->
-              with {:ok, {rows, count}} <- select_work_range(conn, project, from, until_ms, limit),
-                   ids = MapSet.new(stored["work_order"]),
-                   true <-
-                     count <= MapSet.size(ids) and Enum.all?(rows, &MapSet.member?(ids, &1["id"])),
-                   {:ok, {cold, cold_count}} <-
-                     archive_range(conn, project, from, until_ms, limit),
-                   true <-
-                     cold_count <=
-                       (get_in(Ledger.normalize(stored["ledger"]), [
-                          "archive_counts",
-                          project,
-                          "work"
-                        ]) || 0) do
-                selected =
-                  (rows ++ cold)
-                  |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
-                  |> Enum.take(limit)
+        case read_header(conn) do
+          {:ok, ^expected, stored} ->
+            read_work_range(stored, conn, project, from, until_ms, limit)
 
-                {:ok, {selected, count + cold_count}}
-              else
-                {:error, reason} -> {:error, reason}
-                _ -> {:error, :history_manifest_mismatch}
-              end
+          {:ok, _, _} ->
+            {:error, :revision_conflict}
 
-            stored["schema"] == 1 ->
-              {:ok, :inline}
-
-            true ->
-              {:error, :history_header_invalid}
-          end
-        else
-          {:ok, _, _} -> {:error, :revision_conflict}
-          {:error, reason} -> {:error, reason}
+          {:error, reason} ->
+            {:error, reason}
         end
       end)
 
-    case result do
-      {:ok, {rows, count}} ->
-        Trace.emit(:store_history, %{
-          component: :sqlite,
-          stage: :select,
-          status: :ok,
-          project: project,
-          revision: expected,
-          selected_count: length(rows),
-          matched_count: count,
-          duration_ms: System.monotonic_time(:millisecond) - started
-        })
-
-        {:ok, {rows, count}}
-
-      {:ok, :inline} ->
-        {:ok, :inline}
-
-      failure ->
-        reason =
-          case failure do
-            {:error, code}
-            when code in [
-                   :revision_conflict,
-                   :invalid_store,
-                   :history_header_invalid,
-                   :history_manifest_mismatch,
-                   :history_selection_failed,
-                   :history_row_invalid,
-                   :sqlite_commit_failed
-                 ] ->
-              code
-
-            _ ->
-              :history_selection_failed
-          end
-
-        Trace.emit(:store_failure, %{
-          component: :sqlite,
-          stage: :select,
-          project: project,
-          revision: expected,
-          reason: reason,
-          duration_ms: System.monotonic_time(:millisecond) - started
-        })
-
-        {:error, :store_unavailable}
-    end
+    range_result(result, project, expected, started)
   end
 
   def work_range(_, _, _, _, _, _), do: {:error, :invalid_history_range}
@@ -784,7 +630,7 @@ defmodule Jarvis.Store.SQLite do
     Enum.reduce_while(data["archive_refs"], :ok, fn {id, project}, :ok ->
       case archive_lookup(conn, project, "work", id) do
         {:ok, row} ->
-          if row == frozen[id], do: {:cont, :ok}, else: {:halt, {:error, :archive_invalid}}
+          verify_frozen_row(row, frozen, id)
 
         _ ->
           {:halt, {:error, :archive_invalid}}
@@ -803,67 +649,16 @@ defmodule Jarvis.Store.SQLite do
              archive_lookup(conn, row["project_id"], kind, row["id"]) == {:ok, row}
            end) || {:error, :archive_invalid},
          :ok <-
-           Enum.reduce_while(promoted, :ok, fn {kind, row}, :ok ->
-             with {:ok, :done} <-
-                    query(conn, "DELETE FROM jarvis_archive WHERE kind=? AND id=?", [
-                      kind,
-                      row["id"]
-                    ]),
-                  {:ok, 1} <- SQL.changes(conn) do
-               {:cont, :ok}
-             else
-               _ -> {:halt, {:error, :archive_invalid}}
-             end
-           end),
+           remove_promoted(promoted, conn),
          :ok <-
            Enum.reduce_while(removed_projects, :ok, fn project, :ok ->
-             if Enum.any?(promoted, fn {_, row} -> row["project_id"] == project end) do
-               {:cont, :ok}
-             else
-               expected_count = previous["archive_counts"][project] |> Map.values() |> Enum.sum()
-
-               with {:ok, :done} <-
-                      query(conn, "DELETE FROM jarvis_archive WHERE project_id=?", [project]),
-                    {:ok, ^expected_count} <- SQL.changes(conn) do
-                 {:cont, :ok}
-               else
-                 _ -> {:halt, {:error, :archive_invalid}}
-               end
-             end
+             archive_promotions(promoted, project, previous, conn)
            end),
          :ok <-
            Enum.reduce_while(moved, :ok, fn {kind, row, pending}, :ok ->
-             at = if kind == "work", do: row["observed_at_ms"], else: row["created_at_ms"]
-             anchor = if kind == "interpretation", do: row["context"]["anchor_id"], else: nil
-             commit = if kind == "work", do: row["data"]["commit"], else: nil
-             packed = if kind == "interpretation", do: compact_cold_context(conn, row), else: row
-             payload = JSON.encode!(packed)
-
-             if byte_size(payload) <= @max_row_bytes do
-               case query(
-                      conn,
-                      "INSERT INTO jarvis_archive(kind,id,project_id,at_ms,anchor,commit_id,pending,payload) VALUES (?,?,?,?,?,?,?,?)",
-                      [
-                        kind,
-                        row["id"],
-                        row["project_id"],
-                        at,
-                        anchor,
-                        commit,
-                        if(pending, do: 1, else: 0),
-                        payload
-                      ]
-                    ) do
-                 {:ok, :done} -> {:cont, :ok}
-                 _ -> {:halt, {:error, :archive_invalid}}
-               end
-             else
-               {:halt, {:error, :history_row_size_limit}}
-             end
+             archive_row(kind, row, conn, pending)
            end),
-         :ok <- validate_archive_delta(conn, previous, data, moved, promoted, removed_projects) do
-      :ok
-    end
+         do: validate_archive_delta(conn, previous, data, moved, promoted, removed_projects)
   end
 
   defp validate_archive_delta(conn, previous, data, moved, promoted, removed_projects) do
@@ -922,26 +717,12 @@ defmodule Jarvis.Store.SQLite do
 
   defp compact_cold_context(conn, row) do
     update_in(row, ["context", "evidence"], fn evidence ->
-      Enum.map(evidence, fn original ->
-        if original["kind"] == "work_sample" and original["data"]["source_id"] == "checkout" and
-             original_work(conn, row["project_id"], original["id"]) == {:ok, original},
-           do: %{"work_ref" => original["id"]},
-           else: original
-      end)
+      compact_cold_evidence(evidence, conn, row)
     end)
   end
 
   defp expand_cold_context(conn, row) do
-    case Enum.reduce_while(row["context"]["evidence"], {:ok, %{}}, fn
-           %{"work_ref" => id} = ref, {:ok, acc} when map_size(ref) == 1 ->
-             case original_work(conn, row["project_id"], id) do
-               {:ok, original} -> {:cont, {:ok, Map.put(acc, {"work", id}, original)}}
-               _ -> {:halt, {:error, :history_reference_invalid}}
-             end
-
-           _, {:ok, acc} ->
-             {:cont, {:ok, acc}}
-         end) do
+    case expand_cold_evidence(row, conn) do
       {:ok, originals} -> expand_context(row, originals)
       error -> error
     end
@@ -1039,22 +820,7 @@ defmodule Jarvis.Store.SQLite do
                Knowledge.work_capacity()
              ),
            true <- works == [] or Knowledge.complete_commit?(works) do
-        Enum.reduce_while(works, {:ok, []}, fn row, {:ok, acc} ->
-          case archive_select(
-                 conn,
-                 project,
-                 "interpretation",
-                 "SELECT id,payload FROM jarvis_archive WHERE project_id=? AND kind='interpretation' AND anchor=? ORDER BY at_ms,id LIMIT ?",
-                 [project, row["id"], Knowledge.interpretation_capacity() + 1],
-                 Knowledge.interpretation_capacity()
-               ) do
-            {:ok, attempts} ->
-              {:cont, {:ok, acc ++ [{"work", row} | Enum.map(attempts, &{"interpretation", &1})]}}
-
-            error ->
-              {:halt, error}
-          end
-        end)
+        hydrate_commit(works, conn, project)
       else
         {:error, :revision_conflict} = error -> error
         _ -> {:error, :archive_invalid}
@@ -1109,7 +875,7 @@ defmodule Jarvis.Store.SQLite do
     end)
   end
 
-  defp index_resources(conn, old, next, {moved, _promoted}, version, previous, data) do
+  defp index_resources(conn, old, next, {moved, _promoted}, previous, data) do
     moved_ids = MapSet.new(for {"work", row, _} <- moved, do: row["id"])
 
     removed =
@@ -1129,7 +895,7 @@ defmodule Jarvis.Store.SQLite do
       end)
 
     inserted =
-      for {{"work", id}, row} <- next, version < 3 or not Map.has_key?(old, {"work", id}), do: row
+      for {{"work", id}, row} <- next, not Map.has_key?(old, {"work", id}), do: row
 
     inserted = inserted ++ for {"work", row, _} <- moved, do: row
 
@@ -1145,14 +911,7 @@ defmodule Jarvis.Store.SQLite do
              "DELETE FROM jarvis_resource_observations WHERE project_id=?",
              forgotten
            ),
-         :ok <-
-           Enum.reduce_while(inserted, :ok, fn row, :ok ->
-             case index_work(conn, row) do
-               :ok -> {:cont, :ok}
-               error -> {:halt, error}
-             end
-           end),
-         do: :ok
+         do: index_inserted_resources(inserted, conn)
   end
 
   defp resource_delete(conn, sql, values) do
@@ -1166,29 +925,7 @@ defmodule Jarvis.Store.SQLite do
 
   defp index_work(conn, row) do
     if row["data"]["source_id"] == "checkout" do
-      Enum.reduce_while(Jarvis.Core.WorldModel.WorkMemory.resource_paths(row), :ok, fn label,
-                                                                                       :ok ->
-        id =
-          Base.encode16(:crypto.hash(:sha256, row["project_id"] <> ":" <> String.downcase(label)),
-            case: :lower
-          )
-
-        case query(
-               conn,
-               "INSERT OR IGNORE INTO jarvis_resource_observations VALUES (?,?,?,?,?,?)",
-               [
-                 row["project_id"],
-                 id,
-                 label,
-                 row["id"],
-                 row["observed_at_ms"],
-                 row["data"]["commit"]
-               ]
-             ) do
-          {:ok, :done} -> {:cont, :ok}
-          _ -> {:halt, {:error, :archive_invalid}}
-        end
-      end)
+      index_resource_terms(row, conn)
     else
       :ok
     end
@@ -1226,13 +963,7 @@ defmodule Jarvis.Store.SQLite do
                  [project, resource]
                ) do
           active =
-            case workspace do
-              %{"complete" => true, "resources" => ids} ->
-                if resource in ids, do: "changed", else: "not_observed_changed"
-
-              _ ->
-                "unknown"
-            end
+            thread_resources(workspace, resource)
 
           row = %{
             "id" => Jarvis.Contract.digest({project, resource}),
@@ -1289,6 +1020,325 @@ defmodule Jarvis.Store.SQLite do
       after
         SQL.release(conn, stmt)
       end
+    end
+  end
+
+  defp persist_revision(conn, expected, previous, data, movements, payload) do
+    with {:ok, revision, stored} <- read_header(conn),
+         true <- revision == expected || {:error, :revision_conflict},
+         {:ok, old} <- previous_rows(conn, stored, previous, expected),
+         next = history_rows(data),
+         :ok <-
+           write_archive(
+             conn,
+             previous || stored["ledger"],
+             data,
+             movements
+           ),
+         {:ok, inserted, removed} <- write_delta(conn, old, next),
+         :ok <-
+           index_resources(
+             conn,
+             old,
+             next,
+             movements,
+             previous || stored["ledger"],
+             data
+           ),
+         {:ok, :done} <-
+           query(
+             conn,
+             "UPDATE jarvis_ledger SET revision=?, payload=? WHERE id=1 AND revision=?",
+             [data["revision"], payload, expected]
+           ),
+         {:ok, 1} <- SQL.changes(conn) do
+      {:ok, {inserted, removed, reference_count(next)}}
+    else
+      {:ok, n} when is_integer(n) -> {:error, :revision_conflict}
+      {:error, reason} when is_atom(reason) -> {:error, reason}
+      _ -> {:error, :sqlite_write_failed}
+    end
+  end
+
+  defp verify_restored_rows(data, rows) do
+    if history_rows(data) != rows,
+      do: {:error, :history_reference_invalid},
+      else: {:ok, data}
+  end
+
+  defp expand_work_reference(rows, id, row, acc) do
+    case Map.get(rows, {"work", id}) do
+      %{"kind" => "work_sample", "id" => ^id, "project_id" => project} = original ->
+        if project == row["project_id"],
+          do: {:cont, {:ok, [original | acc]}},
+          else: {:halt, {:error, :history_reference_invalid}}
+
+      _ ->
+        {:halt, {:error, :history_reference_invalid}}
+    end
+  end
+
+  defp compact_evidence(evidence, row, work) do
+    Enum.map(evidence, fn original ->
+      id = original["id"]
+
+      if original["kind"] == "work_sample" and
+           original["project_id"] == row["project_id"] and
+           Map.get(work, {"work", id}) == original,
+         do: %{"work_ref" => id},
+         else: original
+    end)
+  end
+
+  defp upsert_history_row(conn, kind, id, row, payload) do
+    case query(
+           conn,
+           """
+           INSERT INTO jarvis_history_rows(kind,id,project_id,payload) VALUES (?,?,?,?)
+           ON CONFLICT(kind,id) DO UPDATE SET project_id=excluded.project_id,payload=excluded.payload
+           """,
+           [kind, id, row["project_id"], payload]
+         ) do
+      {:ok, :done} -> {:cont, :ok}
+      _ -> {:halt, {:error, :history_row_write_failed}}
+    end
+  end
+
+  defp read_work_range(stored, conn, project, from, until_ms, limit) do
+    if valid_header?(stored) do
+      with {:ok, {rows, count}} <- select_work_range(conn, project, from, until_ms, limit),
+           ids = MapSet.new(stored["work_order"]),
+           true <-
+             count <= MapSet.size(ids) and Enum.all?(rows, &MapSet.member?(ids, &1["id"])),
+           {:ok, {cold, cold_count}} <-
+             archive_range(conn, project, from, until_ms, limit),
+           true <-
+             cold_count <=
+               (get_in(stored["ledger"], [
+                  "archive_counts",
+                  project,
+                  "work"
+                ]) || 0) do
+        selected =
+          (rows ++ cold)
+          |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
+          |> Enum.take(limit)
+
+        {:ok, {selected, count + cold_count}}
+      else
+        {:error, reason} -> {:error, reason}
+        _ -> {:error, :history_manifest_mismatch}
+      end
+    else
+      {:error, :history_header_invalid}
+    end
+  end
+
+  defp verify_frozen_row(row, frozen, id) do
+    if row == frozen[id], do: {:cont, :ok}, else: {:halt, {:error, :archive_invalid}}
+  end
+
+  defp archive_row(kind, row, conn, pending) do
+    at = if kind == "work", do: row["observed_at_ms"], else: row["created_at_ms"]
+    anchor = if kind == "interpretation", do: row["context"]["anchor_id"], else: nil
+    commit = if kind == "work", do: row["data"]["commit"], else: nil
+    packed = if kind == "interpretation", do: compact_cold_context(conn, row), else: row
+    payload = JSON.encode!(packed)
+
+    if byte_size(payload) <= @max_row_bytes do
+      case query(
+             conn,
+             "INSERT INTO jarvis_archive(kind,id,project_id,at_ms,anchor,commit_id,pending,payload) VALUES (?,?,?,?,?,?,?,?)",
+             [
+               kind,
+               row["id"],
+               row["project_id"],
+               at,
+               anchor,
+               commit,
+               if(pending, do: 1, else: 0),
+               payload
+             ]
+           ) do
+        {:ok, :done} -> {:cont, :ok}
+        _ -> {:halt, {:error, :archive_invalid}}
+      end
+    else
+      {:halt, {:error, :history_row_size_limit}}
+    end
+  end
+
+  defp compact_cold_evidence(evidence, conn, row) do
+    Enum.map(evidence, fn original ->
+      if original["kind"] == "work_sample" and original["data"]["source_id"] == "checkout" and
+           original_work(conn, row["project_id"], original["id"]) == {:ok, original},
+         do: %{"work_ref" => original["id"]},
+         else: original
+    end)
+  end
+
+  defp expand_cold_evidence(row, conn) do
+    Enum.reduce_while(row["context"]["evidence"], {:ok, %{}}, fn
+      %{"work_ref" => id} = ref, {:ok, acc} when map_size(ref) == 1 ->
+        case original_work(conn, row["project_id"], id) do
+          {:ok, original} -> {:cont, {:ok, Map.put(acc, {"work", id}, original)}}
+          _ -> {:halt, {:error, :history_reference_invalid}}
+        end
+
+      _, {:ok, acc} ->
+        {:cont, {:ok, acc}}
+    end)
+  end
+
+  defp hydrate_commit(works, conn, project) do
+    Enum.reduce_while(works, {:ok, []}, fn row, {:ok, acc} ->
+      case archive_select(
+             conn,
+             project,
+             "interpretation",
+             "SELECT id,payload FROM jarvis_archive WHERE project_id=? AND kind='interpretation' AND anchor=? ORDER BY at_ms,id LIMIT ?",
+             [project, row["id"], Knowledge.interpretation_capacity() + 1],
+             Knowledge.interpretation_capacity()
+           ) do
+        {:ok, attempts} ->
+          {:cont, {:ok, acc ++ [{"work", row} | Enum.map(attempts, &{"interpretation", &1})]}}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp index_inserted_resources(inserted, conn) do
+    Enum.reduce_while(inserted, :ok, fn row, :ok ->
+      case index_work(conn, row) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp index_resource_terms(row, conn) do
+    Enum.reduce_while(Jarvis.Core.WorldModel.WorkMemory.resource_paths(row), :ok, fn label, :ok ->
+      id =
+        Base.encode16(:crypto.hash(:sha256, row["project_id"] <> ":" <> String.downcase(label)),
+          case: :lower
+        )
+
+      case query(
+             conn,
+             "INSERT OR IGNORE INTO jarvis_resource_observations VALUES (?,?,?,?,?,?)",
+             [
+               row["project_id"],
+               id,
+               label,
+               row["id"],
+               row["observed_at_ms"],
+               row["data"]["commit"]
+             ]
+           ) do
+        {:ok, :done} -> {:cont, :ok}
+        _ -> {:halt, {:error, :archive_invalid}}
+      end
+    end)
+  end
+
+  defp thread_resources(workspace, resource) do
+    case workspace do
+      %{"complete" => true, "resources" => ids} ->
+        if resource in ids, do: "changed", else: "not_observed_changed"
+
+      _ ->
+        "unknown"
+    end
+  end
+
+  defp write_snapshot(envelope, payload, data, expected, conn, previous, movements) do
+    with true <- valid_header?(envelope) || {:error, :history_header_invalid},
+         true <- byte_size(payload) <= @max_bytes || {:error, :ledger_size_limit},
+         true <- data["revision"] == expected + 1 || {:error, :revision_conflict} do
+      transaction(conn, "BEGIN IMMEDIATE", fn ->
+        persist_revision(conn, expected, previous, data, movements, payload)
+      end)
+    end
+  end
+
+  defp archive_promotions(promoted, project, previous, conn) do
+    if Enum.any?(promoted, fn {_, row} -> row["project_id"] == project end) do
+      {:cont, :ok}
+    else
+      expected_count = previous["archive_counts"][project] |> Map.values() |> Enum.sum()
+
+      with {:ok, :done} <-
+             query(conn, "DELETE FROM jarvis_archive WHERE project_id=?", [project]),
+           {:ok, ^expected_count} <- SQL.changes(conn) do
+        {:cont, :ok}
+      else
+        _ -> {:halt, {:error, :archive_invalid}}
+      end
+    end
+  end
+
+  defp remove_promoted(promoted, conn) do
+    Enum.reduce_while(promoted, :ok, fn {kind, row}, :ok ->
+      with {:ok, :done} <-
+             query(conn, "DELETE FROM jarvis_archive WHERE kind=? AND id=?", [
+               kind,
+               row["id"]
+             ]),
+           {:ok, 1} <- SQL.changes(conn) do
+        {:cont, :ok}
+      else
+        _ -> {:halt, {:error, :archive_invalid}}
+      end
+    end)
+  end
+
+  defp range_result(result, project, expected, started) do
+    case result do
+      {:ok, {rows, count}} ->
+        Trace.emit(:store_history, %{
+          component: :sqlite,
+          stage: :select,
+          status: :ok,
+          project: project,
+          revision: expected,
+          selected_count: length(rows),
+          matched_count: count,
+          duration_ms: System.monotonic_time(:millisecond) - started
+        })
+
+        {:ok, {rows, count}}
+
+      failure ->
+        reason =
+          case failure do
+            {:error, code}
+            when code in [
+                   :revision_conflict,
+                   :invalid_store,
+                   :history_header_invalid,
+                   :history_manifest_mismatch,
+                   :history_selection_failed,
+                   :history_row_invalid,
+                   :sqlite_commit_failed
+                 ] ->
+              code
+
+            _ ->
+              :history_selection_failed
+          end
+
+        Trace.emit(:store_failure, %{
+          component: :sqlite,
+          stage: :select,
+          project: project,
+          revision: expected,
+          reason: reason,
+          duration_ms: System.monotonic_time(:millisecond) - started
+        })
+
+        {:error, :store_unavailable}
     end
   end
 end

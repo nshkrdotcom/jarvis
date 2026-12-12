@@ -31,12 +31,12 @@ defmodule Jarvis.Host.Presentation do
   def clear(%__MODULE__{} = cache), do: %{reset(cache) | project_id: nil}
 
   @doc "Read a fresh cached view and its BEAM monotonic expiry. Clear the display on any error."
-  def current(%__MODULE__{} = cache) do
+  def current(%__MODULE__{} = cache, at \\ now()) do
     cond do
       is_nil(cache.project_id) -> {:clear, :no_scope}
       not Process.alive?(cache.server) -> {:clear, :runtime_unavailable}
       is_nil(cache.view) -> {:clear, :no_frame}
-      now() >= cache.expires_at_ms -> {:clear, :lease_expired}
+      at >= cache.expires_at_ms -> {:clear, :lease_expired}
       true -> {:ok, cache.view, cache.expires_at_ms}
     end
   end

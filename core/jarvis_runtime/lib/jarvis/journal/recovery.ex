@@ -41,47 +41,7 @@ defmodule Jarvis.Journal.Recovery do
       query(p.db, "restore_ordinal_seed", [current.cut])
       query(p.db, "restore_ordinal", [current.cut])
 
-      for {[scope, source, stream, prior_gen, prior_next, _prior_checkpoint, prior_retired],
-           [scope2, source2, stream2, generation, next, checkpoint, retired]} <-
-            Enum.zip(old, current.streams) do
-        unless {scope, source, stream} == {scope2, source2, stream2} and next >= prior_next and
-                 retired >= prior_retired,
-               do: fail(:restore_boundary)
-
-        if next > prior_next do
-          digest =
-            :crypto.hash(
-              :sha256,
-              :erlang.term_to_binary([next_store, scope, source, stream, prior_next, next])
-            )
-
-          write(p.db, "receipt", [scope, source, stream, prior_next, next - 1, digest, nil, "gap"])
-
-          write(p.db, "gap", [
-            scope,
-            source,
-            stream,
-            prior_next,
-            nil,
-            nil,
-            "restore_loss",
-            JSON.encode!(%{"count" => next - prior_next})
-          ])
-        end
-
-        # Never compact accepted backup positions. A missing post-backup range
-        # remains a real explicit gap, not a successful replay receipt.
-        write(p.db, "restore_frontier", [
-          max(generation, prior_gen) + 1,
-          next,
-          checkpoint,
-          prior_retired,
-          scope,
-          source,
-          stream,
-          prior_next
-        ])
-      end
+      restore_frontiers(old, current, next_store, p)
 
       for marker <- current.markers, do: query(p.db, "restore_marker", marker)
       query(p.db, "boot_attempts", [System.system_time(:microsecond)])
@@ -106,14 +66,7 @@ defmodule Jarvis.Journal.Recovery do
 
       rows ->
         for [scope, id, reason] <- rows do
-          if query(db, "artifact_ord", [scope, id]) != [],
-            do:
-              Restriction.withdraw(
-                db,
-                scope,
-                [id],
-                if(reason == "forgotten", do: :forgotten, else: :expired)
-              )
+          withdraw_existing(db, scope, id, reason)
         end
 
         withdraw_marked(db, count + length(rows))
@@ -128,10 +81,7 @@ defmodule Jarvis.Journal.Recovery do
         :ok
 
       rows ->
-        for [scope, id] <- rows do
-          if query(db, "artifact_ord", [scope, id]) != [],
-            do: Restriction.withdraw(db, scope, [id], :expired)
-        end
+        withdraw_rows(rows, db)
 
         withdraw_opaque(db, count + length(rows))
     end
@@ -151,4 +101,66 @@ defmodule Jarvis.Journal.Recovery do
   end
 
   defp expire(_, _, _, _), do: fail(:maintenance_required)
+
+  defp restore_frontiers(old, current, next_store, p) do
+    for {[scope, source, stream, prior_gen, prior_next, _prior_checkpoint, prior_retired],
+         [scope2, source2, stream2, generation, next, checkpoint, retired]} <-
+          Enum.zip(old, current.streams) do
+      unless {scope, source, stream} == {scope2, source2, stream2} and next >= prior_next and
+               retired >= prior_retired,
+             do: fail(:restore_boundary)
+
+      if next > prior_next do
+        digest =
+          :crypto.hash(
+            :sha256,
+            :erlang.term_to_binary([next_store, scope, source, stream, prior_next, next])
+          )
+
+        write(p.db, "receipt", [scope, source, stream, prior_next, next - 1, digest, nil, "gap"])
+
+        write(p.db, "gap", [
+          scope,
+          source,
+          stream,
+          prior_next,
+          nil,
+          nil,
+          "restore_loss",
+          JSON.encode!(%{"count" => next - prior_next})
+        ])
+      end
+
+      # Never compact accepted backup positions. A missing post-backup range
+      # remains a real explicit gap, not a successful replay receipt.
+      write(p.db, "restore_frontier", [
+        max(generation, prior_gen) + 1,
+        next,
+        checkpoint,
+        prior_retired,
+        scope,
+        source,
+        stream,
+        prior_next
+      ])
+    end
+  end
+
+  defp withdraw_existing(db, scope, id, reason) do
+    if query(db, "artifact_ord", [scope, id]) != [],
+      do:
+        Restriction.withdraw(
+          db,
+          scope,
+          [id],
+          if(reason == "forgotten", do: :forgotten, else: :expired)
+        )
+  end
+
+  defp withdraw_rows(rows, db) do
+    for [scope, id] <- rows do
+      if query(db, "artifact_ord", [scope, id]) != [],
+        do: Restriction.withdraw(db, scope, [id], :expired)
+    end
+  end
 end

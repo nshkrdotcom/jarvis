@@ -2,6 +2,9 @@ defmodule Jarvis.Capacity do
   @moduledoc "Profile-local ownership of physical execution, independent of publication authority."
   use GenServer
 
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
+
   def start_link(owner, blocked \\ false), do: GenServer.start_link(__MODULE__, {owner, blocked})
 
   def acquire(server, lane, pid, binding, kind),

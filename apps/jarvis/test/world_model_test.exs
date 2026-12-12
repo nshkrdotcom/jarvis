@@ -78,20 +78,6 @@ defmodule Jarvis.WorldModelTest do
            end)
   end
 
-  defp settled(server, id, attempts \\ 200)
-  defp settled(_, _, 0), do: flunk("operation did not settle")
-
-  defp settled(server, id, attempts) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => status}} = value} when status not in ["pending", "running"] ->
-        value
-
-      _ ->
-        Process.sleep(10)
-        settled(server, id, attempts - 1)
-    end
-  end
-
   test "live stream reduces to scoped evidence, and lost sources cannot claim current focus" do
     {server, clock} = fixture()
     assert {:ok, empty} = Jarvis.world_model(server, "work")
@@ -219,7 +205,7 @@ defmodule Jarvis.WorldModelTest do
     assert {:ok, %{digest: digest}} = Jarvis.prepare_proposal(server, proposal)
     assert {:error, :unknown_job} = Jarvis.job(server, "scan-1")
     assert {:ok, _} = Jarvis.confirm(server, "scan-1", digest)
-    assert %{job: %{"status" => "verified"}} = settled(server, "scan-1")
+    assert %{job: %{"status" => "verified"}} = Jarvis.TestEvents.job(server, "scan-1")
     assert {:ok, view} = Jarvis.world_model(server, "work")
     assert view["suggestions"] == []
     assert assertion(view, "project.scan")["freshness"] == "current"
@@ -260,7 +246,7 @@ defmodule Jarvis.WorldModelTest do
     assert %{
              job: %{"status" => "completed"},
              result: %{result: %{kind: :commentary}, evidence_refs: %{world_evidence_ids: ids}}
-           } = settled(server, "brief-1")
+           } = Jarvis.TestEvents.job(server, "brief-1")
 
     assert ids == Enum.map(Context.compile(before)["evidence"], & &1["id"])
     assert {:ok, after_view} = Jarvis.world_model(server, "work")
@@ -277,7 +263,7 @@ defmodule Jarvis.WorldModelTest do
              })
 
     assert {:ok, _} = Jarvis.confirm(server, "note", note_digest)
-    assert %{job: %{"status" => "verified"}} = settled(server, "note")
+    assert %{job: %{"status" => "verified"}} = Jarvis.TestEvents.job(server, "note")
     assert {:error, :context_changed} = Jarvis.confirm(server, "brief-2", digest)
   end
 

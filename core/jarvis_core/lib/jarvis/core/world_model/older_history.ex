@@ -11,17 +11,9 @@ defmodule Jarvis.Core.WorldModel.OlderHistory do
   end
 
   defp valid_cursor?(row) do
-    Contract.keys?(row, ~w(state child next offset paths)) and
-      row["state"] in ~w(pending complete forgotten) and
-      (is_nil(row["child"]) or Observation.revision?(row["child"])) and
-      (is_nil(row["next"]) or Observation.revision?(row["next"])) and
-      is_integer(row["offset"]) and row["offset"] >= 0 and
+    valid_position?(row) and row["offset"] >= 0 and
       if row["state"] == "pending" do
-        Observation.revision?(row["child"]) and Observation.revision?(row["next"]) and
-          row["child"] != row["next"] and
-          ((row["offset"] == 0 and is_nil(row["paths"])) or
-             (is_integer(row["paths"]) and row["paths"] <= 1_000_000 and
-                row["offset"] > 0 and row["offset"] < row["paths"]))
+        valid_cursor_fields?(row)
       else
         is_nil(row["next"]) and row["offset"] == 0 and is_nil(row["paths"])
       end
@@ -60,18 +52,7 @@ defmodule Jarvis.Core.WorldModel.OlderHistory do
     if Map.has_key?(seen, child) do
       forgotten()
     else
-      case Map.fetch(links, child) do
-        {:ok, nil} ->
-          cursor("complete", child, nil)
-
-        {:ok, parent} ->
-          if Map.has_key?(links, parent),
-            do: walk(links, parent, Map.put(seen, child, true)),
-            else: cursor("pending", child, parent)
-
-        :error ->
-          forgotten()
-      end
+      walk_parent(links, child, seen)
     end
   end
 
@@ -98,38 +79,14 @@ defmodule Jarvis.Core.WorldModel.OlderHistory do
       not match?(%{"state" => "pending"}, current) ->
         {:error, :older_history_not_pending}
 
-      current["child"] != child or current["next"] != sample["commit"] or
-          current["offset"] != coverage["offset"] ->
+      stale_backfill?(current, child, sample, coverage) ->
         {:error, :older_history_changed}
 
       current["paths"] != nil and current["paths"] != coverage["paths"] ->
         {:error, :older_history_changed}
 
       true ->
-        existing =
-          Enum.find(ledger["work_samples"], fn row ->
-            row["project_id"] == project and row["data"]["source_id"] == source and
-              row["data"]["representation"] == "git_commit" and
-              row["data"]["commit"] == sample["commit"] and
-              get_in(row, ["data", "coverage", "offset"]) == coverage["offset"]
-          end)
-
-        result =
-          cond do
-            is_nil(existing) ->
-              Knowledge.record_checkout_work(ledger, project, sample, source, now)
-
-            existing["data"]["parent"] == sample["parent"] and
-                existing["data"]["coverage"] == coverage ->
-              {:ok, ledger}
-
-            true ->
-              {:error, :older_history_changed}
-          end
-
-        with {:ok, next} <- result do
-          {:ok, put_in(next, ["checkout_older", project], advance(current, sample))}
-        end
+        record_sample(ledger, project, source, sample, coverage, now, current)
     end
   end
 
@@ -156,5 +113,68 @@ defmodule Jarvis.Core.WorldModel.OlderHistory do
       %{"state" => state} when state in ["forgotten", "complete"] -> ledger
       _ -> update_in(ledger, ["checkout_older"], &Map.delete(&1, project))
     end
+  end
+
+  defp valid_cursor_fields?(row) do
+    Observation.revision?(row["child"]) and Observation.revision?(row["next"]) and
+      row["child"] != row["next"] and
+      ((row["offset"] == 0 and is_nil(row["paths"])) or
+         (is_integer(row["paths"]) and row["paths"] <= 1_000_000 and
+            row["offset"] > 0 and row["offset"] < row["paths"]))
+  end
+
+  defp walk_parent(links, child, seen) do
+    case Map.fetch(links, child) do
+      {:ok, nil} ->
+        cursor("complete", child, nil)
+
+      {:ok, parent} ->
+        if Map.has_key?(links, parent),
+          do: walk(links, parent, Map.put(seen, child, true)),
+          else: cursor("pending", child, parent)
+
+      :error ->
+        forgotten()
+    end
+  end
+
+  defp record_sample(ledger, project, source, sample, coverage, now, current) do
+    existing =
+      Enum.find(ledger["work_samples"], fn row ->
+        row["project_id"] == project and row["data"]["source_id"] == source and
+          row["data"]["representation"] == "git_commit" and
+          row["data"]["commit"] == sample["commit"] and
+          get_in(row, ["data", "coverage", "offset"]) == coverage["offset"]
+      end)
+
+    result =
+      cond do
+        is_nil(existing) ->
+          Knowledge.record_checkout_work(ledger, project, sample, source, now)
+
+        existing["data"]["parent"] == sample["parent"] and
+            existing["data"]["coverage"] == coverage ->
+          {:ok, ledger}
+
+        true ->
+          {:error, :older_history_changed}
+      end
+
+    with {:ok, next} <- result do
+      {:ok, put_in(next, ["checkout_older", project], advance(current, sample))}
+    end
+  end
+
+  defp valid_position?(row) do
+    Contract.keys?(row, ~w(state child next offset paths)) and
+      row["state"] in ~w(pending complete forgotten) and
+      (is_nil(row["child"]) or Observation.revision?(row["child"])) and
+      (is_nil(row["next"]) or Observation.revision?(row["next"])) and
+      is_integer(row["offset"])
+  end
+
+  defp stale_backfill?(current, child, sample, coverage) do
+    current["child"] != child or current["next"] != sample["commit"] or
+      current["offset"] != coverage["offset"]
   end
 end

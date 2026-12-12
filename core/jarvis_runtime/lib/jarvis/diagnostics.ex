@@ -28,23 +28,54 @@ defmodule Jarvis.Diagnostics do
   @bools ~w(paused configured complete partial authority retained group_allowed citation_ordered citation_retry
     comparison_required comparison_present comparison_valid normalized)a
 
-  def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+  @recorder {__MODULE__, :recorder}
+
+  def start_link(opts \\ []) do
+    case Keyword.get(opts, :name, __MODULE__) do
+      nil -> GenServer.start_link(__MODULE__, [])
+      __MODULE__ -> GenServer.start_link(__MODULE__, [:named_table], name: __MODULE__)
+    end
+  end
+
+  @doc "Bind this process to an instance's diagnostic ring. Pass the same handle to its workers."
+  def attach(owner) when is_pid(owner) do
+    table = GenServer.call(owner, :table)
+    Process.put(@recorder, table)
+    :ok
+  end
+
+  defp recorder, do: Process.get(@recorder) || :ets.whereis(__MODULE__)
 
   @impl true
-  def init(:ok) do
+  def handle_call(:table, _from, table), do: {:reply, table, table}
+
+  @impl true
+  def init(options) do
     table =
-      :ets.new(__MODULE__, [
-        :named_table,
-        :public,
-        :set,
-        read_concurrency: true,
-        write_concurrency: true
-      ])
+      :ets.new(
+        __MODULE__,
+        options ++
+          [
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ]
+      )
 
     :ets.insert(table, {:sequence, 0})
     :ets.insert(table, {:boot, trace_id(), System.system_time(:millisecond)})
     :ets.insert(table, Enum.map(0..(@capacity - 1), &{&1, 0, nil}))
     {:ok, table}
+  end
+
+  @doc "Strip private server state and message data from OTP diagnostics without adding status keys."
+  def redact_status(status) do
+    Map.new(status, fn
+      {:log, _} -> {:log, []}
+      {key, _} when key in [:state, :message, :reason] -> {key, :redacted}
+      pair -> pair
+    end)
   end
 
   def trace_id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -65,7 +96,7 @@ defmodule Jarvis.Diagnostics do
   def emit(event, fields \\ %{})
 
   def emit(event, fields) when event in @events and is_map(fields) do
-    case :ets.whereis(__MODULE__) do
+    case recorder() do
       :undefined ->
         :ok
 
@@ -91,10 +122,7 @@ defmodule Jarvis.Diagnostics do
 
         # Critical failures also survive an early supervisor-start failure in
         # the host's existing stderr/stdout logs. Routine events stay bounded.
-        if event in [:runtime_start_failed, :store_failure, :worker_exception] do
-          [{:boot, boot, _}] = :ets.lookup(table, :boot)
-          Logger.warning(fn -> "jarvis_trace " <> JSON.encode!(Map.put(row, "boot_id", boot)) end)
-        end
+        log_critical(event, table, row)
 
         :ok
     end
@@ -144,7 +172,7 @@ defmodule Jarvis.Diagnostics do
   def snapshot(limit \\ 256) when is_integer(limit) do
     limit = min(@capacity, max(1, limit))
 
-    case :ets.whereis(__MODULE__) do
+    case recorder() do
       :undefined ->
         %{"available" => false, "reason" => "trace_not_started"}
 
@@ -183,8 +211,11 @@ defmodule Jarvis.Diagnostics do
   end
 
   @doc "Bounded BEAM process health; deliberately excludes state, messages and dictionary."
-  def process_health(name) when is_atom(name) do
-    case Process.whereis(name) do
+  def process_health(name) when is_atom(name) and not is_nil(name),
+    do: process_health(Process.whereis(name))
+
+  def process_health(pid) when is_pid(pid) or is_nil(pid) do
+    case pid do
       nil ->
         %{"alive" => false}
 
@@ -194,9 +225,7 @@ defmodule Jarvis.Diagnostics do
             %{"alive" => false}
 
           info ->
-            Map.new(info, fn {k, v} ->
-              {Atom.to_string(k), if(is_atom(v), do: Atom.to_string(v), else: v)}
-            end)
+            health_fields(info)
             |> Map.merge(%{"alive" => true, "pid" => pid(process)})
         end
     end
@@ -348,4 +377,17 @@ defmodule Jarvis.Diagnostics do
   defp reason(value, _) when is_atom(value), do: code(value)
   defp reason(_, _), do: "unclassified"
   defp pid(process), do: :erlang.pid_to_list(process) |> List.to_string()
+
+  defp log_critical(event, table, row) do
+    if event in [:runtime_start_failed, :store_failure, :worker_exception] do
+      [{:boot, boot, _}] = :ets.lookup(table, :boot)
+      Logger.warning(fn -> "jarvis_trace " <> JSON.encode!(Map.put(row, "boot_id", boot)) end)
+    end
+  end
+
+  defp health_fields(info) do
+    Map.new(info, fn {k, v} ->
+      {Atom.to_string(k), if(is_atom(v), do: Atom.to_string(v), else: v)}
+    end)
+  end
 end

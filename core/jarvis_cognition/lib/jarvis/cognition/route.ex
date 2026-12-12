@@ -7,9 +7,7 @@ defmodule Jarvis.Cognition.Route do
 
   def validate(%__MODULE__{client: %Inference.Client{} = client} = route) do
     basic =
-      Contract.id?(route.id) and Contract.id?(route.account) and
-        Contract.text?(route.destination, 256) and route.qualified? == true and
-        is_boolean(route.structured?) and is_binary(client.model) and
+      valid_route_fields?(route) and is_binary(client.model) and
         client.model != "" and client.defaults == [] and Keyword.keyword?(client.adapter_opts)
 
     if basic and allowed?(route, client), do: :ok, else: {:error, :unqualified_route}
@@ -71,5 +69,11 @@ defmodule Jarvis.Cognition.Route do
       "structured" => route.structured?,
       "model_digest" => route.model_digest
     }
+  end
+
+  defp valid_route_fields?(route) do
+    Contract.id?(route.id) and Contract.id?(route.account) and
+      Contract.text?(route.destination, 256) and route.qualified? == true and
+      is_boolean(route.structured?)
   end
 end

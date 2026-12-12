@@ -10,13 +10,7 @@ defmodule Jarvis.Core.WorldModel.Investigation do
   def valid?(ledger) do
     is_map(ledger["checkout_investigations"]) and
       Enum.all?(ledger["checkout_investigations"], fn {id, row} ->
-        Contract.id?(id) and
-          Contract.keys?(row, ~w(project_id anchor offset total digest status reason at_ms)) and
-          Map.has_key?(ledger["projects"], row["project_id"]) and Contract.id?(row["anchor"]) and
-          is_integer(row["offset"]) and row["offset"] in 0..262_144 and
-          (is_nil(row["total"]) or
-             (is_integer(row["total"]) and row["total"] in 1..262_144 and
-                row["offset"] <= row["total"])) and
+        valid_request_fields?(id, row, ledger) and
           (is_nil(row["digest"]) or digest?(row["digest"])) and
           row["status"] in ~w(pending complete failed) and
           (is_nil(row["reason"]) or row["reason"] in @reasons) and Contract.utc_ms?(row["at_ms"])
@@ -32,23 +26,7 @@ defmodule Jarvis.Core.WorldModel.Investigation do
 
     if data["source_id"] == "checkout" and data["complete"] == false do
       paths =
-        case data["representation"] do
-          "git_commit" ->
-            Regex.split(~r/^Resource: /m, data["text"])
-            |> Enum.drop(1)
-            |> Enum.flat_map(fn part ->
-              case String.split(part, "\n", parts: 2) do
-                [path, patch] -> if String.contains?(patch, "\n[omitted]\n"), do: [path], else: []
-                _ -> []
-              end
-            end)
-
-          kind when kind in ["git_diff", "file_excerpt"] ->
-            [data["label"]]
-
-          _ ->
-            []
-        end
+        patches(data)
 
       for path <- Enum.uniq(paths),
           Contract.text?(path, 128),
@@ -193,41 +171,7 @@ defmodule Jarvis.Core.WorldModel.Investigation do
       true ->
         sample = data.sample
 
-        if sample["request_id"] == request["id"] and sample["anchor_id"] == request["anchor"] and
-             sample["label"] == request["label"] and sample["commit"] == request["commit"] and
-             sample["offset"] == request["offset"] and
-             sample["resource_id"] ==
-               Base.encode16(
-                 :crypto.hash(
-                   :sha256,
-                   request["id"] <> ":" <> Integer.to_string(request["offset"])
-                 ),
-                 case: :lower
-               ) and
-             (is_nil(request["total"]) or request["total"] == sample["total_bytes"]) and
-             (is_nil(request["digest"]) or request["digest"] == sample["content_sha256"]) and
-             (is_nil(request["expected_digest"]) or
-                request["expected_digest"] == sample["content_sha256"]) do
-          with {:ok, next} <-
-                 Knowledge.record_checkout_work(ledger, data.project_id, sample, source, now) do
-            offset = sample["offset"] + byte_size(sample["text"])
-            status = if offset == sample["total_bytes"], do: "complete", else: "pending"
-
-            {:ok,
-             save(
-               next,
-               request,
-               offset,
-               sample["total_bytes"],
-               sample["content_sha256"],
-               status,
-               nil,
-               now
-             )}
-          end
-        else
-          {:error, :investigation_changed}
-        end
+        admit_sample(sample, request, ledger, data, source, now)
     end
   end
 
@@ -251,4 +195,88 @@ defmodule Jarvis.Core.WorldModel.Investigation do
         ["checkout_investigations"],
         &Map.reject(&1, fn {_, row} -> row["project_id"] == project end)
       )
+
+  defp valid_request_fields?(id, row, ledger) do
+    Contract.id?(id) and
+      Contract.keys?(row, ~w(project_id anchor offset total digest status reason at_ms)) and
+      Map.has_key?(ledger["projects"], row["project_id"]) and Contract.id?(row["anchor"]) and
+      is_integer(row["offset"]) and row["offset"] in 0..262_144 and
+      valid_total?(row)
+  end
+
+  defp parse_patch(part) do
+    case String.split(part, "\n", parts: 2) do
+      [path, patch] -> if String.contains?(patch, "\n[omitted]\n"), do: [path], else: []
+      _ -> []
+    end
+  end
+
+  defp admit_sample(sample, request, ledger, data, source, now) do
+    if matching_request?(sample, request) and
+         (is_nil(request["total"]) or request["total"] == sample["total_bytes"]) and
+         (is_nil(request["digest"]) or request["digest"] == sample["content_sha256"]) and
+         (is_nil(request["expected_digest"]) or
+            request["expected_digest"] == sample["content_sha256"]) do
+      with {:ok, next} <-
+             Knowledge.record_checkout_work(ledger, data.project_id, sample, source, now) do
+        offset = sample["offset"] + byte_size(sample["text"])
+        status = completion_status(offset, sample)
+
+        {:ok,
+         save(
+           next,
+           request,
+           offset,
+           sample["total_bytes"],
+           sample["content_sha256"],
+           status,
+           nil,
+           now
+         )}
+      end
+    else
+      {:error, :investigation_changed}
+    end
+  end
+
+  defp patches(data) do
+    case data["representation"] do
+      "git_commit" ->
+        Regex.split(~r/^Resource: /m, data["text"])
+        |> Enum.drop(1)
+        |> Enum.flat_map(fn part ->
+          parse_patch(part)
+        end)
+
+      kind when kind in ["git_diff", "file_excerpt"] ->
+        [data["label"]]
+
+      _ ->
+        []
+    end
+  end
+
+  defp valid_total?(row) do
+    is_nil(row["total"]) or
+      (is_integer(row["total"]) and row["total"] in 1..262_144 and
+         row["offset"] <= row["total"])
+  end
+
+  defp completion_status(offset, sample) do
+    if offset == sample["total_bytes"], do: "complete", else: "pending"
+  end
+
+  defp matching_request?(sample, request) do
+    sample["request_id"] == request["id"] and sample["anchor_id"] == request["anchor"] and
+      sample["label"] == request["label"] and sample["commit"] == request["commit"] and
+      sample["offset"] == request["offset"] and
+      sample["resource_id"] ==
+        Base.encode16(
+          :crypto.hash(
+            :sha256,
+            request["id"] <> ":" <> Integer.to_string(request["offset"])
+          ),
+          case: :lower
+        )
+  end
 end

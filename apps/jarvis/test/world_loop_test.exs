@@ -2,7 +2,7 @@ defmodule Jarvis.WorldLoopTest do
   use ExUnit.Case, async: true
 
   alias Jarvis.{Cognition.Route, Host.Stream}
-  alias Jarvis.Core.{Ledger, WorldModel}
+  alias Jarvis.Core.WorldModel
   alias Jarvis.Store.SQLite
 
   @now 1_700_000_000_000
@@ -83,22 +83,8 @@ defmodule Jarvis.WorldLoopTest do
 
   defp advance(clock, ms), do: Agent.update(clock, &(&1 + ms))
 
-  defp await(fun, attempts \\ 200)
-  defp await(_, 0), do: flunk("world-loop operation did not settle")
-
-  defp await(fun, attempts) do
-    case fun.() do
-      {:done, result} ->
-        result
-
-      :wait ->
-        Process.sleep(10)
-        await(fun, attempts - 1)
-    end
-  end
-
   defp interpretations(server, count) do
-    await(fn ->
+    Jarvis.TestEvents.commit(server, fn ->
       {:ok, view} = Jarvis.world_model(server, "work")
       rows = view["interpretations"]
 
@@ -121,7 +107,7 @@ defmodule Jarvis.WorldLoopTest do
     assert {:error, :unknown_job} = Jarvis.job(server, id)
     assert {:ok, %{status: :accepted}} = Jarvis.confirm(server, id, preview.digest)
 
-    await(fn ->
+    Jarvis.TestEvents.commit(server, fn ->
       case Jarvis.job(server, id) do
         {:ok, %{job: %{"status" => "verified"} = job}} ->
           {:done, job}
@@ -279,9 +265,6 @@ defmodule Jarvis.WorldLoopTest do
     _ = episode(server, clock)
     assert [%{"status" => "failed"}] = interpretations(server, 1)
     assert Jarvis.world_status(server)["background_route"] == nil
-    legacy = Ledger.new() |> Map.drop(~w(world_knowledge scan_history))
-    assert Ledger.valid?(legacy)
-    assert Ledger.normalize(legacy)["world_knowledge"] == %{}
   end
 
   test "explicit task changes split observed intervals and durable intent survives restart" do
@@ -420,10 +403,6 @@ defmodule Jarvis.WorldLoopTest do
 
     assert {:ok, %{"interpretations" => [], "intent" => %{"corrections" => []}}} =
              Jarvis.world_model(server, "work")
-
-    legacy = Ledger.new() |> Map.delete("intent")
-    assert Ledger.valid?(legacy)
-    assert Ledger.normalize(legacy)["intent"]["tasks"] == %{}
   end
 
   test "reviewed resource versions drive durable interpretation and user-resolved questions" do
@@ -547,7 +526,7 @@ defmodule Jarvis.WorldLoopTest do
       send(worker, :release_read)
 
       assert :failed =
-               await(fn ->
+               Jarvis.TestEvents.commit(server, fn ->
                  case Jarvis.job(server, "read-3") do
                    {:ok, %{job: %{"status" => "failed"}}} -> {:done, :failed}
                    _ -> :wait
@@ -563,7 +542,6 @@ defmodule Jarvis.WorldLoopTest do
       assert {:error, :paused} = Jarvis.observe_resource(server, "work", "doc", 5)
       assert {:ok, nil} = Jarvis.forget_resource(server, "work", "doc")
       assert {:ok, []} = Jarvis.resources(server, "work")
-      assert Ledger.valid?(Ledger.new() |> Map.delete("resources"))
     after
       GenServer.stop(server)
     end

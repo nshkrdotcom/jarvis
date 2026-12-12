@@ -34,19 +34,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     rows = ledger["world_knowledge"]
     scans = ledger["scan_history"]
 
-    is_map(ledger["checkout_frontiers"]) and
-      Enum.all?(ledger["checkout_frontiers"], fn {project, revision} ->
-        Map.has_key?(ledger["projects"], project) and Jarvis.Observation.revision?(revision)
-      end) and valid_progress?(ledger) and valid_reconciliations?(ledger) and
-      Jarvis.Core.WorldModel.OlderHistory.valid?(ledger) and
-      Jarvis.Core.WorldModel.CheckoutWorkspace.valid?(ledger) and
-      Jarvis.Core.WorldModel.Archive.valid?(ledger) and
-      Jarvis.Core.WorldModel.Investigation.valid?(ledger) and is_map(rows) and
-      map_size(rows) <= @limit and
-      Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
-      is_list(scans) and length(scans) <= @scan_limit and
-      Enum.all?(scans, &valid_evidence?(&1, "project_scan")) and
-      Enum.uniq_by(scans, & &1["id"]) == scans and
+    valid_knowledge?(ledger, rows, scans) and
       is_list(ledger["work_samples"]) and length(ledger["work_samples"]) <= @work_limit and
       Enum.all?(ledger["work_samples"], fn row ->
         valid_evidence?(row, "work_sample") and
@@ -68,13 +56,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
   defp valid_progress?(ledger) do
     is_map(ledger["checkout_progress"]) and
       Enum.all?(ledger["checkout_progress"], fn {project, page} ->
-        Map.has_key?(ledger["projects"], project) and
-          Contract.keys?(page, ~w(commit parent paths next)) and
-          Jarvis.Observation.revision?(page["commit"]) and
-          (is_nil(page["parent"]) or Jarvis.Observation.revision?(page["parent"])) and
-          page["parent"] != page["commit"] and
-          (is_nil(ledger["checkout_frontiers"][project]) or
-             page["parent"] == ledger["checkout_frontiers"][project]) and
+        valid_progress_fields?(ledger, project, page) and
           is_integer(page["paths"]) and page["paths"] in 2..1_000_000 and
           is_integer(page["next"]) and page["next"] > 0 and page["next"] < page["paths"]
       end)
@@ -82,27 +64,14 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
   @doc false
   def valid_record?(id, row) do
-    Contract.keys?(
-      if(is_map(row), do: Map.drop(row, ~w(question_answers attempts)), else: row),
-      ~w(id project_id context route status created_at_ms settled_at_ms result reason)
-    ) and
-      Map.get(row, "attempts", 1) in 1..2 and
-      id == row["id"] and Contract.id?(id) and valid_context?(row["context"]) and
-      id == row["context"]["id"] and row["project_id"] == row["context"]["project_id"] and
-      Contract.keys?(row["route"], ~w(id model)) and Contract.id?(row["route"]["id"]) and
-      Contract.text?(row["route"]["model"], 256) and row["status"] in @statuses and
+    valid_record_fields?(row, id) and row["status"] in @statuses and
       Contract.utc_ms?(row["created_at_ms"]) and
       if(row["status"] == "running",
         do: is_nil(row["settled_at_ms"]),
         else: Contract.utc_ms?(row["settled_at_ms"])
       ) and
       (is_nil(row["reason"]) or Contract.id?(row["reason"])) and
-      if(row["status"] == "accepted",
-        do:
-          match?({:ok, _}, Interpretation.validate_result(row["context"], row["result"])) and
-            valid_answers?(row),
-        else: is_nil(row["result"]) and not Map.has_key?(row, "question_answers")
-      )
+      valid_acceptance?(row)
   end
 
   defp question_candidates(row) do
@@ -182,13 +151,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
     found =
       Enum.find_value(rows, fn row ->
-        if row["status"] == "accepted" and
-             not Map.has_key?(ledger["intent"]["corrections"], row["id"]) do
-          case Enum.find(candidate_questions(row), &(&1["id"] == id)) do
-            nil -> nil
-            question -> {row, question}
-          end
-        end
+        revise_accepted_question(row, ledger, id)
       end)
 
     case found do
@@ -236,14 +199,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
   end
 
   defp valid_data?("activity_episode", data, project) do
-    is_map(data) and
-      Contract.keys?(
-        Map.delete(data, "task_context"),
-        ~w(source_id started_at_ms ended_at_ms duration_ms reason)
-      ) and
-      (not Map.has_key?(data, "task_context") or
-         Intent.valid_context?(data["task_context"], project)) and
-      Contract.id?(data["source_id"]) and Contract.utc_ms?(data["started_at_ms"]) and
+    valid_data_fields?(data, project) and
       Contract.utc_ms?(data["ended_at_ms"]) and data["ended_at_ms"] >= data["started_at_ms"] and
       is_integer(data["duration_ms"]) and data["duration_ms"] >= 0 and
       data["reason"] in ~w(idle session_inactive workspace_changed task_changed)
@@ -253,26 +209,8 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     do: History.valid_summary_context?(context)
 
   defp valid_context?(context) do
-    is_map(context) and
-      Contract.keys?(
-        Map.delete(context, "prior_interpretation"),
-        ~w(id project_id purpose anchor_id evidence)
-      ) and
-      Contract.id?(context["project_id"]) and
-      context["purpose"] in ~w(interpret_episode interpret_scan interpret_resource interpret_work) and
-      is_list(context["evidence"]) and context["evidence"] != [] and
-      length(context["evidence"]) <= if(context["purpose"] == "interpret_work", do: 3, else: 2) and
-      Enum.all?(context["evidence"], fn e ->
-        valid =
-          case context["purpose"] do
-            "interpret_episode" -> valid_evidence?(e, "activity_episode")
-            "interpret_scan" -> valid_evidence?(e, "project_scan")
-            "interpret_resource" -> Resources.valid_evidence?(e)
-            "interpret_work" -> valid_evidence?(e, "work_sample")
-          end
-
-        valid and e["project_id"] == context["project_id"]
-      end) and Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
+    valid_context_fields?(context) and
+      Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
       hd(context["evidence"])["id"] == context["anchor_id"] and
       (context["purpose"] != "interpret_work" or
          (hd(context["evidence"])["data"]["source_id"] == "checkout" and
@@ -290,11 +228,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         true
 
       {:ok, prior} ->
-        context["purpose"] == "interpret_work" and length(context["evidence"]) >= 2 and
-          Contract.keys?(prior, ~w(id model summary)) and Contract.id?(prior["id"]) and
-          Contract.text?(prior["model"], 256) and
-          Contract.keys?(prior["summary"], ~w(text evidence_ids)) and
-          Contract.text?(prior["summary"]["text"], 512) and
+        prior_supported?(context, prior) and
           is_list(prior["summary"]["evidence_ids"]) and
           Enum.at(context["evidence"], 1)["id"] in prior["summary"]["evidence_ids"] and
           Enum.all?(prior["summary"]["evidence_ids"], fn id ->
@@ -482,13 +416,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
             {nil, nil, nil}
         end
       else
-        Enum.reduce_while(counts, {0, 0, 0}, fn c, {offset, included, withheld} = totals ->
-          if c["paths"] == paths and c["offset"] == offset do
-            {:cont, {offset + c["examined"], included + c["included"], withheld + c["withheld"]}}
-          else
-            {:halt, totals}
-          end
-        end)
+        retained_prefix(counts, paths)
       end
 
     {pages, modern, paths, examined, included, withheld}
@@ -539,22 +467,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
     gaps =
       groups
-      |> Enum.flat_map(fn {commit, rows} ->
-        {_, _, paths, examined, _, _} = path_coverage(rows)
-
-        if is_integer(paths) and paths > 0 and (is_nil(examined) or examined < paths) do
-          [
-            %{
-              "commit" => commit,
-              "parent" => hd(rows)["data"]["parent"],
-              "paths" => paths,
-              "next" => examined || 0
-            }
-          ]
-        else
-          []
-        end
-      end)
+      |> Enum.flat_map(fn {commit, rows} -> backfill_candidate(rows, commit) end)
       # Stable immutable identity order permits fair host rotation, even if
       # one retained object is missing or no longer on the first-parent chain.
       |> Enum.sort_by(& &1["commit"])
@@ -562,20 +475,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     used = length(ledger["work_samples"])
 
     status =
-      cond do
-        gaps == [] ->
-          "no_retained_gaps"
-
-        is_nil(ledger["checkout_frontiers"][project]) or
-            not is_nil(ledger["checkout_progress"][project]) ->
-          "forward_pending"
-
-        used >= @work_limit ->
-          "retention_full"
-
-        true ->
-          "pending"
-      end
+      backfill_status(gaps, ledger, project, used)
 
     %{
       "status" => status,
@@ -624,11 +524,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
           )
 
         {newer, older} =
-          Enum.split_while(ledger["work_samples"], fn row ->
-            not (row["project_id"] == project and row["data"]["source_id"] == source and
-                   row["data"]["representation"] == "git_commit" and
-                   row["data"]["commit"] == sample["commit"])
-          end)
+          split_samples(ledger, project, source, sample)
 
         next = Map.put(ledger, "work_samples", newer ++ [evidence | older])
 
@@ -700,19 +596,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
       true ->
         with {:ok, next} <- record_immutable_page(ledger, project, sample, source, now) do
-          if Map.get(coverage, "remaining", 0) > 0 do
-            page = %{
-              "commit" => sample["commit"],
-              "parent" => sample["parent"],
-              "paths" => coverage["paths"],
-              "next" => coverage["offset"] + coverage["examined"]
-            }
-
-            {:ok, put_in(next, ["checkout_progress", project], page)}
-          else
-            next = update_in(next, ["checkout_progress"], &Map.delete(&1, project))
-            {:ok, put_in(next, ["checkout_frontiers", project], sample["commit"])}
-          end
+          advance_page(coverage, sample, next, project)
         end
     end
   end
@@ -735,20 +619,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
     target? = is_binary(target) and data["commit"] == target
 
-    cond do
-      data["representation"] in ["git_diff", "file_excerpt", "git_status"] and
-          latest_work(ledger, project, row["record_id"]) == row ->
-        0
-
-      target? and data["representation"] == "git_commit" ->
-        1
-
-      target? and data["representation"] == "git_context" ->
-        2
-
-      true ->
-        3
-    end
+    attention_tier(data, ledger, project, row, target?)
   end
 
   def latest_work(ledger, project, resource) do
@@ -806,18 +677,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     base = context("interpret_work", [anchor | List.wrap(previous)])
 
     prior =
-      if previous do
-        ledger["world_knowledge"]
-        |> Map.values()
-        |> Enum.find(fn row ->
-          row["status"] == "accepted" and row["context"]["purpose"] == "interpret_work" and
-            row["context"]["anchor_id"] == previous["id"] and
-            not Map.has_key?(ledger["intent"]["corrections"], row["id"]) and
-            (anchor["data"]["source_id"] != "checkout" or
-               (checkout_context_related?(row["context"]) and
-                  Enum.all?(row["context"]["evidence"], &(&1 in related))))
-        end)
-      end
+      earlier_interpretations(previous, ledger, anchor, related)
 
     if prior do
       summary = prior["result"]["summary"]
@@ -922,29 +782,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
 
     Map.has_key?(ledger["projects"], project) and
       Enum.all?(context["evidence"], fn e ->
-        case e["kind"] do
-          "activity_episode" ->
-            Enum.any?(
-              ledger["episodes"],
-              &(&1["id"] == e["record_id"] and episode_evidence(&1) == e)
-            )
-
-          "project_scan" ->
-            e in ledger["scan_history"]
-
-          "resource_excerpt" ->
-            Resources.retained?(ledger, e)
-
-          "work_sample" ->
-            e in ledger["work_samples"] or
-              get_in(ledger, ["archive_refs", e["id"]]) == e["project_id"]
-
-          kind when kind in ~w(resource_focus resource_revision) ->
-            e in ledger["resource_history"]
-
-          _ ->
-            false
-        end
+        retained_evidence?(e, ledger)
       end)
   end
 
@@ -1030,13 +868,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
         Enum.any?(records, &(&1["status"] == "running")) ->
           {:running, nil}
 
-        Enum.any?(records, &Map.has_key?(ledger["intent"]["corrections"], &1["id"])) or
-            Enum.any?(relevant, fn row ->
-              Map.has_key?(
-                ledger["intent"]["corrections"],
-                get_in(row, ["context", "prior_interpretation", "id"])
-              )
-            end) ->
+        corrected?(records, relevant, ledger) ->
           {:corrected, nil}
 
         relevant == [] ->
@@ -1061,15 +893,7 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
           # Multiple unrelated historical versions are not an open retry budget.
           standalone = context("interpret_work", [anchor])
 
-          case Enum.split_with(relevant, &(&1["id"] == standalone["id"])) do
-            {[fallback], [original]} ->
-              if standalone_recovery?(anchor, original),
-                do: retry_decision(ledger, fallback, route, now),
-                else: {:ambiguous_context, nil}
-
-            _ ->
-              {:ambiguous_context, nil}
-          end
+          standalone_decision(relevant, standalone, anchor, ledger, route, now)
 
         true ->
           {:ambiguous_context, nil}
@@ -1311,5 +1135,268 @@ defmodule Jarvis.Core.WorldModel.Knowledge do
     |> Enum.filter(&(&1["project_id"] == project))
     |> Enum.sort_by(&{&1["created_at_ms"], &1["id"]}, :desc)
     |> Enum.take(limit)
+  end
+
+  defp valid_frontiers?(ledger, rows) do
+    valid_frontier_rows?(ledger) and
+      Jarvis.Core.WorldModel.CheckoutWorkspace.valid?(ledger) and
+      Jarvis.Core.WorldModel.Archive.valid?(ledger) and
+      Jarvis.Core.WorldModel.Investigation.valid?(ledger) and is_map(rows) and
+      map_size(rows) <= @limit
+  end
+
+  defp valid_progress_fields?(ledger, project, page) do
+    Map.has_key?(ledger["projects"], project) and
+      Contract.keys?(page, ~w(commit parent paths next)) and
+      Jarvis.Observation.revision?(page["commit"]) and
+      (is_nil(page["parent"]) or Jarvis.Observation.revision?(page["parent"])) and
+      page["parent"] != page["commit"] and
+      (is_nil(ledger["checkout_frontiers"][project]) or
+         page["parent"] == ledger["checkout_frontiers"][project])
+  end
+
+  defp valid_record_fields?(row, id) do
+    valid_record_shape?(row, id) and
+      id == row["context"]["id"] and row["project_id"] == row["context"]["project_id"] and
+      Contract.keys?(row["route"], ~w(id model)) and Contract.id?(row["route"]["id"]) and
+      Contract.text?(row["route"]["model"], 256)
+  end
+
+  defp revise_accepted_question(row, ledger, id) do
+    if row["status"] == "accepted" and
+         not Map.has_key?(ledger["intent"]["corrections"], row["id"]) do
+      case Enum.find(candidate_questions(row), &(&1["id"] == id)) do
+        nil -> nil
+        question -> {row, question}
+      end
+    end
+  end
+
+  defp valid_data_fields?(data, project) do
+    is_map(data) and
+      Contract.keys?(
+        Map.delete(data, "task_context"),
+        ~w(source_id started_at_ms ended_at_ms duration_ms reason)
+      ) and
+      (not Map.has_key?(data, "task_context") or
+         Intent.valid_context?(data["task_context"], project)) and
+      Contract.id?(data["source_id"]) and Contract.utc_ms?(data["started_at_ms"])
+  end
+
+  defp valid_context_fields?(context) do
+    valid_context_shape?(context) and
+      Enum.all?(context["evidence"], fn e ->
+        valid =
+          case context["purpose"] do
+            "interpret_episode" -> valid_evidence?(e, "activity_episode")
+            "interpret_scan" -> valid_evidence?(e, "project_scan")
+            "interpret_resource" -> Resources.valid_evidence?(e)
+            "interpret_work" -> valid_evidence?(e, "work_sample")
+          end
+
+        valid and e["project_id"] == context["project_id"]
+      end)
+  end
+
+  defp prior_supported?(context, prior) do
+    context["purpose"] == "interpret_work" and length(context["evidence"]) >= 2 and
+      Contract.keys?(prior, ~w(id model summary)) and Contract.id?(prior["id"]) and
+      Contract.text?(prior["model"], 256) and
+      Contract.keys?(prior["summary"], ~w(text evidence_ids)) and
+      Contract.text?(prior["summary"]["text"], 512)
+  end
+
+  defp retained_prefix(counts, paths) do
+    Enum.reduce_while(counts, {0, 0, 0}, fn c, {offset, included, withheld} = totals ->
+      if c["paths"] == paths and c["offset"] == offset do
+        {:cont, {offset + c["examined"], included + c["included"], withheld + c["withheld"]}}
+      else
+        {:halt, totals}
+      end
+    end)
+  end
+
+  defp backfill_candidate(rows, commit) do
+    {_, _, paths, examined, _, _} = path_coverage(rows)
+
+    if is_integer(paths) and paths > 0 and (is_nil(examined) or examined < paths) do
+      [
+        %{
+          "commit" => commit,
+          "parent" => hd(rows)["data"]["parent"],
+          "paths" => paths,
+          "next" => examined || 0
+        }
+      ]
+    else
+      []
+    end
+  end
+
+  defp split_samples(ledger, project, source, sample) do
+    Enum.split_while(ledger["work_samples"], fn row ->
+      not (row["project_id"] == project and row["data"]["source_id"] == source and
+             row["data"]["representation"] == "git_commit" and
+             row["data"]["commit"] == sample["commit"])
+    end)
+  end
+
+  defp advance_page(coverage, sample, next, project) do
+    if Map.get(coverage, "remaining", 0) > 0 do
+      page = %{
+        "commit" => sample["commit"],
+        "parent" => sample["parent"],
+        "paths" => coverage["paths"],
+        "next" => coverage["offset"] + coverage["examined"]
+      }
+
+      {:ok, put_in(next, ["checkout_progress", project], page)}
+    else
+      next = update_in(next, ["checkout_progress"], &Map.delete(&1, project))
+      {:ok, put_in(next, ["checkout_frontiers", project], sample["commit"])}
+    end
+  end
+
+  defp attention_tier(data, ledger, project, row, target?) do
+    cond do
+      data["representation"] in ["git_diff", "file_excerpt", "git_status"] and
+          latest_work(ledger, project, row["record_id"]) == row ->
+        0
+
+      target? and data["representation"] == "git_commit" ->
+        1
+
+      target? and data["representation"] == "git_context" ->
+        2
+
+      true ->
+        3
+    end
+  end
+
+  defp earlier_interpretations(previous, ledger, anchor, related) do
+    if previous do
+      ledger["world_knowledge"]
+      |> Map.values()
+      |> Enum.find(fn row ->
+        row["status"] == "accepted" and row["context"]["purpose"] == "interpret_work" and
+          row["context"]["anchor_id"] == previous["id"] and
+          not Map.has_key?(ledger["intent"]["corrections"], row["id"]) and
+          (anchor["data"]["source_id"] != "checkout" or
+             (checkout_context_related?(row["context"]) and
+                Enum.all?(row["context"]["evidence"], &(&1 in related))))
+      end)
+    end
+  end
+
+  defp retained_evidence?(e, ledger) do
+    case e["kind"] do
+      "activity_episode" ->
+        Enum.any?(
+          ledger["episodes"],
+          &(&1["id"] == e["record_id"] and episode_evidence(&1) == e)
+        )
+
+      "project_scan" ->
+        e in ledger["scan_history"]
+
+      "resource_excerpt" ->
+        Resources.retained?(ledger, e)
+
+      "work_sample" ->
+        e in ledger["work_samples"] or
+          get_in(ledger, ["archive_refs", e["id"]]) == e["project_id"]
+
+      kind when kind in ~w(resource_focus resource_revision) ->
+        e in ledger["resource_history"]
+
+      _ ->
+        false
+    end
+  end
+
+  defp standalone_decision(relevant, standalone, anchor, ledger, route, now) do
+    case Enum.split_with(relevant, &(&1["id"] == standalone["id"])) do
+      {[fallback], [original]} ->
+        if standalone_recovery?(anchor, original),
+          do: retry_decision(ledger, fallback, route, now),
+          else: {:ambiguous_context, nil}
+
+      _ ->
+        {:ambiguous_context, nil}
+    end
+  end
+
+  defp valid_knowledge?(ledger, rows, scans) do
+    valid_frontiers?(ledger, rows) and
+      Enum.all?(rows, fn {id, row} -> valid_record?(id, row) end) and
+      is_list(scans) and length(scans) <= @scan_limit and
+      Enum.all?(scans, &valid_evidence?(&1, "project_scan")) and
+      Enum.uniq_by(scans, & &1["id"]) == scans
+  end
+
+  defp valid_acceptance?(row) do
+    if(row["status"] == "accepted",
+      do:
+        match?({:ok, _}, Interpretation.validate_result(row["context"], row["result"])) and
+          valid_answers?(row),
+      else: is_nil(row["result"]) and not Map.has_key?(row, "question_answers")
+    )
+  end
+
+  defp backfill_status(gaps, ledger, project, used) do
+    cond do
+      gaps == [] ->
+        "no_retained_gaps"
+
+      is_nil(ledger["checkout_frontiers"][project]) or
+          not is_nil(ledger["checkout_progress"][project]) ->
+        "forward_pending"
+
+      used >= @work_limit ->
+        "retention_full"
+
+      true ->
+        "pending"
+    end
+  end
+
+  defp valid_frontier_rows?(ledger) do
+    is_map(ledger["checkout_frontiers"]) and
+      Enum.all?(ledger["checkout_frontiers"], fn {project, revision} ->
+        Map.has_key?(ledger["projects"], project) and Jarvis.Observation.revision?(revision)
+      end) and valid_progress?(ledger) and valid_reconciliations?(ledger) and
+      Jarvis.Core.WorldModel.OlderHistory.valid?(ledger)
+  end
+
+  defp valid_record_shape?(row, id) do
+    Contract.keys?(
+      if(is_map(row), do: Map.drop(row, ~w(question_answers attempts)), else: row),
+      ~w(id project_id context route status created_at_ms settled_at_ms result reason)
+    ) and
+      Map.get(row, "attempts", 1) in 1..2 and
+      id == row["id"] and Contract.id?(id) and valid_context?(row["context"])
+  end
+
+  defp valid_context_shape?(context) do
+    is_map(context) and
+      Contract.keys?(
+        Map.delete(context, "prior_interpretation"),
+        ~w(id project_id purpose anchor_id evidence)
+      ) and
+      Contract.id?(context["project_id"]) and
+      context["purpose"] in ~w(interpret_episode interpret_scan interpret_resource interpret_work) and
+      is_list(context["evidence"]) and context["evidence"] != [] and
+      length(context["evidence"]) <= if(context["purpose"] == "interpret_work", do: 3, else: 2)
+  end
+
+  defp corrected?(records, relevant, ledger) do
+    Enum.any?(records, &Map.has_key?(ledger["intent"]["corrections"], &1["id"])) or
+      Enum.any?(relevant, fn row ->
+        Map.has_key?(
+          ledger["intent"]["corrections"],
+          get_in(row, ["context", "prior_interpretation", "id"])
+        )
+      end)
   end
 end

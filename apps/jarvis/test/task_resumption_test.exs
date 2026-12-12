@@ -48,23 +48,6 @@ defmodule Jarvis.TaskResumptionTest do
     stream
   end
 
-  defp settled(server, id, attempts \\ 200)
-  defp settled(_, _, 0), do: flunk("read did not settle")
-
-  defp settled(server, id, attempts) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => "verified"}}} ->
-        :ok
-
-      {:ok, %{job: %{"status" => status}}} when status in ~w(pending running) ->
-        Process.sleep(10)
-        settled(server, id, attempts - 1)
-
-      other ->
-        flunk("unexpected read outcome: #{inspect(other)}")
-    end
-  end
-
   defp read_resource(server, revision) do
     assert {:ok, preview} = Jarvis.prepare_resource_read(server, "work", "doc")
 
@@ -72,7 +55,7 @@ defmodule Jarvis.TaskResumptionTest do
              Jarvis.confirm(server, preview.operation_id, preview.digest)
 
     assert_receive {:read, ^revision}, 1_000
-    settled(server, preview.operation_id)
+    Jarvis.TestEvents.expect_job(server, preview.operation_id, "verified")
   end
 
   defp closed_refs(packet) do
@@ -320,7 +303,7 @@ defmodule Jarvis.TaskResumptionTest do
                  Jarvis.confirm(server, preview.operation_id, preview.digest)
 
         assert_receive {:read, 1}, 1_000
-        settled(server, preview.operation_id)
+        Jarvis.TestEvents.expect_job(server, preview.operation_id, "verified")
         assert {:ok, acquired} = Jarvis.task_questions(server, "work", "a")
         assert [q] = acquired["questions"]
         assert q["status"] == "open" and q["resolution"] == nil and q["read_drafts"] == []
@@ -652,7 +635,7 @@ defmodule Jarvis.TaskResumptionTest do
                Jarvis.confirm(server, preview.operation_id, preview.digest)
 
       assert_receive {:read, 1}, 1_000
-      settled(server, preview.operation_id)
+      Jarvis.TestEvents.expect_job(server, preview.operation_id, "verified")
       assert {:ok, acquired} = Jarvis.task_steps(server, "work", "a")
 
       assert [
@@ -742,7 +725,7 @@ defmodule Jarvis.TaskResumptionTest do
       assert {:ok, _} = Jarvis.select_task(server, "work", "b")
       assert {:ok, _} = Jarvis.select_task(server, "work", "a")
       send(worker, :release)
-      assert :ok = await_failed(server, read.operation_id, 200)
+      assert :ok = Jarvis.TestEvents.expect_job(server, read.operation_id, "failed")
       assert {:ok, packet} = Jarvis.task_questions(server, "work", "a")
 
       assert [
@@ -756,22 +739,6 @@ defmodule Jarvis.TaskResumptionTest do
       assert is_binary(saved_step(server))
     after
       GenServer.stop(server)
-    end
-  end
-
-  defp await_failed(_, _, 0), do: flunk("read did not fail")
-
-  defp await_failed(server, id, remaining) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => "failed"}}} ->
-        :ok
-
-      {:ok, %{job: %{"status" => status}}} when status in ~w(pending running) ->
-        Process.sleep(10)
-        await_failed(server, id, remaining - 1)
-
-      other ->
-        flunk("unexpected read outcome: #{inspect(other)}")
     end
   end
 

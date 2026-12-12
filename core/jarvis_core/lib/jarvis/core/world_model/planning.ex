@@ -115,19 +115,7 @@ defmodule Jarvis.Core.WorldModel.Planning do
            check_progress(ledger, project, id, fields["progress"]) ||
              {:error, :invalid_progress_evidence},
          true <- Contract.sequence?(revision + 2) || {:error, :plan_revision_exhausted} do
-      if old && Map.take(old, Map.keys(fields)) == fields do
-        {:ok, ledger, old}
-      else
-        row =
-          Map.merge(fields, %{
-            "project_id" => project,
-            "task_id" => id,
-            "revision" => revision + 1,
-            "updated_at_ms" => now
-          })
-
-        {:ok, put_in(ledger, ["task_plans", id], row), row}
-      end
+      store_revision(old, fields, ledger, project, id, revision, now)
     end
   end
 
@@ -147,14 +135,7 @@ defmodule Jarvis.Core.WorldModel.Planning do
 
         if task?(ledger, project, id) do
           next =
-            if valid_progress?(row["progress"], Map.get(index, {project, id}, [])) do
-              row
-            else
-              row
-              |> Map.put("progress", nil)
-              |> Map.put("updated_at_ms", now)
-              |> Map.update!("revision", &(&1 + 1))
-            end
+            prune_plan(row, index, project, id, now)
 
           Map.put(acc, id, next)
         else
@@ -234,5 +215,32 @@ defmodule Jarvis.Core.WorldModel.Planning do
 
       [plan | support] ++ task_evidence(ledger, row)
     end)
+  end
+
+  defp store_revision(old, fields, ledger, project, id, revision, now) do
+    if old && Map.take(old, Map.keys(fields)) == fields do
+      {:ok, ledger, old}
+    else
+      row =
+        Map.merge(fields, %{
+          "project_id" => project,
+          "task_id" => id,
+          "revision" => revision + 1,
+          "updated_at_ms" => now
+        })
+
+      {:ok, put_in(ledger, ["task_plans", id], row), row}
+    end
+  end
+
+  defp prune_plan(row, index, project, id, now) do
+    if valid_progress?(row["progress"], Map.get(index, {project, id}, [])) do
+      row
+    else
+      row
+      |> Map.put("progress", nil)
+      |> Map.put("updated_at_ms", now)
+      |> Map.update!("revision", &(&1 + 1))
+    end
   end
 end

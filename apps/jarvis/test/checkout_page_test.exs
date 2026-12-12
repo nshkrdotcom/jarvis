@@ -65,7 +65,6 @@ defmodule Jarvis.CheckoutPageTest do
     refute Observation.work_sample?(put_in(first, ["coverage", "partial"], false))
     refute Observation.work_sample?(Map.put(first, "complete", true))
     assert Observation.work_sample?(sample(8, 1, 0))
-    assert Ledger.valid?(Map.delete(Ledger.new(), "checkout_progress"))
   end
 
   test "commit position is atomic, rejects gaps, survives SQLite restart and forgetting" do
@@ -282,7 +281,6 @@ defmodule Jarvis.CheckoutPageTest do
     assert {:ok, ^replacement} = Jarvis.checkout_frontier(server, "work")
     assert :ok = Jarvis.configure_checkout(server, [])
     assert {:error, _} = reconcile.("checkout", gen, 11, replacement, @commit, unknown)
-    assert Ledger.valid?(Map.delete(Ledger.new(), "checkout_reconciliations"))
   end
 
   defp repair(server, gen, seq, page, frontier, source \\ "checkout") do

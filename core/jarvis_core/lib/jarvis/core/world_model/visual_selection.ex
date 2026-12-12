@@ -14,10 +14,7 @@ defmodule Jarvis.Core.WorldModel.VisualSelection do
 
   @doc "Validate a host-supplied descriptor; this is not a PNG decoder."
   def validate(descriptor) do
-    if Contract.keys?(descriptor, ~w(sha256 media_type width height bytes)) and
-         descriptor["media_type"] == "image/png" and digest?(descriptor["sha256"]) and
-         is_integer(descriptor["width"]) and descriptor["width"] in 1..@max_dimension and
-         is_integer(descriptor["height"]) and descriptor["height"] in 1..@max_dimension and
+    if valid_descriptor_fields?(descriptor) and descriptor["height"] in 1..@max_dimension and
          is_integer(descriptor["bytes"]) and descriptor["bytes"] in 1..@max_bytes do
       :ok
     else
@@ -96,5 +93,12 @@ defmodule Jarvis.Core.WorldModel.VisualSelection do
     now < entry.expires and
       binding(world, ledger, p["source_id"], p["generation"], p["project_id"]) ==
         {:ok, entry.binding}
+  end
+
+  defp valid_descriptor_fields?(descriptor) do
+    Contract.keys?(descriptor, ~w(sha256 media_type width height bytes)) and
+      descriptor["media_type"] == "image/png" and digest?(descriptor["sha256"]) and
+      is_integer(descriptor["width"]) and descriptor["width"] in 1..@max_dimension and
+      is_integer(descriptor["height"])
   end
 end

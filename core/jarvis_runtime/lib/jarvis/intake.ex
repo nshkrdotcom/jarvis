@@ -11,10 +11,13 @@ defmodule Jarvis.Intake do
   @page 256 * 1024
   @budget 4 * @page
 
+  defguardp valid_page(wire, decoded)
+            when is_integer(wire) and wire in 1..@page and is_integer(decoded) and
+                   decoded in 0..@page
+
   def reserve(state, lease, reader, wire, decoded, deadline, now)
-      when is_reference(lease) and is_pid(reader) and is_integer(wire) and wire in 1..@page and
-             is_integer(decoded) and decoded in 0..@page and is_integer(deadline) and
-             is_integer(now) do
+      when is_reference(lease) and is_pid(reader) and valid_page(wire, decoded) and
+             is_integer(deadline) and is_integer(now) do
     state = expire(state, now)
     used = usage(state)
 
@@ -25,7 +28,7 @@ defmodule Jarvis.Intake do
       Enum.any?(state.tickets, fn {_, ticket} -> ticket.lease == lease end) ->
         {:error, :busy, state}
 
-      used.pages >= 4 or used.wire + used.decoded + wire + decoded > @budget ->
+      full?(used, wire, decoded) ->
         {:error, :busy, state}
 
       true ->
@@ -118,4 +121,8 @@ defmodule Jarvis.Intake do
   end
 
   defp forget_ticket(state, token), do: %{state | tickets: Map.delete(state.tickets, token)}
+
+  defp full?(used, wire, decoded) do
+    used.pages >= 4 or used.wire + used.decoded + wire + decoded > @budget
+  end
 end

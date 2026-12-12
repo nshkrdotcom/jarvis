@@ -14,13 +14,7 @@ defmodule Jarvis.Core.WorldModel.Archive do
   end
 
   def valid?(ledger) do
-    is_map(ledger["archive_counts"]) and is_map(ledger["archive_refs"]) and
-      is_map(ledger["memory_corrections"]) and
-      Enum.all?(ledger["archive_counts"], fn {project, row} ->
-        Map.has_key?(ledger["projects"], project) and Contract.keys?(row, ~w(work interpretation)) and
-          Enum.all?(Map.values(row), &(is_integer(&1) and &1 >= 0)) and
-          Enum.sum(Map.values(row)) > 0
-      end) and
+    valid_archive_counts?(ledger) and
       map_size(ledger["archive_refs"]) <= Knowledge.interpretation_capacity() * 6 and
       Enum.all?(ledger["archive_refs"], fn {id, project} ->
         Contract.id?(id) and Map.has_key?(ledger["archive_counts"], project)
@@ -64,7 +58,7 @@ defmodule Jarvis.Core.WorldModel.Archive do
             do: row["data"]["anchor_id"]
 
       protected = MapSet.new(pinned ++ fragment_anchors)
-      active_plan_ids = JSON.encode!(ledger["acquisition_plans"] || %{})
+      active_plan_ids = JSON.encode!(Map.get(ledger, "acquisition_plans", %{}))
 
       targets =
         Map.new(ledger["projects"], fn {project, _} ->
@@ -95,53 +89,26 @@ defmodule Jarvis.Core.WorldModel.Archive do
 
       wanted = min(@batch, max(length(works) - low, map_size(records) - low))
 
-      eligible = fn row ->
-        data = row["data"]
-        related = Map.get(by_anchor, row["id"], [])
+      excluded = protected |> MapSet.union(latest) |> MapSet.union(recent)
 
-        data["source_id"] == "checkout" and not MapSet.member?(protected, row["id"]) and
-          not MapSet.member?(latest, row["id"]) and not MapSet.member?(recent, row["id"]) and
-          not (data["representation"] == "git_commit" and
-                 MapSet.member?(targets[row["project_id"]], data["commit"])) and
-          not Jarvis.Core.WorldModel.Investigation.protected?(ledger, row) and
-          Knowledge.archive_settled?(ledger, row) and
-          Enum.all?(related, fn r ->
-            r["context"]["purpose"] == "interpret_work" and r["status"] != "running" and
-              not Map.has_key?(ledger["intent"]["corrections"], r["id"]) and
-              not String.contains?(active_plan_ids, r["id"]) and
-              not Knowledge.checkout_retry_pending?(r)
-          end)
-      end
+      eligible = &eligible?(&1, ledger, by_anchor, excluded, targets, active_plan_ids)
 
       # Never strand a prefix or fragment of a retained immutable revision.
       # Move complete commit groups atomically; other observations are individual.
       groups =
-        Enum.group_by(works, fn row ->
-          if row["data"]["representation"] == "git_commit",
-            do: {row["project_id"], row["data"]["commit"]},
-            else: row["id"]
-        end)
+        group_works(works)
 
       candidates =
         works
         |> Enum.reverse()
         |> Enum.map(fn row ->
-          if row["data"]["representation"] == "git_commit",
-            do: {row["project_id"], row["data"]["commit"]},
-            else: row["id"]
+          archive_key(row)
         end)
         |> Enum.uniq()
         |> Enum.reduce_while([], fn key, acc ->
           group = Map.fetch!(groups, key)
 
-          if length(acc) >= wanted do
-            {:halt, acc}
-          else
-            if Enum.all?(group, eligible) and
-                 (not is_tuple(key) or Knowledge.complete_commit?(group)),
-               do: {:cont, acc ++ group},
-               else: {:cont, acc}
-          end
+          select_archive_group(acc, wanted, group, eligible, key)
         end)
 
       ids = MapSet.new(candidates, & &1["id"])
@@ -209,15 +176,79 @@ defmodule Jarvis.Core.WorldModel.Archive do
 
       case kind do
         "work" ->
-          acc
-          |> update_in(["work_samples"], fn existing ->
-            [row | existing] |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
-          end)
-          |> update_in(["archive_refs"], &Map.delete(&1, row["id"]))
+          restore_work(acc, row)
 
         "interpretation" ->
           put_in(acc, ["world_knowledge", row["id"]], row)
       end
     end)
+  end
+
+  defp valid_archive_counts?(ledger) do
+    is_map(ledger["archive_counts"]) and is_map(ledger["archive_refs"]) and
+      is_map(ledger["memory_corrections"]) and
+      Enum.all?(ledger["archive_counts"], fn {project, row} ->
+        Map.has_key?(ledger["projects"], project) and Contract.keys?(row, ~w(work interpretation)) and
+          Enum.all?(Map.values(row), &(is_integer(&1) and &1 >= 0)) and
+          Enum.sum(Map.values(row)) > 0
+      end)
+  end
+
+  defp select_archive_group(acc, wanted, group, eligible, key) do
+    if length(acc) >= wanted do
+      {:halt, acc}
+    else
+      if Enum.all?(group, eligible) and
+           (not is_tuple(key) or Knowledge.complete_commit?(group)),
+         do: {:cont, acc ++ group},
+         else: {:cont, acc}
+    end
+  end
+
+  defp restore_work(acc, row) do
+    acc
+    |> update_in(["work_samples"], fn existing ->
+      [row | existing] |> Enum.sort_by(&{&1["observed_at_ms"], &1["id"]}, :desc)
+    end)
+    |> update_in(["archive_refs"], &Map.delete(&1, row["id"]))
+  end
+
+  defp archive_key(row) do
+    if row["data"]["representation"] == "git_commit",
+      do: {row["project_id"], row["data"]["commit"]},
+      else: row["id"]
+  end
+
+  defp group_works(works) do
+    Enum.group_by(works, fn row ->
+      if row["data"]["representation"] == "git_commit",
+        do: {row["project_id"], row["data"]["commit"]},
+        else: row["id"]
+    end)
+  end
+
+  defp archivable?(r, ledger, active_plan_ids) do
+    r["context"]["purpose"] == "interpret_work" and r["status"] != "running" and
+      not Map.has_key?(ledger["intent"]["corrections"], r["id"]) and
+      not String.contains?(active_plan_ids, r["id"]) and
+      not Knowledge.checkout_retry_pending?(r)
+  end
+
+  defp current_target?(row, targets) do
+    data = row["data"]
+
+    data["representation"] == "git_commit" and
+      MapSet.member?(targets[row["project_id"]], data["commit"])
+  end
+
+  defp eligible?(row, ledger, by_anchor, excluded, targets, active_plan_ids) do
+    data = row["data"]
+    related = Map.get(by_anchor, row["id"], [])
+
+    data["source_id"] == "checkout" and not MapSet.member?(excluded, row["id"]) and
+      not current_target?(row, targets) and
+      not Jarvis.Core.WorldModel.Investigation.protected?(ledger, row) and
+      Knowledge.archive_settled?(ledger, row) and
+      Enum.all?(related, &archivable?(&1, ledger, active_plan_ids))
   end
 end

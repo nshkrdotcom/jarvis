@@ -16,20 +16,7 @@ defmodule Jarvis.Core.WorldModel.HistorySchedule do
 
     is_map(ledger["projects"]) and is_map(rows) and not is_struct(rows) and
       map_size(rows) <= @limit and
-      Enum.all?(rows, fn {project, row} ->
-        Contract.id?(project) and Map.has_key?(ledger["projects"], project) and
-          Contract.keys?(
-            row,
-            ~w(project_id revision enabled route_id model interval_ms lookback_ms next_due_at_ms evaluated_until_ms last_summary_id last_outcome)
-          ) and
-          row["project_id"] == project and Contract.sequence?(row["revision"]) and
-          is_boolean(row["enabled"]) and Contract.id?(row["route_id"]) and
-          Contract.text?(row["model"], 256) and valid_period?(row) and
-          optional_time?(row["next_due_at_ms"]) and optional_time?(row["evaluated_until_ms"]) and
-          (row["enabled"] or is_nil(row["next_due_at_ms"])) and
-          (is_nil(row["last_summary_id"]) or Contract.id?(row["last_summary_id"])) and
-          (is_nil(row["last_outcome"]) or row["last_outcome"] in @outcomes)
-      end)
+      valid_schedules?(rows, ledger)
   end
 
   defp optional_time?(value), do: is_nil(value) or Contract.utc_ms?(value)
@@ -58,55 +45,54 @@ defmodule Jarvis.Core.WorldModel.HistorySchedule do
       not is_integer(expected) or expected != revision ->
         {:error, :stale_history_schedule_revision}
 
-      is_nil(fields) and is_nil(old) ->
-        {:error, :unknown_history_schedule}
+      is_nil(fields) ->
+        disable(ledger, project, old, revision)
 
-      is_nil(fields) and not old["enabled"] ->
-        {:ok, ledger, old}
+      true ->
+        enable(ledger, project, old, revision, fields, route, now)
+    end
+  end
 
+  defp disable(_, _, nil, _), do: {:error, :unknown_history_schedule}
+  defp disable(ledger, _, %{"enabled" => false} = old, _), do: {:ok, ledger, old}
+
+  defp disable(ledger, project, old, revision) do
+    if Contract.sequence?(revision + 1) do
+      row =
+        Map.merge(old, %{
+          "revision" => revision + 1,
+          "enabled" => false,
+          "next_due_at_ms" => nil
+        })
+
+      {:ok, put_in(ledger, ["history_schedules", project], row), row}
+    else
+      {:error, :history_schedule_revision_limit}
+    end
+  end
+
+  defp enable(ledger, project, old, revision, fields, route, now) do
+    cond do
       not Contract.sequence?(revision + 1) ->
         {:error, :history_schedule_revision_limit}
 
-      is_nil(fields) ->
-        row =
-          Map.merge(old, %{
-            "revision" => revision + 1,
-            "enabled" => false,
-            "next_due_at_ms" => nil
-          })
-
-        {:ok, put_in(ledger, ["history_schedules", project], row), row}
-
-      not Contract.keys?(fields, ~w(interval_ms lookback_ms)) or not valid_period?(fields) ->
+      not valid_fields?(fields) ->
         {:error, :invalid_history_schedule}
 
       is_nil(route) ->
         {:error, :background_disabled}
 
-      not Contract.utc_ms?(now) or is_nil(next_due(now, fields["interval_ms"])) ->
+      not valid_start?(now, fields) ->
         {:error, :invalid_schedule_time}
 
       is_nil(old) and map_size(ledger["history_schedules"]) >= @limit ->
         {:error, :history_schedule_limit}
 
-      old && old["enabled"] && matches?(old, route) && Map.take(old, Map.keys(fields)) == fields ->
+      unchanged_schedule?(old, route, fields) ->
         {:ok, ledger, old}
 
       true ->
-        row =
-          Map.merge(fields, %{
-            "project_id" => project,
-            "revision" => revision + 1,
-            "enabled" => true,
-            "route_id" => route.id,
-            "model" => route.client.model,
-            "next_due_at_ms" => next_due(now, fields["interval_ms"]),
-            "evaluated_until_ms" => if(old, do: old["evaluated_until_ms"], else: nil),
-            "last_summary_id" => if(old, do: old["last_summary_id"], else: nil),
-            "last_outcome" => if(old, do: old["last_outcome"], else: nil)
-          })
-
-        {:ok, put_in(ledger, ["history_schedules", project], row), row}
+        store_schedule(fields, project, revision, route, now, old, ledger)
     end
   end
 
@@ -125,15 +111,7 @@ defmodule Jarvis.Core.WorldModel.HistorySchedule do
   # must not survive as an opaque identifier in scheduler state.
   def prune(ledger) do
     update_in(ledger, ["history_schedules"], fn rows ->
-      Map.new(rows, fn {project, row} ->
-        case ledger["world_knowledge"][row["last_summary_id"]] do
-          %{"project_id" => ^project, "context" => %{"purpose" => "summarize_history"}} ->
-            {project, row}
-
-          _ ->
-            {project, Map.put(row, "last_summary_id", nil)}
-        end
-      end)
+      prune_schedules(rows, ledger)
     end)
   end
 
@@ -193,5 +171,71 @@ defmodule Jarvis.Core.WorldModel.HistorySchedule do
       })
 
     put_in(ledger, ["history_schedules", row["project_id"]], next)
+  end
+
+  defp valid_schedule_fields?(project, ledger, row) do
+    valid_schedule_identity?(project, ledger, row) and Contract.id?(row["route_id"]) and
+      Contract.text?(row["model"], 256) and valid_period?(row) and
+      optional_time?(row["next_due_at_ms"]) and optional_time?(row["evaluated_until_ms"])
+  end
+
+  defp unchanged_schedule?(old, route, fields) do
+    old && old["enabled"] && matches?(old, route) && Map.take(old, Map.keys(fields)) == fields
+  end
+
+  defp prune_schedules(rows, ledger) do
+    Map.new(rows, fn {project, row} ->
+      case ledger["world_knowledge"][row["last_summary_id"]] do
+        %{"project_id" => ^project, "context" => %{"purpose" => "summarize_history"}} ->
+          {project, row}
+
+        _ ->
+          {project, Map.put(row, "last_summary_id", nil)}
+      end
+    end)
+  end
+
+  defp valid_schedules?(rows, ledger) do
+    Enum.all?(rows, fn {project, row} ->
+      valid_schedule_fields?(project, ledger, row) and
+        (row["enabled"] or is_nil(row["next_due_at_ms"])) and
+        (is_nil(row["last_summary_id"]) or Contract.id?(row["last_summary_id"])) and
+        (is_nil(row["last_outcome"]) or row["last_outcome"] in @outcomes)
+    end)
+  end
+
+  defp store_schedule(fields, project, revision, route, now, old, ledger) do
+    row =
+      Map.merge(fields, %{
+        "project_id" => project,
+        "revision" => revision + 1,
+        "enabled" => true,
+        "route_id" => route.id,
+        "model" => route.client.model,
+        "next_due_at_ms" => next_due(now, fields["interval_ms"]),
+        "evaluated_until_ms" => if(old, do: old["evaluated_until_ms"], else: nil),
+        "last_summary_id" => if(old, do: old["last_summary_id"], else: nil),
+        "last_outcome" => if(old, do: old["last_outcome"], else: nil)
+      })
+
+    {:ok, put_in(ledger, ["history_schedules", project], row), row}
+  end
+
+  defp valid_schedule_identity?(project, ledger, row) do
+    Contract.id?(project) and Map.has_key?(ledger["projects"], project) and
+      Contract.keys?(
+        row,
+        ~w(project_id revision enabled route_id model interval_ms lookback_ms next_due_at_ms evaluated_until_ms last_summary_id last_outcome)
+      ) and
+      row["project_id"] == project and Contract.sequence?(row["revision"]) and
+      is_boolean(row["enabled"])
+  end
+
+  defp valid_fields?(fields) do
+    Contract.keys?(fields, ~w(interval_ms lookback_ms)) and valid_period?(fields)
+  end
+
+  defp valid_start?(now, fields) do
+    Contract.utc_ms?(now) and not is_nil(next_due(now, fields["interval_ms"]))
   end
 end

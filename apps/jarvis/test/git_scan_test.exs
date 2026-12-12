@@ -50,7 +50,9 @@ defmodule Jarvis.GitScanTest do
     end
   end
 
-  @tag :real_checkout
+  @tag :live
+  @tag :slow
+  @tag reason: "A real Git process and checkout establish scan correlation across SQLite restart."
   @tag timeout: 90_000
   test "operator-selected checkout, correlated scan, checkpoint and overdue reminder survive restart" do
     git = System.fetch_env!("JARVIS_SMOKE_GIT")
@@ -113,11 +115,8 @@ defmodule Jarvis.GitScanTest do
         GenServer.stop(server)
       end
 
-    # The runtime is stopped when the real wall-clock due instant passes.
-    remaining = due - System.system_time(:millisecond)
-    assert remaining in 1..10_000
-    Process.sleep(remaining + 100)
-    {:ok, restarted} = Jarvis.start_link(opts)
+    # Advance the host clock while stopped so recovery must observe an overdue reminder.
+    {:ok, restarted} = Jarvis.start_link(Keyword.put(opts, :wall_clock, fn -> due + 100 end))
 
     accepted =
       try do
@@ -162,41 +161,37 @@ defmodule Jarvis.GitScanTest do
     wait_verified(server, id)
   end
 
-  defp wait_verified(server, id, attempts \\ 400)
-  defp wait_verified(_, _, 0), do: flunk("operation did not settle")
+  defp wait_verified(server, id) do
+    Jarvis.TestEvents.commit(server, fn ->
+      case Jarvis.job(server, id) do
+        {:ok,
+         %{
+           job: %{"id" => ^id, "status" => "verified"},
+           receipt: %{"operation_id" => ^id, "status" => "verified"}
+         }} ->
+          {:done, :ok}
 
-  defp wait_verified(server, id, attempts) do
-    case Jarvis.job(server, id) do
-      {:ok,
-       %{
-         job: %{"id" => ^id, "status" => "verified"},
-         receipt: %{"operation_id" => ^id, "status" => "verified"}
-       }} ->
-        :ok
+        {:ok, %{job: %{"status" => status}}} when status in ["pending", "running"] ->
+          :wait
 
-      {:ok, %{job: %{"status" => status}}} when status in ["pending", "running"] ->
-        Process.sleep(50)
-        wait_verified(server, id, attempts - 1)
-
-      _ ->
-        flunk("operation did not produce a verified receipt")
-    end
+        _ ->
+          flunk("operation did not produce a verified receipt")
+      end
+    end)
   end
 
-  defp wait_outbox(server, attempts \\ 100)
-  defp wait_outbox(_, 0), do: flunk("overdue reminder did not enter outbox")
+  defp wait_outbox(server) do
+    Jarvis.TestEvents.commit(server, fn ->
+      case Jarvis.outbox(server) do
+        {:ok, []} ->
+          :wait
 
-  defp wait_outbox(server, attempts) do
-    case Jarvis.outbox(server) do
-      {:ok, []} ->
-        Process.sleep(50)
-        wait_outbox(server, attempts - 1)
+        {:ok, events} ->
+          {:done, events}
 
-      {:ok, events} ->
-        events
-
-      _ ->
-        flunk("outbox unavailable")
-    end
+        _ ->
+          flunk("outbox unavailable")
+      end
+    end)
   end
 end

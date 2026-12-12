@@ -78,20 +78,7 @@ defmodule Jarvis.Core.WorldModel.History do
       body = %{"project_id" => project, "purpose" => "summarize_history", "window" => window}
 
       evidence =
-        Enum.reduce_while(eligible, [], fn row, selected ->
-          candidate = selected ++ [row]
-
-          cond do
-            length(selected) == @summary_limit ->
-              {:halt, selected}
-
-            input_bytes(Map.put(body, "evidence", candidate)) <= @summary_bytes ->
-              {:cont, candidate}
-
-            true ->
-              {:cont, selected}
-          end
-        end)
+        select_summary_rows(eligible, body)
 
       case evidence do
         [first, _ | _] ->
@@ -117,11 +104,7 @@ defmodule Jarvis.Core.WorldModel.History do
 
   @doc false
   def valid_summary_context?(context) do
-    Contract.keys?(context, ~w(id project_id purpose anchor_id evidence window)) and
-      context["purpose"] == "summarize_history" and Contract.id?(context["project_id"]) and
-      valid_window?(context["window"]) and is_list(context["evidence"]) and
-      length(context["evidence"]) in 2..@summary_limit and
-      length(context["evidence"]) <= context["window"]["eligible_at_selection"] and
+    valid_summary_fields?(context) and
       Enum.all?(context["evidence"], &valid_summary_row?(&1, context)) and
       Enum.uniq_by(context["evidence"], & &1["id"]) == context["evidence"] and
       Enum.sort_by(context["evidence"], &{&1["observed_at_ms"], &1["id"]}, :desc) ==
@@ -281,5 +264,30 @@ defmodule Jarvis.Core.WorldModel.History do
     rows
     |> Enum.filter(&(&1["kind"] == "activity_episode"))
     |> Enum.reduce(0, &(&1["data"]["duration_ms"] + &2))
+  end
+
+  defp select_summary_rows(eligible, body) do
+    Enum.reduce_while(eligible, [], fn row, selected ->
+      candidate = selected ++ [row]
+
+      cond do
+        length(selected) == @summary_limit ->
+          {:halt, selected}
+
+        input_bytes(Map.put(body, "evidence", candidate)) <= @summary_bytes ->
+          {:cont, candidate}
+
+        true ->
+          {:cont, selected}
+      end
+    end)
+  end
+
+  defp valid_summary_fields?(context) do
+    Contract.keys?(context, ~w(id project_id purpose anchor_id evidence window)) and
+      context["purpose"] == "summarize_history" and Contract.id?(context["project_id"]) and
+      valid_window?(context["window"]) and is_list(context["evidence"]) and
+      length(context["evidence"]) in 2..@summary_limit and
+      length(context["evidence"]) <= context["window"]["eligible_at_selection"]
   end
 end

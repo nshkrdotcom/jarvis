@@ -41,20 +41,6 @@ defmodule Jarvis.LongitudinalTest do
 
   defp advance(clock, ms), do: Agent.update(clock, &(&1 + ms))
 
-  defp settled(server, id, attempts \\ 200)
-  defp settled(_, _, 0), do: flunk("reviewed scan did not settle")
-
-  defp settled(server, id, attempts) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => status}} = result} when status not in ~w(pending running) ->
-        result
-
-      _ ->
-        Process.sleep(10)
-        settled(server, id, attempts - 1)
-    end
-  end
-
   test "activity coverage clips and unions retained intervals, not overlapping source time" do
     {clock, opts} = fixture()
     {:ok, server} = Jarvis.start_link(opts)
@@ -141,7 +127,7 @@ defmodule Jarvis.LongitudinalTest do
         assert_receive {:scan, "wm-read-2"}, 1_000
 
         assert %{job: %{"managed_read" => true, "status" => "verified", "type" => "project.scan"}} =
-                 settled(server, preview.operation_id)
+                 Jarvis.TestEvents.job(server, preview.operation_id)
 
         assert {:ok,
                 %{

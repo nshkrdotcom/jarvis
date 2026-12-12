@@ -41,8 +41,6 @@ defmodule Jarvis.Journal.Interpretation do
            {_, %{interpret: %{route: route}}} <- descriptor(p, scope, row, grants, "interpret"),
            :ok <- Route.validate(route),
            true <- route.mode in [:local, :test] and route.structured? do
-        fingerprint = route_fingerprint(route)
-
         ids =
           [
             primary
@@ -65,65 +63,7 @@ defmodule Jarvis.Journal.Interpretation do
         packet =
           update_in(packet.model["coverage"]["omitted"], &(&1 + length(ids) - length(entries)))
 
-        if packet.primary_refs == [] do
-          for id <- primary_ids,
-              do: write(p.db, "unit_member_state", ["unavailable", scope, unit, id])
-
-          write(p.db, "settle_unit", ["unavailable", "no_text_extent", nil, scope, unit])
-          :idle
-        else
-          epoch = scope_descriptor!(p, scope).scope_epoch
-          inputs = WorkingContext.input_manifest(packet, fingerprint, cutoff)
-          key = digest(["interpret", 2, p.store, scope, epoch, p.revision, inputs])
-
-          [[work]] =
-            query(p.db, "prepare_work", [
-              scope,
-              id(),
-              key,
-              p.store,
-              p.gate_epoch,
-              epoch,
-              p.revision,
-              manifest
-            ])
-
-          frozen =
-            case query(p.db, "work_target", [scope, work]) do
-              [[nil]] ->
-                originals = Enum.map(packet.refs, fn {_, e} -> e.id end)
-                candidate_inputs = Enum.flat_map(packet.candidates, fn {_, c} -> c.inputs end)
-
-                target =
-                  derived(p.db, scope, "context.packet", "derived", nil, recorded, inputs, [
-                    manifest | originals ++ candidate_inputs
-                  ])
-
-                write(p.db, "bind_work_target", [target, scope, work])
-                target
-
-              [[target]] ->
-                %{bytes: bytes} = verified_part(p.db, scope, target, "body")
-                unless JSON.decode!(bytes) == inputs, do: fail(:integrity)
-                target
-            end
-
-          attempt = id()
-          write(p.db, "start_attempt", [scope, attempt, work, recorded])
-          write(p.db, "active_attempt", [scope, work, attempt])
-
-          %{
-            scope: scope,
-            work: work,
-            attempt: attempt,
-            cutoff: cutoff,
-            manifest: manifest,
-            packet: packet,
-            route: route,
-            fingerprint: fingerprint,
-            frozen: frozen
-          }
-        end
+        prepare_attempt(p, scope, {unit, cutoff, manifest}, packet, route, recorded, primary_ids)
       else
         _ -> :idle
       end
@@ -225,120 +165,223 @@ defmodule Jarvis.Journal.Interpretation do
              p.revision
            ]) do
         [[manifest, unit, cutoff]] when manifest == job.manifest and cutoff == job.cutoff ->
-          checked =
-            with {:ok, proposal} <- result,
-                 [[1]] <- query(p.db, "attempt_returned", [scope, job.work, job.attempt]),
-                 true <- route_fingerprint(job.route) == job.fingerprint,
-                 [[target]] <- query(p.db, "work_target", [scope, job.work]),
-                 true <- target == job.frozen,
-                 %{bytes: frozen_bytes} <- verified_part(p.db, scope, target, "body"),
-                 true <-
-                   JSON.decode!(frozen_bytes) ==
-                     WorkingContext.input_manifest(job.packet, job.fingerprint, cutoff),
-                 true <- Tasks.candidates_current?(p, scope, job.packet, grants, job.route),
-                 true <-
-                   Enum.all?(job.packet.refs, fn {_, entry} ->
-                     case packet_entry(p, scope, entry.id, grants, job.route) do
-                       [^entry] -> true
-                       _ -> false
-                     end
-                   end),
-                 do: CognitiveProposal.validate(proposal, job.packet)
+          checked = validate_attempt(p, job, grants, result)
 
-          case checked do
-            {:ok, accepted} ->
-              body =
-                Map.merge(accepted, %{
-                  "route_fingerprint" => job.fingerprint,
-                  "manifest" => manifest,
-                  "cutoff" => cutoff,
-                  "schema" => 1,
-                  "request_digest" => digest(job.packet.model),
-                  "coverage" => job.packet.model["coverage"],
-                  "references" =>
-                    Map.new(job.packet.refs, fn {ref, e} ->
-                      {ref, %{"original" => e.id, "part" => e.key, "extent" => e.extent}}
-                    end)
-                })
-
-              originals = job.packet.refs |> Map.values() |> Enum.map(& &1.id) |> Enum.uniq()
-              candidate_inputs = Enum.flat_map(job.packet.candidates, fn {_, c} -> c.inputs end)
-
-              time =
-                job.packet.primary_refs
-                |> Enum.map(&job.packet.refs[&1].occurred_us)
-                |> Enum.filter(&is_integer/1)
-                |> Enum.max(fn -> nil end)
-
-              result_id =
-                derived(p.db, scope, "context.interpreted", "inferred", time, recorded, body, [
-                  job.frozen,
-                  manifest | originals ++ candidate_inputs
-                ])
-
-              for category <- ~w(changes links alternatives questions),
-                  {claim, i} <- Enum.with_index(accepted[category]),
-                  ref <- claim["refs"] do
-                e = job.packet.refs[ref]
-
-                write(p.db, "support_edge", [
-                  scope,
-                  result_id,
-                  "#{category}:#{i}",
-                  e.id,
-                  e.key,
-                  hd(e.extent),
-                  List.last(e.extent)
-                ])
-              end
-
-              Tasks.reduce(p.db, scope, result_id, accepted, job.packet, time, recorded)
-
-              states =
-                for [_, original, "pending"] <- query(p.db, "unit_member_rows", [scope, unit]) do
-                  status =
-                    case Enum.find_value(job.packet.primary_refs, fn ref ->
-                           e = job.packet.refs[ref]
-                           if e.id == original, do: e
-                         end) do
-                      nil -> "unavailable"
-                      e -> if byte_size(e.bytes) == e.full_bytes, do: "processed", else: "partial"
-                    end
-
-                  write(p.db, "unit_member_state", [status, scope, unit, original])
-                  status
-                end
-
-              state =
-                if states != [] and Enum.all?(states, &(&1 == "processed")),
-                  do: "processed",
-                  else: "partial"
-
-              write(p.db, "settle_attempt", ["accepted", recorded, scope, job.work, job.attempt])
-              write(p.db, "accept_work", [result_id, scope, job.work])
-              write(p.db, "settle_unit", [state, "accepted", result_id, scope, unit])
-              query(p.db, "accept_head", [result_id, cutoff, scope, cutoff, cutoff])
-              write(p.db, "clear_attempt", [scope, job.work, job.attempt])
-              :accepted
-
-            _ ->
-              # Invalid/unavailable results do not move the head or claim coverage.
-              # Leave replay-safe work pending for a later qualified attempt.
-              write(p.db, "settle_attempt", [
-                "unavailable",
-                recorded,
-                scope,
-                job.work,
-                job.attempt
-              ])
-
-              write(p.db, "clear_attempt", [scope, job.work, job.attempt])
-              :unavailable
-          end
+          finish_attempt(checked, p, job, unit, recorded)
 
         _ ->
           fail(:stale_authority)
       end
     end)
+  end
+
+  defp prepare_target(p, scope, work, packet, recorded, inputs, manifest) do
+    case query(p.db, "work_target", [scope, work]) do
+      [[nil]] ->
+        originals = Enum.map(packet.refs, fn {_, e} -> e.id end)
+        candidate_inputs = Enum.flat_map(packet.candidates, fn {_, c} -> c.inputs end)
+
+        target =
+          derived(p.db, scope, "context.packet", "derived", nil, recorded, inputs, [
+            manifest | originals ++ candidate_inputs
+          ])
+
+        write(p.db, "bind_work_target", [target, scope, work])
+        target
+
+      [[target]] ->
+        %{bytes: bytes} = verified_part(p.db, scope, target, "body")
+        unless JSON.decode!(bytes) == inputs, do: fail(:integrity)
+        target
+    end
+  end
+
+  defp settle_members(p, scope, unit, job) do
+    for [_, original, "pending"] <- query(p.db, "unit_member_rows", [scope, unit]) do
+      status =
+        case primary_status(job, original) do
+          nil -> "unavailable"
+          e -> input_coverage(e)
+        end
+
+      write(p.db, "unit_member_state", [status, scope, unit, original])
+      status
+    end
+  end
+
+  defp mark_primary_inputs(primary_ids, p, scope, unit) do
+    for id <- primary_ids,
+        do: write(p.db, "unit_member_state", ["unavailable", scope, unit, id])
+  end
+
+  defp packet_current?(job, p, scope, grants) do
+    Enum.all?(job.packet.refs, fn {_, entry} ->
+      case packet_entry(p, scope, entry.id, grants, job.route) do
+        [^entry] -> true
+        _ -> false
+      end
+    end)
+  end
+
+  defp primary_status(job, original) do
+    Enum.find_value(job.packet.primary_refs, fn ref ->
+      e = job.packet.refs[ref]
+      if e.id == original, do: e
+    end)
+  end
+
+  defp unit_status(states) do
+    if states != [] and Enum.all?(states, &(&1 == "processed")),
+      do: "processed",
+      else: "partial"
+  end
+
+  defp input_coverage(e) do
+    if byte_size(e.bytes) == e.full_bytes, do: "processed", else: "partial"
+  end
+
+  defp prepare_attempt(p, scope, {unit, cutoff, manifest}, packet, route, recorded, primary_ids) do
+    if packet.primary_refs == [] do
+      mark_primary_inputs(primary_ids, p, scope, unit)
+
+      write(p.db, "settle_unit", ["unavailable", "no_text_extent", nil, scope, unit])
+      :idle
+    else
+      epoch = scope_descriptor!(p, scope).scope_epoch
+      fingerprint = route_fingerprint(route)
+      inputs = WorkingContext.input_manifest(packet, fingerprint, cutoff)
+      key = digest(["interpret", 2, p.store, scope, epoch, p.revision, inputs])
+
+      [[work]] =
+        query(p.db, "prepare_work", [
+          scope,
+          id(),
+          key,
+          p.store,
+          p.gate_epoch,
+          epoch,
+          p.revision,
+          manifest
+        ])
+
+      frozen =
+        prepare_target(p, scope, work, packet, recorded, inputs, manifest)
+
+      attempt = id()
+      write(p.db, "start_attempt", [scope, attempt, work, recorded])
+      write(p.db, "active_attempt", [scope, work, attempt])
+
+      %{
+        scope: scope,
+        work: work,
+        attempt: attempt,
+        cutoff: cutoff,
+        manifest: manifest,
+        packet: packet,
+        route: route,
+        fingerprint: fingerprint,
+        frozen: frozen
+      }
+    end
+  end
+
+  defp validate_attempt(p, job, grants, result) do
+    scope = job.scope
+    cutoff = job.cutoff
+
+    with {:ok, proposal} <- result,
+         [[1]] <- query(p.db, "attempt_returned", [scope, job.work, job.attempt]),
+         true <- route_fingerprint(job.route) == job.fingerprint,
+         [[target]] <- query(p.db, "work_target", [scope, job.work]),
+         true <- target == job.frozen,
+         %{bytes: frozen_bytes} <- verified_part(p.db, scope, target, "body"),
+         true <-
+           JSON.decode!(frozen_bytes) ==
+             WorkingContext.input_manifest(job.packet, job.fingerprint, cutoff),
+         true <- Tasks.candidates_current?(p, scope, job.packet, grants, job.route),
+         true <-
+           packet_current?(job, p, scope, grants),
+         do: CognitiveProposal.validate(proposal, job.packet)
+  end
+
+  defp finish_attempt(checked, p, job, unit, recorded) do
+    %{scope: scope, manifest: manifest, cutoff: cutoff} = job
+
+    case checked do
+      {:ok, accepted} ->
+        body =
+          Map.merge(accepted, %{
+            "route_fingerprint" => job.fingerprint,
+            "manifest" => manifest,
+            "cutoff" => cutoff,
+            "schema" => 1,
+            "request_digest" => digest(job.packet.model),
+            "coverage" => job.packet.model["coverage"],
+            "references" =>
+              Map.new(job.packet.refs, fn {ref, e} ->
+                {ref, %{"original" => e.id, "part" => e.key, "extent" => e.extent}}
+              end)
+          })
+
+        originals = job.packet.refs |> Map.values() |> Enum.map(& &1.id) |> Enum.uniq()
+        candidate_inputs = Enum.flat_map(job.packet.candidates, fn {_, c} -> c.inputs end)
+
+        time =
+          job.packet.primary_refs
+          |> Enum.map(&job.packet.refs[&1].occurred_us)
+          |> Enum.filter(&is_integer/1)
+          |> Enum.max(fn -> nil end)
+
+        result_id =
+          derived(p.db, scope, "context.interpreted", "inferred", time, recorded, body, [
+            job.frozen,
+            manifest | originals ++ candidate_inputs
+          ])
+
+        for category <- ~w(changes links alternatives questions),
+            {claim, i} <- Enum.with_index(accepted[category]),
+            ref <- claim["refs"] do
+          e = job.packet.refs[ref]
+
+          write(p.db, "support_edge", [
+            scope,
+            result_id,
+            "#{category}:#{i}",
+            e.id,
+            e.key,
+            hd(e.extent),
+            List.last(e.extent)
+          ])
+        end
+
+        Tasks.reduce(p.db, scope, result_id, accepted, job.packet, time, recorded)
+
+        states =
+          settle_members(p, scope, unit, job)
+
+        state =
+          unit_status(states)
+
+        write(p.db, "settle_attempt", ["accepted", recorded, scope, job.work, job.attempt])
+        write(p.db, "accept_work", [result_id, scope, job.work])
+        write(p.db, "settle_unit", [state, "accepted", result_id, scope, unit])
+        query(p.db, "accept_head", [result_id, cutoff, scope, cutoff, cutoff])
+        write(p.db, "clear_attempt", [scope, job.work, job.attempt])
+        :accepted
+
+      _ ->
+        # Invalid/unavailable results do not move the head or claim coverage.
+        # Leave replay-safe work pending for a later qualified attempt.
+        write(p.db, "settle_attempt", [
+          "unavailable",
+          recorded,
+          scope,
+          job.work,
+          job.attempt
+        ])
+
+        write(p.db, "clear_attempt", [scope, job.work, job.attempt])
+        :unavailable
+    end
   end
 end

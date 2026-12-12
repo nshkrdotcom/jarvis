@@ -27,20 +27,14 @@ defmodule Jarvis.Journal.Memory do
             :replayed
 
           old ->
-            if old != [] do
-              query(p.db, "memory_withdraw_selection", [scope, selection])
-              query(p.db, "memory_supersede", [scope, selection])
-            end
+            withdraw_selection(old, p, scope, selection)
 
             %{bytes: bytes} = Evidence.verified_part(p.db, scope, claim, "body")
             [[next]] = query(p.db, "memory_next_revision", [scope, selection])
             originals = query(p.db, "lineage_originals", [scope, claim, scope, scope])
 
             durable =
-              Enum.all?(originals, fn [_, id | _] ->
-                query(p.db, "retention_deadline", [scope, id]) in [[[nil, 0]], [[nil, 1]]] or
-                  match?([[_, 1]], query(p.db, "retention_deadline", [scope, id]))
-              end)
+              durable_originals?(originals, p, scope)
 
             id =
               Evidence.derived(
@@ -84,87 +78,12 @@ defmodule Jarvis.Journal.Memory do
           %{action: :retire, scope: scope, generation: generation}
 
         [] ->
-          case query(p.db, "memory_pending", [scope, fingerprint]) do
-            [[generation, seq, selection, artifact, document, operation, state]] ->
-              job(
-                p,
-                scope,
-                grants,
-                generation,
-                seq,
-                selection,
-                artifact,
-                document,
-                operation,
-                state
-              )
-
-            [] ->
-              [[count]] = query(p.db, "memory_segment_count", [scope])
-
-              if count >= @max_segments do
-                :capacity
-              else
-                candidates =
-                  query(p.db, "memory_unfed", [scope, fingerprint])
-                  |> Enum.filter(fn [_, artifact, _] ->
-                    Evidence.authorized?(p, scope, artifact, grants, "project")
-                  end)
-                  |> Enum.take(8)
-
-                case candidates do
-                  [] ->
-                    :idle
-
-                  rows ->
-                    generation = "g-" <> id()
-                    cut = rows |> Enum.map(&List.last/1) |> Enum.max()
-
-                    write(p.db, "memory_generation", [
-                      scope,
-                      generation,
-                      fingerprint,
-                      generation,
-                      cut,
-                      scope,
-                      scope
-                    ])
-
-                    for {[selection, artifact, _], seq} <- Enum.with_index(rows, 1) do
-                      write(p.db, "memory_feed", [
-                        scope,
-                        generation,
-                        seq,
-                        selection,
-                        artifact,
-                        "d-" <> id(),
-                        uuid()
-                      ])
-                    end
-
-                    [[^generation, seq, selection, artifact, document, operation, state]] =
-                      query(p.db, "memory_pending", [scope, fingerprint])
-
-                    job(
-                      p,
-                      scope,
-                      grants,
-                      generation,
-                      seq,
-                      selection,
-                      artifact,
-                      document,
-                      operation,
-                      state
-                    )
-                end
-              end
-          end
+          pending_job(p, scope, grants, fingerprint)
       end
     end)
   end
 
-  defp job(p, scope, grants, generation, seq, selection, artifact, document, operation, state) do
+  defp job(p, scope, grants, [generation, seq, selection, artifact, document, operation, state]) do
     if Evidence.authorized?(p, scope, artifact, grants, "project") do
       %{bytes: bytes} = Evidence.verified_part(p.db, scope, artifact, "body")
       if byte_size(bytes) > 16_384, do: fail(:capacity)
@@ -202,28 +121,7 @@ defmodule Jarvis.Journal.Memory do
           :retry
 
         {:retain, :verified} ->
-          if Evidence.authorized?(p, job.scope, job.artifact, grants, "project") and
-               query(p.db, "memory_current_feed", [
-                 job.scope,
-                 job.generation,
-                 job.seq,
-                 job.artifact,
-                 job.operation
-               ]) == [[1]] do
-            write(p.db, "memory_applied", [job.scope, job.generation, job.seq, job.operation])
-
-            case query(p.db, "memory_outstanding", [job.scope, job.generation]) do
-              [[0]] ->
-                write(p.db, "memory_ready", [job.scope, job.generation])
-                :published
-
-              _ ->
-                :applied
-            end
-          else
-            query(p.db, "memory_retiring", [job.scope, job.generation])
-            :withdrawn
-          end
+          settle_publication(p, job, grants)
 
         {:retain, :conflict} ->
           query(p.db, "memory_retiring", [job.scope, job.generation])
@@ -245,14 +143,7 @@ defmodule Jarvis.Journal.Memory do
         [[cut]] = query(p.db, "scope_cut", [scope])
 
         generations =
-          for [g] <- query(p.db, "memory_ready_generations", [scope, config.fingerprint, cut]),
-              members = query(p.db, "memory_generation_members", [scope, g]),
-              members != [] and length(members) <= 8,
-              Enum.all?(members, fn [id] ->
-                Evidence.authorized?(p, scope, id, grants, "answer") and
-                  Evidence.authorized?(p, scope, id, grants, "project")
-              end),
-              do: g
+          ready_generations(p, scope, config, cut, grants)
 
         {cut, generations}
       end)
@@ -264,21 +155,7 @@ defmodule Jarvis.Journal.Memory do
 
         {attributed, queried, status} =
           Enum.reduce(generations, {[], 0, :available}, fn g, {acc, queried, state} ->
-            if allowed.() do
-              case config.adapter.execute(Map.put(config, :permit, allowed), %{
-                     action: :recall,
-                     generation: g,
-                     question: question
-                   }) do
-                {:ok, groups} when is_list(groups) ->
-                  {acc ++ Enum.map(Enum.take(groups, 4), &{g, &1}), queried + 1, state}
-
-                _ ->
-                  {acc, queried + 1, :partial}
-              end
-            else
-              {acc, queried, :partial}
-            end
+            recall_generation(allowed, config, g, question, acc, queried, state)
           end)
 
         Query.answer(p, scope, grants, question, %{
@@ -306,13 +183,7 @@ defmodule Jarvis.Journal.Memory do
 
       rows =
         Enum.map(Enum.uniq(documents), fn doc ->
-          case query(p.db, "memory_candidate", [scope, generation, doc, cut]) do
-            [[id]] ->
-              if Evidence.authorized?(p, scope, id, grants, "answer"), do: id, else: fail(:denied)
-
-            _ ->
-              fail(:unattributed)
-          end
+          resolve_candidate(p, scope, generation, doc, cut, grants)
         end)
 
       rows
@@ -337,5 +208,148 @@ defmodule Jarvis.Journal.Memory do
     |> Enum.map_join("-", fn {n, size} ->
       n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(size, "0")
     end)
+  end
+
+  defp durable_originals?(originals, p, scope) do
+    Enum.all?(originals, fn [_, id | _] ->
+      query(p.db, "retention_deadline", [scope, id]) in [[[nil, 0]], [[nil, 1]]] or
+        match?([[_, 1]], query(p.db, "retention_deadline", [scope, id]))
+    end)
+  end
+
+  defp prepare_generation(candidates, p, scope, fingerprint, grants) do
+    case candidates do
+      [] ->
+        :idle
+
+      rows ->
+        generation = "g-" <> id()
+        cut = rows |> Enum.map(&List.last/1) |> Enum.max()
+
+        write(p.db, "memory_generation", [
+          scope,
+          generation,
+          fingerprint,
+          generation,
+          cut,
+          scope,
+          scope
+        ])
+
+        for {[selection, artifact, _], seq} <- Enum.with_index(rows, 1) do
+          write(p.db, "memory_feed", [
+            scope,
+            generation,
+            seq,
+            selection,
+            artifact,
+            "d-" <> id(),
+            uuid()
+          ])
+        end
+
+        [[^generation | _] = pending] =
+          query(p.db, "memory_pending", [scope, fingerprint])
+
+        job(p, scope, grants, pending)
+    end
+  end
+
+  defp settle_publication(p, job, grants) do
+    if Evidence.authorized?(p, job.scope, job.artifact, grants, "project") and
+         query(p.db, "memory_current_feed", [
+           job.scope,
+           job.generation,
+           job.seq,
+           job.artifact,
+           job.operation
+         ]) == [[1]] do
+      write(p.db, "memory_applied", [job.scope, job.generation, job.seq, job.operation])
+
+      case query(p.db, "memory_outstanding", [job.scope, job.generation]) do
+        [[0]] ->
+          write(p.db, "memory_ready", [job.scope, job.generation])
+          :published
+
+        _ ->
+          :applied
+      end
+    else
+      query(p.db, "memory_retiring", [job.scope, job.generation])
+      :withdrawn
+    end
+  end
+
+  defp recall_generation(allowed, config, g, question, acc, queried, state) do
+    if allowed.() do
+      case config.adapter.execute(Map.put(config, :permit, allowed), %{
+             action: :recall,
+             generation: g,
+             question: question
+           }) do
+        {:ok, groups} when is_list(groups) ->
+          {acc ++ Enum.map(Enum.take(groups, 4), &{g, &1}), queried + 1, state}
+
+        _ ->
+          {acc, queried + 1, :partial}
+      end
+    else
+      {acc, queried, :partial}
+    end
+  end
+
+  defp resolve_candidate(p, scope, generation, doc, cut, grants) do
+    case query(p.db, "memory_candidate", [scope, generation, doc, cut]) do
+      [[id]] ->
+        if Evidence.authorized?(p, scope, id, grants, "answer"), do: id, else: fail(:denied)
+
+      _ ->
+        fail(:unattributed)
+    end
+  end
+
+  defp withdraw_selection(old, p, scope, selection) do
+    if old != [] do
+      query(p.db, "memory_withdraw_selection", [scope, selection])
+      query(p.db, "memory_supersede", [scope, selection])
+    end
+  end
+
+  defp ready_generations(p, scope, config, cut, grants) do
+    for [g] <- query(p.db, "memory_ready_generations", [scope, config.fingerprint, cut]),
+        members = query(p.db, "memory_generation_members", [scope, g]),
+        members != [] and length(members) <= 8,
+        Enum.all?(members, fn [id] ->
+          Evidence.authorized?(p, scope, id, grants, "answer") and
+            Evidence.authorized?(p, scope, id, grants, "project")
+        end),
+        do: g
+  end
+
+  defp collect_candidates(count, p, scope, fingerprint, grants) do
+    if count >= @max_segments do
+      :capacity
+    else
+      candidates =
+        query(p.db, "memory_unfed", [scope, fingerprint])
+        |> Enum.filter(fn [_, artifact, _] ->
+          Evidence.authorized?(p, scope, artifact, grants, "project")
+        end)
+        |> Enum.take(8)
+
+      prepare_generation(candidates, p, scope, fingerprint, grants)
+    end
+  end
+
+  defp pending_job(p, scope, grants, fingerprint) do
+    case query(p.db, "memory_pending", [scope, fingerprint]) do
+      [pending] ->
+        job(p, scope, grants, pending)
+
+      [] ->
+        [[count]] = query(p.db, "memory_segment_count", [scope])
+
+        collect_candidates(count, p, scope, fingerprint, grants)
+    end
   end
 end

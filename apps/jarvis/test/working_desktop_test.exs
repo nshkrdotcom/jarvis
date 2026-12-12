@@ -72,24 +72,10 @@ defmodule Jarvis.WorkingDesktopTest do
     {server, clock}
   end
 
-  defp settle(server, id, remaining \\ 200)
-  defp settle(_, _, 0), do: flunk("job did not settle")
-
-  defp settle(server, id, remaining) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => status}} = result} when status not in ["pending", "running"] ->
-        result
-
-      _ ->
-        Process.sleep(10)
-        settle(server, id, remaining - 1)
-    end
-  end
-
   defp approve(server, id, capability, version, args) do
     assert {:ok, %{digest: digest}} = Jarvis.prepare(server, id, capability, version, args)
     assert {:ok, %{status: :accepted}} = Jarvis.confirm(server, id, digest)
-    {digest, settle(server, id)}
+    {digest, Jarvis.TestEvents.job(server, id)}
   end
 
   test "active focus starts only after engagement; idle and heartbeat expiry close it" do
@@ -132,7 +118,7 @@ defmodule Jarvis.WorkingDesktopTest do
   test "scan, approved checkpoint, reminder, duplicate confirmation and generic delivery" do
     {server, clock} = fixture()
     assert {:ok, %{status: :accepted}} = Jarvis.scan(server, "scan1", "nook")
-    assert %{job: %{"status" => "verified"}} = settle(server, "scan1")
+    assert %{job: %{"status" => "verified"}} = Jarvis.TestEvents.job(server, "scan1")
     assert {:ok, %{"facts" => %{"scan" => %{"branch" => "main"}}}} = Jarvis.recall(server, "nook")
 
     {digest, %{job: %{"status" => "verified"}}} =
@@ -218,7 +204,7 @@ defmodule Jarvis.WorkingDesktopTest do
     approve(server, "recipe1", "workflow.draft", 1, %{"project_id" => "nook", "recipe" => recipe})
     assert {:ok, %{digest: run_digest}} = Jarvis.prepare_workflow(server, "run1", "recipe1", 1)
     assert {:ok, %{status: :accepted}} = Jarvis.confirm(server, "run1", run_digest)
-    assert %{job: %{"status" => "simulated"}} = settle(server, "run1")
+    assert %{job: %{"status" => "simulated"}} = Jarvis.TestEvents.job(server, "run1")
     assert {:ok, [%{"text" => "review"}]} = Jarvis.list(server, "checkpoints", "nook")
     assert {:ok, jobs} = Jarvis.list(server, "jobs", "nook")
     assert Enum.any?(jobs, &String.starts_with?(&1["id"], "sim-"))
@@ -234,7 +220,7 @@ defmodule Jarvis.WorkingDesktopTest do
              )
 
     assert {:ok, _} = Jarvis.confirm(server, "edit1", edit)
-    assert %{job: %{"status" => "verified"}} = settle(server, "edit1")
+    assert %{job: %{"status" => "verified"}} = Jarvis.TestEvents.job(server, "edit1")
     assert {:error, :workflow_revision_changed} = Jarvis.confirm(server, "old", old)
     assert {:ok, [%{"revision" => 2}]} = Jarvis.list(server, "workflows", "nook")
   end
@@ -245,7 +231,7 @@ defmodule Jarvis.WorkingDesktopTest do
     assert_receive :scan_started, 1_000
     assert :ok = Jarvis.pause(server)
     assert Jarvis.snapshot(server).mode == :paused
-    assert %{job: %{"status" => "uncertain"}} = settle(server, "slow")
+    assert %{job: %{"status" => "uncertain"}} = Jarvis.TestEvents.job(server, "slow")
   end
 
   test "real Inference mock adapter returns transient commentary and validated draft" do
@@ -261,7 +247,7 @@ defmodule Jarvis.WorkingDesktopTest do
     assert %{
              job: %{"status" => "completed"},
              result: %{result: %{kind: :commentary, text: "Synthetic project briefing"}}
-           } = settle(server, "brief1")
+           } = Jarvis.TestEvents.job(server, "brief1")
 
     assert {:ok, []} = Jarvis.list(server, "workflows", "nook")
   end
@@ -287,7 +273,9 @@ defmodule Jarvis.WorkingDesktopTest do
                project_id: "nook"
              })
 
-    assert %{result: %{result: %{kind: :workflow_draft}}} = settle(server, "draft1")
+    assert %{result: %{result: %{kind: :workflow_draft}}} =
+             Jarvis.TestEvents.job(server, "draft1")
+
     assert {:ok, []} = Jarvis.list(server, "checkpoints", "nook")
     assert {:ok, []} = Jarvis.list(server, "workflows", "nook")
   end

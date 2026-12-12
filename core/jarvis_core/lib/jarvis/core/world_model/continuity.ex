@@ -48,12 +48,16 @@ defmodule Jarvis.Core.WorldModel.Continuity do
           [question]
 
         %{"representative_id" => id} = group ->
-          if question["question_id"] == id do
-            [Map.put(question, "equivalent_question_ids", group["question_ids"])]
-          else
-            []
-          end
+          compact_question(question, id, group)
       end
     end)
+  end
+
+  defp compact_question(question, id, group) do
+    if question["question_id"] == id do
+      [Map.put(question, "equivalent_question_ids", group["question_ids"])]
+    else
+      []
+    end
   end
 end

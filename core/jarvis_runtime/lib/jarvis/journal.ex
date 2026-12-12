@@ -37,10 +37,12 @@ defmodule Jarvis.Journal do
          %{adapter: adapter, locator: locator, rules: rules, representation: rep, policy_rev: 1},
          %{adapter: adapter, locator: locator, rules: rules}
        ) do
-    with {:ok, decoded} <- JSON.decode(rules) do
-      SourceItem.representation?(adapter, rep) and SourceItem.rules?(decoded, locator, adapter)
-    else
-      _ -> false
+    case JSON.decode(rules) do
+      {:ok, decoded} ->
+        SourceItem.representation?(adapter, rep) and SourceItem.rules?(decoded, locator, adapter)
+
+      _ ->
+        false
     end
   end
 
@@ -94,7 +96,7 @@ defmodule Jarvis.Journal do
         [[epoch]] ->
           query(db, "boot_attempts", [System.system_time(:microsecond)])
           query(db, "boot_active", [])
-          epochs = Map.new(query(db, "scope_epochs", []), fn [scope, value] -> {scope, value} end)
+          epochs = scope_epochs(db)
 
           rest =
             Enum.map(
@@ -104,6 +106,7 @@ defmodule Jarvis.Journal do
 
           p
           |> Map.put(:gate_epoch, epoch)
+          |> Map.put(:diagnostics, Jarvis.Journal.Telemetry.identity())
           |> Map.put(:scope_epoch, Map.fetch!(epochs, elem(p.stream, 0)))
           |> Map.put(:additional_streams, rest)
 
@@ -133,7 +136,7 @@ defmodule Jarvis.Journal do
       write(p.db, "mode", ["disarmed", p.gate_epoch])
 
       for {stream, generation} <- generations do
-        unless Map.has_key?(streams(p), stream), do: fail(:stale_authority)
+        require_stream(p, stream)
         write(p.db, "handoff", Tuple.to_list(stream) ++ [generation, p.gate_epoch, p.store])
       end
 
@@ -189,14 +192,15 @@ defmodule Jarvis.Journal do
 
   @doc "Admit one sealed, ordered batch under the current writer and read deadline."
   def admit(p, generation, first, previous, following, items, recorded_us, deadline) do
+    span = Jarvis.Journal.Telemetry.start(p, :admission)
+
     result =
       transaction(p.db, fn ->
         {scope, source, stream} = p.stream
         [current, next, cursor, retired] = assert_stream!(p)
         if generation != current, do: fail(:stale_writer)
 
-        unless SourceItem.allowed?(p, "capture") and SourceItem.allowed?(p, "retain"),
-          do: fail(:denied)
+        require_admission(p)
 
         check_deadline(deadline)
         validate_batch(first, previous, following, items)
@@ -235,7 +239,7 @@ defmodule Jarvis.Journal do
               # A retired member intentionally destroys exact replay proof for the
               # entire sealed range, not just that position.
               ack_digest =
-                if Enum.any?(dispositions, &(&1.status == :retired)), do: nil, else: digest
+                acknowledgement_digest(dispositions, digest)
 
               write(p.db, "ack", key ++ [last, ack_digest])
 
@@ -254,12 +258,20 @@ defmodule Jarvis.Journal do
           end
 
         check_deadline(deadline)
-        result
+        {result, first < next}
       end)
 
-    if match?({:ok, _}, result), do: Jarvis.WorkQueue.notify(p, elem(p.stream, 0))
-    result
+    Jarvis.Journal.Telemetry.stop(span, result)
+
+    acknowledge(result, p)
   end
+
+  defp acknowledge({:ok, {receipt, _}}, p) do
+    Jarvis.WorkQueue.notify(p, elem(p.stream, 0))
+    {:ok, receipt}
+  end
+
+  defp acknowledge(error, _), do: error
 
   defp check_deadline(deadline) do
     unless is_integer(deadline) and System.monotonic_time(:millisecond) < deadline,
@@ -285,18 +297,12 @@ defmodule Jarvis.Journal do
         {identity, width} =
           case item do
             %Gap{} ->
-              case EvidenceIdentity.gap(scope, source, stream, seq, item) do
-                {:ok, identity} -> {identity, identity.width}
-                _ -> fail(:invalid_gap)
-              end
+              gap_identity(scope, source, stream, seq, item)
 
             _ ->
-              unless SourceItem.valid?(item, p), do: fail(:invalid_item)
+              validate_source_item(item, p)
 
-              case EvidenceIdentity.item(p.secret, scope, source, item) do
-                {:ok, identity} -> {identity, 1}
-                _ -> fail(:invalid_item)
-              end
+              original_identity(p, scope, source, item)
           end
 
         if seq > @max_seq - width, do: fail(:invalid_batch)
@@ -487,13 +493,7 @@ defmodule Jarvis.Journal do
         entry.extent
       )
 
-      if entry.key in ["text", "fields"] and entry.fidelity == "source_text" and allowed_index?(p),
-        do:
-          write(p.db, if(entry.key == "text", do: "index_text", else: "index_fields"), [
-            scope,
-            id,
-            entry.bytes
-          ])
+      index_part(entry, p, scope, id)
     end
 
     for [domain, first, last, occurrence, from, until] <- item.origins do
@@ -545,5 +545,50 @@ defmodule Jarvis.Journal do
   defp verified_original([id, occurred, recorded, bytes, digest]) do
     unless :crypto.hash(:sha256, bytes) == digest, do: fail(:integrity)
     %{id: id, occurred_us: occurred, recorded_us: recorded, text: bytes}
+  end
+
+  defp scope_epochs(db) do
+    Map.new(query(db, "scope_epochs", []), fn [scope, value] -> {scope, value} end)
+  end
+
+  defp require_stream(p, stream) do
+    unless Map.has_key?(streams(p), stream), do: fail(:stale_authority)
+  end
+
+  defp acknowledgement_digest(dispositions, digest) do
+    if Enum.any?(dispositions, &(&1.status == :retired)), do: nil, else: digest
+  end
+
+  defp original_identity(p, scope, source, item) do
+    case EvidenceIdentity.item(p.secret, scope, source, item) do
+      {:ok, identity} -> {identity, 1}
+      _ -> fail(:invalid_item)
+    end
+  end
+
+  defp index_part(entry, p, scope, id) do
+    if entry.key in ["text", "fields"] and entry.fidelity == "source_text" and allowed_index?(p),
+      do:
+        write(p.db, if(entry.key == "text", do: "index_text", else: "index_fields"), [
+          scope,
+          id,
+          entry.bytes
+        ])
+  end
+
+  defp require_admission(p) do
+    unless SourceItem.allowed?(p, "capture") and SourceItem.allowed?(p, "retain"),
+      do: fail(:denied)
+  end
+
+  defp validate_source_item(item, p) do
+    unless SourceItem.valid?(item, p), do: fail(:invalid_item)
+  end
+
+  defp gap_identity(scope, source, stream, seq, item) do
+    case EvidenceIdentity.gap(scope, source, stream, seq, item) do
+      {:ok, identity} -> {identity, identity.width}
+      _ -> fail(:invalid_gap)
+    end
   end
 end

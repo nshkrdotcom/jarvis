@@ -40,11 +40,7 @@ defmodule Jarvis.Core.AnswerProposal do
   defp claim?(%{"basis" => basis, "text" => text, "refs" => names} = c, refs)
        when map_size(c) == 3 and is_list(names) and length(names) in 1..4 do
     text?(text) and Enum.uniq(names) == names and Enum.all?(names, &Map.has_key?(refs, &1)) and
-      case basis do
-        "quote" -> length(names) == 1 and String.contains?(refs[hd(names)].bytes, text)
-        "hypothesis" -> true
-        _ -> false
-      end
+      supported_claim?(basis, names, refs, text)
   end
 
   defp claim?(_, _), do: false
@@ -57,4 +53,12 @@ defmodule Jarvis.Core.AnswerProposal do
       "required" => Map.keys(properties),
       "additionalProperties" => false
     }
+
+  defp supported_claim?(basis, names, refs, text) do
+    case basis do
+      "quote" -> length(names) == 1 and String.contains?(refs[hd(names)].bytes, text)
+      "hypothesis" -> true
+      _ -> false
+    end
+  end
 end

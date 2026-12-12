@@ -137,7 +137,7 @@ From the repository root:
 For real Git/SQLite smoke, run from apps/jarvis with JARVIS_SMOKE_GIT,
 JARVIS_SMOKE_CHECKOUT and a fresh JARVIS_SMOKE_PRIVATE_PARENT.
 
-    mix test --warnings-as-errors --include real_checkout test/git_scan_test.exs
+    mix test --warnings-as-errors --include live --include slow test/git_scan_test.exs
 
 The synthetic local consumer is versioned under scripts/live_consumer.
 The qualifier copies it to a fresh disposable directory and checks its lock.

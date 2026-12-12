@@ -4,6 +4,7 @@ defmodule Jarvis.JournalTest do
   alias Jarvis.{Contracts.EvidenceIdentity, Journal}
   alias Jarvis.Contracts.EvidenceIdentity.Gap
   alias Jarvis.Contracts.RetainedReceipt
+  alias Jarvis.Journal.{Context, Database, Query}
 
   defp edit(rev, pos, text) do
     %EvidenceIdentity{
@@ -87,7 +88,7 @@ defmodule Jarvis.JournalTest do
 
   @tag :tmp_dir
   test "concurrent migrations and nested Repo selections isolate profiles", %{tmp_dir: dir} do
-    alias Jarvis.Journal.{Database, Repo}
+    alias Jarvis.Journal.Repo
 
     on_exit(fn -> File.rm_rf!(dir) end)
     profiles = for id <- ~w(first second), do: {Path.join(dir, id), %{parameters() | profile: id}}
@@ -118,166 +119,243 @@ defmodule Jarvis.JournalTest do
     end
   end
 
-  @tag :tmp_dir
-  test "lost ACK, handoff, identity conflict, restart, purge and reappearance", %{tmp_dir: dir} do
-    on_exit(fn -> File.rm_rf!(dir) end)
-    file = Path.join(dir, "journal.db")
+  defp open_database(file) do
+    start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [file]}})
+  end
 
-    p = parameters()
-    assert :ok = Jarvis.Journal.Database.create(file, p)
-    assert {:ok, db} = Jarvis.Journal.Database.open(file)
-    p = %{p | db: db}
-    assert {:error, :recovery_required} = Journal.boot(%{p | guard: "stale"})
-    assert {:ok, a} = Journal.boot(p)
-    assert {:error, :stale_authority} = Journal.handoff(a)
-    assert {:ok, :ok} = Journal.mode(a, "ready")
-    assert {:ok, %{generation: gen}} = Journal.handoff(a)
-    # No Oban instance exists for this fixture. Evidence must commit and the
-    # durable wanted frontier must advance before the best-effort wake.
-    a = Map.put(a, :oban, {Jarvis.WorkQueue, self(), "fixture"})
-    one = edit("r1", 1, "timeout=3")
+  describe "retained editor stream" do
+    @describetag :tmp_dir
+    setup %{tmp_dir: dir} do
+      on_exit(fn -> File.rm_rf!(dir) end)
+      file = Path.join(dir, "journal.db")
+      p = parameters()
+      assert :ok = Database.create(file, p)
 
-    assert {:ok, %{dispositions: [%{artifact: id, status: :accepted}]}} =
-             admit(a, gen, 1, nil, "a", [one], 10)
+      on_exit(fn ->
+        assert :ok = Database.seal(file)
+      end)
 
-    assert_receive {:journal_wake, "fixture", _}
+      p = %{p | db: open_database(file)}
+      assert {:ok, a} = Journal.boot(p)
+      assert {:ok, :ok} = Journal.mode(a, "ready")
+      assert {:ok, %{generation: gen}} = Journal.handoff(a)
+      %{journal: a, generation: gen, db_path: file}
+    end
 
-    assert {:ok, [[1, 0]]} =
-             Jarvis.Journal.SQL.snapshot(a.db, fn ->
-               Jarvis.Journal.SQL.query(a.db, "extract_cursor", ["A"])
-             end)
+    test "idle discovery, immediate measurement, replay and withdrawal of display", %{
+      journal: p,
+      generation: generation
+    } do
+      grants = %{p.stream => %{retain: true, extract: true, owner_display: true}}
 
-    assert {:ok, %{generation: next, next_seq: 2, checkpoint: "a"}} = Journal.handoff(a)
-    assert {:error, :stale_writer} = admit(a, gen, 1, nil, "a", [one], 11)
-    assert {:ok, %{dispositions: [%{artifact: ^id}]}} = admit(a, next, 1, nil, "a", [one], 11)
+      assert {:ok, %{scanned: 0, wanted: 0, count: 0, collecting: 0}} =
+               Context.discover(p, "A", grants, 9)
 
-    assert {:error, :identity_conflict} =
-             admit(a, next, 2, "a", "b", [edit("r1", 1, "timeout=5")], 12)
+      item = edit("r1", 1, "timeout=3")
+      assert {:ok, %RetainedReceipt{}} = admit(p, generation, 1, nil, "one", [item], 10)
 
-    assert {:ok, %{dispositions: [%{artifact: ^id, status: :duplicate}]}} =
-             admit(a, next, 2, "a", "b", [one], 13)
+      assert {:ok, %{scanned: 1, wanted: 1, count: 1, collecting: 0}} =
+               Context.discover(p, "A", grants, 11)
 
-    two = edit("r2", 2, "timeout=5")
-    three = edit("r3", 3, "timeout=3")
+      assert {:ok, %{measured_through: 1, measured: measured, interpreted: nil} = view} =
+               Query.current(p, "A", grants)
 
-    assert {:error, :identity_conflict} =
-             admit(a, next, 3, "b", "d", [two, edit("r1", 1, "conflicting")], 14)
+      assert is_map(measured)
+      assert {:ok, %RetainedReceipt{}} = admit(p, generation, 1, nil, "one", [item], 12)
+      assert {:ok, %{scanned: 1, count: 0}} = Context.discover(p, "A", grants, 13)
+      assert {:ok, ^view} = Query.current(p, "A", grants)
+      assert {:error, :denied} = Query.current(p, "A", %{})
+    end
 
-    assert {:ok, [%{id: ^id}]} = Journal.history(a)
+    test "lost ACK, writer handoff and identity conflicts roll back the entire page", %{
+      journal: a,
+      generation: gen
+    } do
+      # No Oban instance exists for this fixture. Evidence must commit and the
+      # durable wanted frontier must advance before the best-effort wake.
+      a = Map.put(a, :oban, {Jarvis.WorkQueue, self(), "fixture"})
+      one = edit("r1", 1, "timeout=3")
 
-    assert {:error, :expired} =
-             Journal.admit(
-               a,
-               next,
-               3,
-               "b",
-               "d",
-               [two, three],
-               15,
-               System.monotonic_time(:millisecond) - 1
-             )
+      assert {:ok, %{dispositions: [%{artifact: id, status: :accepted}]}} =
+               admit(a, gen, 1, nil, "a", [one], 10)
 
-    assert {:ok,
-            %{
-              first_seq: 3,
-              end_seq: 4,
-              next_seq: 5,
-              dispositions: [
-                %{seq: 3, artifact: second},
-                %{seq: 4, artifact: third}
-              ]
-            }} =
-             admit(a, next, 3, "b", "d", [two, three], 15)
+      assert_receive {:journal_wake, "fixture", _}
 
-    assert second != third
-    assert {:error, :replay_conflict} = admit(a, next, 3, "b", "c", [two], 16)
-    assert {:error, :replay_conflict} = admit(a, next, 4, "c", "d", [three], 16)
-    assert {:error, :replay_conflict} = admit(a, next, 3, "b", "d", [three, two], 16)
-    :ok = Jarvis.Journal.Database.close(db)
-    {:ok, reopened} = Jarvis.Journal.Database.open(file)
-    assert {:ok, b} = Journal.boot(%{p | db: reopened})
-    assert {:error, :stale_authority} = Journal.history(b)
-    assert {:ok, :ok} = Journal.mode(b, "ready")
-    assert {:ok, %{generation: latest}} = Journal.handoff(b)
-    assert {:ok, rows} = Journal.history(b)
-    assert Enum.map(rows, & &1.text) == ~w(timeout=3 timeout=5 timeout=3)
-    assert length(Enum.uniq_by(rows, & &1.id)) == 3
-    {b, latest} = restrict_and_rearm(b, latest, id)
+      assert {:ok, [[1, 0]]} =
+               Jarvis.Journal.SQL.snapshot(a.db, fn ->
+                 Jarvis.Journal.SQL.query(a.db, "extract_cursor", ["A"])
+               end)
 
-    assert {:ok, %{status: :retired, dispositions: [], next_seq: 5} = retired} =
-             admit(b, latest, 1, nil, "a", [one], 19)
+      assert {:ok, %{generation: next, next_seq: 2, checkpoint: "a"}} = Journal.handoff(a)
+      assert {:error, :stale_writer} = admit(a, gen, 1, nil, "a", [one], 11)
+      assert {:ok, %{dispositions: [%{artifact: ^id}]}} = admit(a, next, 1, nil, "a", [one], 11)
 
-    page = %{first: 1, last: 1, following: "a", items: [one]}
-    cursor = %{next_seq: 1, checkpoint: nil}
-    assert {:ok, %{next_seq: 5, checkpoint: "d"}} = RetainedReceipt.advance(retired, page, cursor)
+      assert {:error, :identity_conflict} =
+               admit(a, next, 2, "a", "b", [edit("r1", 1, "timeout=5")], 12)
 
-    assert {:error, :receipt_conflict} =
-             RetainedReceipt.advance(%{retired | retirement: nil}, page, cursor)
+      assert {:ok, %{dispositions: [%{artifact: ^id, status: :duplicate}]}} =
+               admit(a, next, 2, "a", "b", [one], 13)
 
-    assert {:ok, %{dispositions: [%{status: :retired, artifact: nil}]}} =
-             admit(b, latest, 5, "d", "e", [edit("r4", 1, "other")], 20)
+      two = edit("r2", 2, "timeout=5")
+      three = edit("r3", 3, "timeout=3")
 
-    assert {:ok, [_, _]} = Journal.history(b)
+      assert {:error, :identity_conflict} =
+               admit(a, next, 3, "b", "d", [two, edit("r1", 1, "conflicting")], 14)
 
-    assert {:ok, %{next_seq: 6, dispositions: [%{artifact: ^second}, %{artifact: ^third}]}} =
-             admit(b, latest, 3, "b", "d", [two, three], 21)
+      assert {:ok, [%{id: ^id}]} = Journal.history(a)
 
-    {b, latest} = restrict_and_rearm(b, latest, second)
-    assert {:error, :replay_conflict} = admit(b, latest, 3, "b", "c", [two], 22)
+      assert {:error, :expired} =
+               Journal.admit(
+                 a,
+                 next,
+                 3,
+                 "b",
+                 "d",
+                 [two, three],
+                 15,
+                 System.monotonic_time(:millisecond) - 1
+               )
 
-    assert {:ok, %{status: :retired, dispositions: [], next_seq: 6, end_seq: 4}} =
-             admit(b, latest, 3, "b", "d", [two, three], 22)
+      assert {:ok,
+              %{
+                first_seq: 3,
+                end_seq: 4,
+                next_seq: 5,
+                dispositions: [
+                  %{seq: 3, artifact: second},
+                  %{seq: 4, artifact: third}
+                ]
+              }} =
+               admit(a, next, 3, "b", "d", [two, three], 15)
 
-    assert {:ok, [%{id: ^third}]} = Journal.history(b)
-    gap = %Gap{reason: "overflow", count: 6, start_us: nil, end_us: 50}
-    unknown = %Gap{reason: "source_restart", count: nil, start_us: 50, end_us: nil}
+      assert second != third
+      assert {:error, :replay_conflict} = admit(a, next, 3, "b", "c", [two], 16)
+      assert {:error, :replay_conflict} = admit(a, next, 4, "c", "d", [three], 16)
+      assert {:error, :replay_conflict} = admit(a, next, 3, "b", "d", [three, two], 16)
+    end
 
-    assert {:ok,
-            %{
-              first_seq: 6,
-              end_seq: 12,
-              next_seq: 13,
-              dispositions: [
-                %{seq: 6, end_seq: 11, status: :gap},
-                %{seq: 12, end_seq: 12, status: :gap}
-              ]
-            } = gap_receipt} = admit(b, latest, 6, "e", "f", [gap, unknown], 51)
+    test "reopen checks guard and authority, then restrictions retire exact replay ranges", %{
+      journal: p,
+      generation: gen,
+      db_path: file
+    } do
+      one = edit("r1", 1, "timeout=3")
+      two = edit("r2", 2, "timeout=5")
+      three = edit("r3", 3, "timeout=3")
+      assert {:ok, %{dispositions: [%{artifact: id}]}} = admit(p, gen, 1, nil, "a", [one], 10)
+      assert {:ok, _} = admit(p, gen, 2, "a", "b", [one], 11)
 
-    page = %{first: 6, last: 12, following: "f", items: [gap, unknown]}
-    cursor = %{next_seq: 6, checkpoint: "e", generation: latest}
+      assert {:ok, %{dispositions: [%{artifact: second}, %{artifact: third}]}} =
+               admit(p, gen, 3, "b", "d", [two, three], 12)
 
-    assert {:ok, %{next_seq: 13, checkpoint: "f", generation: ^latest}} =
-             RetainedReceipt.advance(gap_receipt, page, cursor)
+      stop_supervised!(Database)
+      reopened = open_database(file)
+      assert {:error, :recovery_required} = Journal.boot(%{p | db: reopened, guard: "stale"})
+      assert {:ok, b} = Journal.boot(%{p | db: reopened})
+      assert {:error, :stale_authority} = Journal.handoff(b)
+      assert {:error, :stale_authority} = Journal.history(b)
+      assert {:ok, :ok} = Journal.mode(b, "ready")
+      assert {:ok, %{generation: latest}} = Journal.handoff(b)
+      assert {:error, :stale_authority} = Journal.history(%{p | db: reopened})
+      assert {:ok, rows} = Journal.history(b)
+      assert Enum.map(rows, & &1.text) == ~w(timeout=3 timeout=5 timeout=3)
+      assert length(Enum.uniq_by(rows, & &1.id)) == 3
+      {b, latest} = restrict_and_rearm(b, latest, id)
 
-    assert {:error, :receipt_conflict} =
-             RetainedReceipt.advance(%{gap_receipt | frontier_checkpoint: "e"}, page, cursor)
+      assert {:ok, %{status: :retired, dispositions: [], next_seq: 5} = retired} =
+               admit(b, latest, 1, nil, "a", [one], 19)
 
-    assert {:error, :receipt_conflict} =
-             RetainedReceipt.advance(gap_receipt, %{page | items: [unknown, gap]}, cursor)
+      page = %{first: 1, last: 1, following: "a", items: [one]}
+      cursor = %{next_seq: 1, checkpoint: nil}
 
-    assert {:error, :receipt_conflict} =
-             RetainedReceipt.advance(gap_receipt, page, %{cursor | next_seq: 14})
+      assert {:ok, %{next_seq: 5, checkpoint: "d"}} =
+               RetainedReceipt.advance(retired, page, cursor)
 
-    assert {:ok, ^gap_receipt} = admit(b, latest, 6, "e", "f", [gap, unknown], 52)
-    assert {:error, :replay_conflict} = admit(b, latest, 6, "e", "f", [%{gap | count: 7}], 53)
+      assert {:error, :receipt_conflict} =
+               RetainedReceipt.advance(%{retired | retirement: nil}, page, cursor)
 
-    assert {:error, :invalid_gap} =
-             admit(b, latest, 13, "f", "g", [%{gap | reason: "arbitrary"}], 54)
+      assert {:ok, %{dispositions: [%{status: :retired, artifact: nil}]}} =
+               admit(b, latest, 5, "d", "e", [edit("r4", 1, "other")], 20)
 
-    # Mode and generation must both commit, or neither does.
-    assert {:error, :write_conflict} = Journal.disarm(b, %{b.stream => latest - 1})
-    assert {:ok, _} = Journal.history(b)
-    {:ok, blocker} = SQL.open(file)
-    :ok = SQL.execute(blocker, "BEGIN IMMEDIATE")
-    assert {:error, :busy} = Journal.disarm(b, %{b.stream => latest})
-    :ok = SQL.execute(blocker, "ROLLBACK")
-    :ok = SQL.close(blocker)
-    assert {:ok, :ok} = Journal.disarm(b, %{b.stream => latest})
-    assert {:error, :stale_authority} = Journal.history(b)
-    assert {:ok, :ok} = Journal.mode(b, "ready")
-    assert {:ok, %{generation: gen_after_stop, next_seq: 13}} = Journal.handoff(b)
-    assert gen_after_stop == latest + 2
-    :ok = Jarvis.Journal.Database.close(reopened)
-    assert :ok = Jarvis.Journal.Database.seal(file)
+      assert {:ok, [_, _]} = Journal.history(b)
+
+      assert {:ok, %{next_seq: 6, dispositions: [%{artifact: ^second}, %{artifact: ^third}]}} =
+               admit(b, latest, 3, "b", "d", [two, three], 21)
+
+      {b, latest} = restrict_and_rearm(b, latest, second)
+      assert {:error, :replay_conflict} = admit(b, latest, 3, "b", "c", [two], 22)
+
+      assert {:ok, %{status: :retired, dispositions: [], next_seq: 6, end_seq: 4}} =
+               admit(b, latest, 3, "b", "d", [two, three], 22)
+
+      assert {:ok, [%{id: ^third}]} = Journal.history(b)
+    end
+
+    test "known and unknown gaps occupy exact sequence widths", %{journal: b, generation: latest} do
+      gap = %Gap{reason: "overflow", count: 6, start_us: nil, end_us: 50}
+      unknown = %Gap{reason: "source_restart", count: nil, start_us: 50, end_us: nil}
+
+      assert {:ok,
+              %{
+                first_seq: 1,
+                end_seq: 7,
+                next_seq: 8,
+                dispositions: [
+                  %{seq: 1, end_seq: 6, status: :gap},
+                  %{seq: 7, end_seq: 7, status: :gap}
+                ]
+              } = gap_receipt} = admit(b, latest, 1, nil, "f", [gap, unknown], 51)
+
+      page = %{first: 1, last: 7, following: "f", items: [gap, unknown]}
+      cursor = %{next_seq: 1, checkpoint: nil, generation: latest}
+
+      assert {:ok, %{next_seq: 8, checkpoint: "f", generation: ^latest}} =
+               RetainedReceipt.advance(gap_receipt, page, cursor)
+
+      assert {:error, :receipt_conflict} =
+               RetainedReceipt.advance(%{gap_receipt | frontier_checkpoint: "e"}, page, cursor)
+
+      assert {:error, :receipt_conflict} =
+               RetainedReceipt.advance(gap_receipt, %{page | items: [unknown, gap]}, cursor)
+
+      assert {:error, :receipt_conflict} =
+               RetainedReceipt.advance(gap_receipt, page, %{cursor | next_seq: 9})
+
+      assert {:ok, ^gap_receipt} = admit(b, latest, 1, nil, "f", [gap, unknown], 52)
+      assert {:error, :replay_conflict} = admit(b, latest, 1, nil, "f", [%{gap | count: 7}], 53)
+
+      assert {:error, :invalid_gap} =
+               admit(b, latest, 8, "f", "g", [%{gap | reason: "arbitrary"}], 54)
+
+      assert {:ok, %{scanned: 0, wanted: 0, count: 0}} = Context.discover(b, "A", %{}, 55)
+    end
+
+    @tag :slow
+    @tag reason:
+           "A competing SQLite writer must hold the database through the real busy timeout to prove atomic disarm."
+    @tag :capture_log
+    test "disarm changes mode and generation together after lock contention", %{
+      journal: b,
+      generation: latest,
+      db_path: file
+    } do
+      assert {:error, :write_conflict} = Journal.disarm(b, %{b.stream => latest - 1})
+      assert {:ok, _} = Journal.history(b)
+      assert {:ok, blocker} = SQL.open(file)
+
+      try do
+        :ok = SQL.execute(blocker, "BEGIN IMMEDIATE")
+        assert {:error, :busy} = Journal.disarm(b, %{b.stream => latest})
+        :ok = SQL.execute(blocker, "ROLLBACK")
+      after
+        :ok = SQL.close(blocker)
+      end
+
+      assert {:ok, :ok} = Journal.disarm(b, %{b.stream => latest})
+      assert {:error, :stale_authority} = Journal.history(b)
+      assert {:ok, :ok} = Journal.mode(b, "ready")
+      assert {:ok, %{generation: after_stop, next_seq: 1}} = Journal.handoff(b)
+      assert after_stop == latest + 2
+    end
   end
 end

@@ -14,6 +14,15 @@ defmodule Jarvis.Journal.Database do
   # Hosts hold their profile lock before calling these functions. Only explicit
   # creation creates files; an ordinary open can never initialize a missing DB.
   def create(path, parameters) do
+    # Exqlite can retain prepared statements on the calling process heap.
+    # End the migration process before taking the exclusive publication lock.
+    task = Task.async(fn -> initialize(path, parameters) end)
+    with :ok <- Task.await(task, :infinity), do: seal(path)
+  end
+
+  defp initialize(path, parameters) do
+    Process.flag(:sensitive, true)
+
     with {:ok, file} <- File.open(path, [:write, :exclusive, :binary]),
          :ok <- File.close(file),
          {:ok, db} <- Native.open(path, mode: :readwrite),
@@ -40,7 +49,7 @@ defmodule Jarvis.Journal.Database do
           close(repo)
         end
 
-      if result == :ok, do: seal(path), else: {:error, :recovery_required}
+      if result == :ok, do: :ok, else: {:error, :recovery_required}
     else
       _ -> {:error, :recovery_required}
     end

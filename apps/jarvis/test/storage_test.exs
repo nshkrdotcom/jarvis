@@ -64,7 +64,7 @@ defmodule Jarvis.StorageTest do
              })
 
     assert {:ok, _} = Jarvis.confirm(server, "note", digest)
-    wait_verified(server, "note", 200)
+    Jarvis.TestEvents.expect_job(server, "note", "verified")
     GenServer.stop(server)
     {:ok, db} = SQLite.open(path)
     {:ok, data} = SQLite.load(db)
@@ -231,7 +231,7 @@ defmodule Jarvis.StorageTest do
              })
 
     assert {:ok, _} = Jarvis.confirm(server, "note", digest)
-    wait_verified(server, "note", 200)
+    Jarvis.TestEvents.expect_job(server, "note", "verified")
     stop_supervised!(Jarvis)
     assert_receive {:store_closed, ^server, :ok}, 1000
 
@@ -302,18 +302,5 @@ defmodule Jarvis.StorageTest do
 
     assert {:error, :store_unavailable} = Jarvis.resume(server)
     assert {:ok, []} = Jarvis.list(server, "checkpoints", "nook")
-  end
-
-  defp wait_verified(_, _, 0), do: flunk("job did not settle")
-
-  defp wait_verified(server, id, remaining) do
-    case Jarvis.job(server, id) do
-      {:ok, %{job: %{"status" => "verified"}}} ->
-        :ok
-
-      _ ->
-        Process.sleep(10)
-        wait_verified(server, id, remaining - 1)
-    end
   end
 end

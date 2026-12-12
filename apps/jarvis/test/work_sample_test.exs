@@ -69,19 +69,6 @@ defmodule Jarvis.WorkSampleTest do
     }
   end
 
-  defp await(fun, attempts \\ 200)
-  defp await(_, 0), do: flunk("work sample did not reach expected state")
-
-  defp await(fun, attempts) do
-    if fun.(),
-      do: :ok,
-      else:
-        (
-          Process.sleep(10)
-          await(fun, attempts - 1)
-        )
-  end
-
   defp source(server) do
     assert {:ok, stream} = Stream.open(server, "desktop", "work")
     assert {:ok, stream} = Stream.sample(stream, :active)
@@ -240,12 +227,16 @@ defmodule Jarvis.WorkSampleTest do
                })
 
       assert :ok =
-               await(fn ->
-                 Enum.any?(
-                   Jarvis.world_status(server)["active"],
-                   &(&1["stage"] == "awaiting_source_confirmation")
-                 )
-               end)
+               Jarvis.TestEvents.after_event(
+                 server,
+                 [:jarvis, :interpretation, :awaiting_confirmation],
+                 fn ->
+                   if Enum.any?(
+                        Jarvis.world_status(server)["active"],
+                        &(&1["stage"] == "awaiting_source_confirmation")
+                      ), do: {:done, :ok}, else: :wait
+                 end
+               )
 
       assert {:ok, _} = observe(stream, :heartbeat, %{})
       assert {:ok, view} = Jarvis.world_model(server, "work")

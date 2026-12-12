@@ -14,8 +14,9 @@ defmodule Jarvis.HostPresentationTest do
     assert {:ok, ^view, renewed} = Presentation.current(cache)
     assert renewed >= deadline
 
-    Process.sleep(max(0, renewed - System.monotonic_time(:millisecond)) + 10)
-    assert {:clear, :lease_expired} = Presentation.current(cache)
+    assert {:ok, ^view, ^renewed} = Presentation.current(cache, renewed - 1)
+    assert {:clear, :lease_expired} = Presentation.current(cache, renewed)
+    cache = %{cache | expires_at_ms: System.monotonic_time(:millisecond) - 1}
     assert {:ok, :replace, cache} = Presentation.poll(cache)
     assert {:ok, cache} = Presentation.select(cache, "other")
     assert {:clear, :no_frame} = Presentation.current(cache)

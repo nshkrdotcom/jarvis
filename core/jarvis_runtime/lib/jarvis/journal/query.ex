@@ -33,25 +33,7 @@ defmodule Jarvis.Journal.Query do
         end)
 
       head =
-        case query(p.db, "working_head", [scope]) do
-          [[measured, interpreted, mt, it, rev]] ->
-            %{
-              measured: visible(p, scope, measured, grants),
-              interpreted: visible(p, scope, interpreted, grants),
-              measured_through: if(visible?(p, scope, measured, grants), do: mt, else: 0),
-              interpreted_through: if(visible?(p, scope, interpreted, grants), do: it, else: 0),
-              revision: rev
-            }
-
-          _ ->
-            %{
-              measured: nil,
-              interpreted: nil,
-              measured_through: 0,
-              interpreted_through: 0,
-              revision: 0
-            }
-        end
+        working_head(p, scope, grants)
 
       all_streams = Enum.count(Journal.streams(p), fn {{s, _, _}, _} -> s == scope end)
       full = length(allowed) == all_streams
@@ -93,35 +75,7 @@ defmodule Jarvis.Journal.Query do
         if terms == [], do: [], else: query(p.db, "answer_candidates", [expression, scope, cut])
 
       entries =
-        Enum.flat_map(rows, fn row ->
-          [ord, original, kind, _, _, time, _, _, key] = row
-
-          with {_, %{answer: true, owner_display: true}} <-
-                 descriptor(p, scope, Enum.take(row, 8), grants, "answer"),
-               %{fidelity: fidelity, bytes: bytes, source_extent: source_extent} <-
-                 verified_part(p.db, scope, original, key),
-               true <- fidelity in ["source_text", "structured"],
-               %{bytes: excerpt, extent: extent, complete: complete} <-
-                 EvidencePassage.matching(bytes, terms, 2048) do
-            [
-              %{
-                id: original,
-                ord: ord,
-                kind: kind,
-                occurred_us: time,
-                part: key,
-                extent: extent,
-                source_extent: source_extent,
-                bytes: excerpt,
-                fidelity: fidelity,
-                complete: complete,
-                discovery: :lexical
-              }
-            ]
-          else
-            _ -> []
-          end
-        end)
+        matching_entries(rows, p, scope, grants, terms)
         |> Enum.take(8)
 
       semantic = semantic_entries(p, scope, grants, cut, terms, Map.get(options, :semantic, []))
@@ -151,115 +105,16 @@ defmodule Jarvis.Journal.Query do
 
       selected =
         Enum.flat_map(answer.entries, fn e ->
-          with [[ord, _, _, _, _, _, _, _] = row] <- query(p.db, "original_info", [scope, e.id]),
-               true <- ord <= answer.cut,
-               {_, _} <- descriptor(p, scope, row, grants, "answer"),
-               {_, %{interpret: %{route: route}}} <-
-                 descriptor(p, scope, row, grants, "interpret"),
-               %{bytes: bytes, fidelity: fidelity} <- verified_part(p.db, scope, e.id, e.part),
-               [lo, hi] <- e.extent,
-               true <- lo >= 0 and hi > lo and hi <= byte_size(bytes),
-               true <- e.bytes == binary_part(bytes, lo, hi - lo) and fidelity == e.fidelity do
-            [{route, e}]
-          else
-            _ -> []
-          end
+          synthesis_entry(p, scope, grants, answer, e)
         end)
 
-      case selected do
-        [{route, _} | _] ->
-          rows = for {r, e} <- selected, r == route, do: e
-
-          refs =
-            rows |> Enum.take(8) |> Enum.with_index(1) |> Map.new(fn {e, n} -> {"e#{n}", e} end)
-
-          evidence =
-            for {ref, e} <- Enum.sort(refs),
-                do: %{
-                  "ref" => ref,
-                  "kind" => e.kind,
-                  "fidelity" => e.fidelity,
-                  "role" => "source_data",
-                  "text" => e.bytes,
-                  "occurred_us" => e.occurred_us
-                }
-
-          model = %{
-            "schema" => 1,
-            "purpose" => "answer",
-            "question" => question,
-            "cut" => answer.cut,
-            "evidence" => evidence,
-            "omitted" => length(answer.entries) - map_size(refs)
-          }
-
-          if byte_size(JSON.encode!(model)) > 24_000, do: fail(:capacity)
-          %{route: route, model: model, refs: refs}
-
-        [] ->
-          fail(:no_eligible_route)
-      end
+      build_answer_packet(selected, question, answer)
     end)
   end
 
   def synthesize(p, scope, grants, question, permit, capacity) do
     with {:ok, answer} <- answer(p, scope, grants, question) do
-      case synthesis_packet(p, scope, grants, question, answer) do
-        {:ok, packet} ->
-          if permit.() and capacity.(:acquire) == :ok do
-            try do
-              operation = id()
-              fingerprint = route_fingerprint(packet.route)
-
-              observe = fn phase ->
-                question_provider(p, scope, operation, fingerprint, permit, capacity, phase)
-              end
-
-              result = Jarvis.Cognition.synthesize(packet.route, packet, permit, observe)
-
-              with {:ok, proposed} <- result,
-                   true <- permit.(),
-                   {:ok, ^answer} <- answer(p, scope, grants, question, %{cut: answer.cut}),
-                   {:ok, ^packet} <- synthesis_packet(p, scope, grants, question, answer),
-                   true <- permit.() do
-                claims =
-                  for c <- proposed["claims"],
-                      do: %{
-                        basis: c["basis"],
-                        text: c["text"],
-                        citations:
-                          Enum.map(c["refs"], fn ref ->
-                            Map.take(packet.refs[ref], [
-                              :id,
-                              :part,
-                              :extent,
-                              :source_extent,
-                              :fidelity
-                            ])
-                          end)
-                      }
-
-                {:ok,
-                 Map.merge(answer, %{
-                   status: :synthesized,
-                   claims: claims,
-                   unresolved: proposed["unresolved"],
-                   basis:
-                     "exact quotations and model hypotheses; not independently verified conclusions"
-                 })}
-              else
-                _ -> refreshed_answer(p, scope, grants, question, permit, :unavailable)
-              end
-            after
-              capacity.(:release)
-            end
-          else
-            refreshed_answer(p, scope, grants, question, permit, :busy)
-          end
-
-        _ ->
-          refreshed_answer(p, scope, grants, question, permit, :no_eligible_route)
-      end
+      synthesize_packet(p, scope, grants, question, answer, permit, capacity)
     end
   end
 
@@ -275,18 +130,9 @@ defmodule Jarvis.Journal.Query do
 
   defp question_provider(p, scope, op, fp, permit, capacity, :issued) do
     with true <- permit.(), :ok <- capacity.(:issued) do
-      case transaction(p.db, fn ->
-             fence!(p, scope)
-             write(p.db, "model_issue", [op, fp, System.system_time(:microsecond)])
-           end) do
+      case issue_question(p, scope, op, fp) do
         {:ok, :ok} ->
-          if permit.(),
-            do: :ok,
-            else:
-              (
-                question_provider(p, scope, op, fp, permit, capacity, :returned)
-                {:error, :denied}
-              )
+          confirm_provider_issue(permit, p, scope, op, fp, capacity)
 
         _ ->
           capacity.(:returned)
@@ -311,60 +157,11 @@ defmodule Jarvis.Journal.Query do
       {generation, documents} when is_list(documents) and length(documents) in 1..16 ->
         selected =
           Enum.map(Enum.uniq(documents), fn doc ->
-            case query(p.db, "memory_candidate", [scope, generation, doc, cut]) do
-              [[id]] ->
-                if authorized?(p, scope, id, grants, "answer") and
-                     authorized?(p, scope, id, grants, "project"),
-                   do: id
-
-              _ ->
-                nil
-            end
+            semantic_candidate(p, scope, generation, doc, cut, grants)
           end)
 
         # Reject the complete group if any attribution has disappeared.
-        if Enum.any?(selected, &is_nil/1) do
-          []
-        else
-          selected
-          |> Enum.flat_map(fn selection ->
-            query(p.db, "selection_support", [scope, selection])
-          end)
-          |> Enum.uniq()
-          |> Enum.take(8)
-          |> Enum.flat_map(fn [id, part, lo, hi] ->
-            with [[ord, ^id, kind, _, _, time, _, _] = row] <-
-                   query(p.db, "original_info", [scope, id]),
-                 true <- ord <= cut,
-                 {_, _} <- descriptor(p, scope, row, grants, "answer"),
-                 %{bytes: bytes, fidelity: fidelity, source_extent: source_extent} <-
-                   verified_part(p.db, scope, id, part),
-                 true <- fidelity in ["source_text", "structured"],
-                 true <- lo >= 0 and hi > lo and hi <= byte_size(bytes),
-                 original = binary_part(bytes, lo, hi - lo),
-                 %{bytes: excerpt, extent: [a, b]} <-
-                   EvidencePassage.matching(original, terms, 2048) ||
-                     EvidencePassage.prefix(original, 2048) do
-              [
-                %{
-                  id: id,
-                  ord: ord,
-                  kind: kind,
-                  occurred_us: time,
-                  part: part,
-                  extent: [lo + a, lo + b],
-                  bytes: excerpt,
-                  fidelity: fidelity,
-                  source_extent: source_extent,
-                  complete: lo + a == 0 and lo + b == byte_size(bytes),
-                  discovery: :semantic_candidate
-                }
-              ]
-            else
-              _ -> []
-            end
-          end)
-        end
+        rank_semantic_entries(selected, p, scope, cut, grants, terms)
 
       _ ->
         []
@@ -375,69 +172,320 @@ defmodule Jarvis.Journal.Query do
   def timeline(p, scope, grants, %{from_us: from, until_us: until, cursor: cursor, actor: actor})
       when is_integer(from) and is_integer(until) and from < until and is_binary(actor) and
              byte_size(actor) == 64 do
-    snapshot(p.db, fn ->
-      fence!(p, scope)
-      [[cut]] = query(p.db, "scope_cut", [scope])
-
-      binding = [
-        p.store,
-        p.gate_epoch,
-        scope,
-        scope_descriptor!(p, scope).scope_epoch,
-        p.revision,
-        to_string(Map.get(p, :read_mode, :armed)),
-        actor,
-        from,
-        until
-      ]
-
-      now = System.monotonic_time(:millisecond)
-
-      {cut, t, key} =
-        case cursor do
-          nil ->
-            {cut, until, ""}
-
-          token ->
-            case TimelineCursor.verify(p.secret, binding, token, now) do
-              {:ok, {previous, t, key}} when previous <= cut and t >= from and t < until ->
-                {previous, t, key}
-
-              _ ->
-                fail(:invalid_cursor)
-            end
-        end
-
-      rows = query(p.db, "timeline", [scope, cut, from, until, t, t, key])
-
-      shown =
-        rows
-        |> Enum.take(64)
-        |> Enum.flat_map(fn [ord, id, kind, origin, _, _, time, recorded, resource] ->
-          if visible?(p, scope, id, grants),
-            do: [
-              %{
-                ord: ord,
-                id: id,
-                kind: kind,
-                origin: origin,
-                occurred_us: time,
-                recorded_us: recorded,
-                resource: resource
-              }
-            ],
-            else: []
-        end)
-
-      next =
-        if length(rows) > 64 do
-          [_, id, _, _, _, _, time | _] = Enum.at(rows, 63)
-          TimelineCursor.issue(p.secret, binding, {cut, time, id}, now)
-        end
-
-      %{cut: cut, entries: shown, next: next, omitted: min(length(rows), 64) - length(shown)}
-    end)
+    snapshot(p.db, fn -> read_timeline(p, scope, actor, from, until, cursor, grants) end)
   end
 
   def timeline(_, _, _, _), do: {:error, :invalid_cursor}
+
+  defp working_head(p, scope, grants) do
+    case query(p.db, "working_head", [scope]) do
+      [[measured, interpreted, mt, it, rev]] ->
+        %{
+          measured: visible(p, scope, measured, grants),
+          interpreted: visible(p, scope, interpreted, grants),
+          measured_through: if(visible?(p, scope, measured, grants), do: mt, else: 0),
+          interpreted_through: if(visible?(p, scope, interpreted, grants), do: it, else: 0),
+          revision: rev
+        }
+
+      _ ->
+        %{
+          measured: nil,
+          interpreted: nil,
+          measured_through: 0,
+          interpreted_through: 0,
+          revision: 0
+        }
+    end
+  end
+
+  defp matching_entries(rows, p, scope, grants, terms) do
+    Enum.flat_map(rows, fn row ->
+      [ord, original, kind, _, _, time, _, _, key] = row
+
+      with {_, %{answer: true, owner_display: true}} <-
+             descriptor(p, scope, Enum.take(row, 8), grants, "answer"),
+           %{fidelity: fidelity, bytes: bytes, source_extent: source_extent} <-
+             verified_part(p.db, scope, original, key),
+           true <- fidelity in ["source_text", "structured"],
+           %{bytes: excerpt, extent: extent, complete: complete} <-
+             EvidencePassage.matching(bytes, terms, 2048) do
+        [
+          %{
+            id: original,
+            ord: ord,
+            kind: kind,
+            occurred_us: time,
+            part: key,
+            extent: extent,
+            source_extent: source_extent,
+            bytes: excerpt,
+            fidelity: fidelity,
+            complete: complete,
+            discovery: :lexical
+          }
+        ]
+      else
+        _ -> []
+      end
+    end)
+  end
+
+  defp ensure_packet_budget(model) do
+    if byte_size(JSON.encode!(model)) > 24_000, do: fail(:capacity)
+  end
+
+  defp synthesize_packet(p, scope, grants, question, answer, permit, capacity) do
+    case synthesis_packet(p, scope, grants, question, answer) do
+      {:ok, packet} ->
+        if permit.() and capacity.(:acquire) == :ok do
+          try do
+            operation = id()
+            fingerprint = route_fingerprint(packet.route)
+
+            observe = fn phase ->
+              question_provider(p, scope, operation, fingerprint, permit, capacity, phase)
+            end
+
+            result = Jarvis.Cognition.synthesize(packet.route, packet, permit, observe)
+
+            with {:ok, proposed} <- result,
+                 true <- permit.(),
+                 {:ok, ^answer} <- answer(p, scope, grants, question, %{cut: answer.cut}),
+                 {:ok, ^packet} <- synthesis_packet(p, scope, grants, question, answer),
+                 true <- permit.() do
+              claims =
+                for c <- proposed["claims"],
+                    do: %{
+                      basis: c["basis"],
+                      text: c["text"],
+                      citations:
+                        Enum.map(c["refs"], fn ref ->
+                          Map.take(packet.refs[ref], [
+                            :id,
+                            :part,
+                            :extent,
+                            :source_extent,
+                            :fidelity
+                          ])
+                        end)
+                    }
+
+              {:ok,
+               Map.merge(answer, %{
+                 status: :synthesized,
+                 claims: claims,
+                 unresolved: proposed["unresolved"],
+                 basis:
+                   "exact quotations and model hypotheses; not independently verified conclusions"
+               })}
+            else
+              _ -> refreshed_answer(p, scope, grants, question, permit, :unavailable)
+            end
+          after
+            capacity.(:release)
+          end
+        else
+          refreshed_answer(p, scope, grants, question, permit, :busy)
+        end
+
+      _ ->
+        refreshed_answer(p, scope, grants, question, permit, :no_eligible_route)
+    end
+  end
+
+  defp confirm_provider_issue(permit, p, scope, op, fp, capacity) do
+    if permit.(),
+      do: :ok,
+      else:
+        (
+          question_provider(p, scope, op, fp, permit, capacity, :returned)
+          {:error, :denied}
+        )
+  end
+
+  defp rank_semantic_entries(selected, p, scope, cut, grants, terms) do
+    if Enum.any?(selected, &is_nil/1) do
+      []
+    else
+      selected
+      |> Enum.flat_map(fn selection ->
+        query(p.db, "selection_support", [scope, selection])
+      end)
+      |> Enum.uniq()
+      |> Enum.take(8)
+      |> Enum.flat_map(&semantic_entry(p, scope, grants, cut, terms, &1))
+    end
+  end
+
+  defp read_timeline(p, scope, actor, from, until, cursor, grants) do
+    fence!(p, scope)
+    [[cut]] = query(p.db, "scope_cut", [scope])
+
+    binding = [
+      p.store,
+      p.gate_epoch,
+      scope,
+      scope_descriptor!(p, scope).scope_epoch,
+      p.revision,
+      to_string(Map.get(p, :read_mode, :armed)),
+      actor,
+      from,
+      until
+    ]
+
+    now = System.monotonic_time(:millisecond)
+
+    {cut, t, key} =
+      case cursor do
+        nil ->
+          {cut, until, ""}
+
+        token ->
+          case TimelineCursor.verify(p.secret, binding, token, now) do
+            {:ok, {previous, t, key}} when previous <= cut and t >= from and t < until ->
+              {previous, t, key}
+
+            _ ->
+              fail(:invalid_cursor)
+          end
+      end
+
+    rows = query(p.db, "timeline", [scope, cut, from, until, t, t, key])
+
+    shown =
+      rows
+      |> Enum.take(64)
+      |> Enum.flat_map(fn [ord, id, kind, origin, _, _, time, recorded, resource] ->
+        if visible?(p, scope, id, grants),
+          do: [
+            %{
+              ord: ord,
+              id: id,
+              kind: kind,
+              origin: origin,
+              occurred_us: time,
+              recorded_us: recorded,
+              resource: resource
+            }
+          ],
+          else: []
+      end)
+
+    next =
+      if length(rows) > 64 do
+        [_, id, _, _, _, _, time | _] = Enum.at(rows, 63)
+        TimelineCursor.issue(p.secret, binding, {cut, time, id}, now)
+      end
+
+    %{cut: cut, entries: shown, next: next, omitted: min(length(rows), 64) - length(shown)}
+  end
+
+  defp model_evidence(refs) do
+    for {ref, e} <- Enum.sort(refs),
+        do: %{
+          "ref" => ref,
+          "kind" => e.kind,
+          "fidelity" => e.fidelity,
+          "role" => "source_data",
+          "text" => e.bytes,
+          "occurred_us" => e.occurred_us
+        }
+  end
+
+  defp issue_question(p, scope, op, fp) do
+    transaction(p.db, fn ->
+      fence!(p, scope)
+      write(p.db, "model_issue", [op, fp, System.system_time(:microsecond)])
+    end)
+  end
+
+  defp semantic_candidate(p, scope, generation, doc, cut, grants) do
+    case query(p.db, "memory_candidate", [scope, generation, doc, cut]) do
+      [[id]] ->
+        if authorized?(p, scope, id, grants, "answer") and
+             authorized?(p, scope, id, grants, "project"),
+           do: id
+
+      _ ->
+        nil
+    end
+  end
+
+  defp build_answer_packet(selected, question, answer) do
+    case selected do
+      [{route, _} | _] ->
+        rows = for {r, e} <- selected, r == route, do: e
+
+        refs =
+          rows |> Enum.take(8) |> Enum.with_index(1) |> Map.new(fn {e, n} -> {"e#{n}", e} end)
+
+        evidence =
+          model_evidence(refs)
+
+        model = %{
+          "schema" => 1,
+          "purpose" => "answer",
+          "question" => question,
+          "cut" => answer.cut,
+          "evidence" => evidence,
+          "omitted" => length(answer.entries) - map_size(refs)
+        }
+
+        ensure_packet_budget(model)
+        %{route: route, model: model, refs: refs}
+
+      [] ->
+        fail(:no_eligible_route)
+    end
+  end
+
+  defp synthesis_entry(p, scope, grants, answer, e) do
+    with [[ord, _, _, _, _, _, _, _] = row] <- query(p.db, "original_info", [scope, e.id]),
+         true <- ord <= answer.cut,
+         {_, _} <- descriptor(p, scope, row, grants, "answer"),
+         {_, %{interpret: %{route: route}}} <-
+           descriptor(p, scope, row, grants, "interpret"),
+         %{bytes: bytes, fidelity: fidelity} <- verified_part(p.db, scope, e.id, e.part),
+         [lo, hi] <- e.extent,
+         true <- lo >= 0 and hi > lo and hi <= byte_size(bytes),
+         true <- e.bytes == binary_part(bytes, lo, hi - lo) and fidelity == e.fidelity do
+      [{route, e}]
+    else
+      _ -> []
+    end
+  end
+
+  defp semantic_entry(p, scope, grants, cut, terms, [id, part, lo, hi]) do
+    with [[ord, ^id, kind, _, _, time, _, _] = row] <-
+           query(p.db, "original_info", [scope, id]),
+         true <- ord <= cut,
+         {_, _} <- descriptor(p, scope, row, grants, "answer"),
+         %{bytes: bytes, fidelity: fidelity, source_extent: source_extent} <-
+           verified_part(p.db, scope, id, part),
+         true <- fidelity in ["source_text", "structured"],
+         true <- lo >= 0 and hi > lo and hi <= byte_size(bytes),
+         original = binary_part(bytes, lo, hi - lo),
+         %{bytes: excerpt, extent: [a, b]} <-
+           EvidencePassage.matching(original, terms, 2048) ||
+             EvidencePassage.prefix(original, 2048) do
+      [
+        %{
+          id: id,
+          ord: ord,
+          kind: kind,
+          occurred_us: time,
+          part: part,
+          extent: [lo + a, lo + b],
+          bytes: excerpt,
+          fidelity: fidelity,
+          source_extent: source_extent,
+          complete: lo + a == 0 and lo + b == byte_size(bytes),
+          discovery: :semantic_candidate
+        }
+      ]
+    else
+      _ -> []
+    end
+  end
 end

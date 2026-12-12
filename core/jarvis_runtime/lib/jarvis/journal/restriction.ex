@@ -76,48 +76,7 @@ defmodule Jarvis.Journal.Restriction do
 
     with {:ok, result} <-
            transaction(p.db, fn ->
-             case query(p.db, "restriction_pending", args) do
-               [[payload]] ->
-                 JSON.decode!(payload)
-
-               [] ->
-                 plan = plan(p, scope, original)
-                 unless plan.digest == expected, do: fail(:stale_preview)
-
-                 result = %{
-                   "originals" => plan.originals,
-                   "affected" => plan.affected,
-                   "scope_epoch" => plan.scope_epoch
-                 }
-
-                 write(p.db, "restriction_begin", args ++ [JSON.encode!(result), recorded])
-                 query(p.db, "restriction_targets", [scope, original, operation])
-
-                 unless query(p.db, "restriction_remaining", [operation]) == [[plan.affected]],
-                   do: fail(:integrity)
-
-                 for [binding, domain, lo, hi, occurrence] <- plan.origins do
-                   block =
-                     Base.encode16(
-                       :crypto.hash(
-                         :sha256,
-                         :erlang.term_to_binary([binding, domain, lo, hi, occurrence], [
-                           :deterministic
-                         ])
-                       ),
-                       case: :lower
-                     )
-
-                   args =
-                     if occurrence,
-                       do: [scope, binding, block, nil, nil, nil, occurrence],
-                       else: [scope, binding, block, domain, lo, hi, nil]
-
-                   query(p.db, "restriction_block", args)
-                 end
-
-                 result
-             end
+             prepare_restriction(p, args, scope, original, expected, recorded, operation)
            end) do
       continue(p, args, result, recorded)
     end
@@ -129,11 +88,7 @@ defmodule Jarvis.Journal.Restriction do
         [[payload]] = query(p.db, "restriction_pending", args)
         unless JSON.decode!(payload) == result, do: fail(:integrity)
 
-        unless Enum.any?(
-                 query(p.db, "restriction_fence", [scope, p.profile, p.store, p.guard]),
-                 fn [_, epoch] -> epoch == result["scope_epoch"] end
-               ),
-               do: fail(:stale_authority)
+        require_restriction_fence(p, scope, result)
 
         case query(p.db, "restriction_batch", [operation]) do
           [] ->
@@ -145,10 +100,7 @@ defmodule Jarvis.Journal.Restriction do
             {:done, receipt}
 
           batch ->
-            for [id, source, ord] <- batch do
-              purge(p.db, scope, id, source, :forgotten)
-              write(p.db, "restriction_remove_target", [operation, ord])
-            end
+            purge_batch(batch, p, scope, operation)
 
             :more
         end
@@ -219,5 +171,69 @@ defmodule Jarvis.Journal.Restriction do
     query(db, "rediscover", [scope])
     query(db, "restore_measured", [scope])
     query(db, "restore_interpreted", [scope])
+  end
+
+  defp block_origins(plan, scope, p) do
+    for [binding, domain, lo, hi, occurrence] <- plan.origins do
+      block =
+        Base.encode16(
+          :crypto.hash(
+            :sha256,
+            :erlang.term_to_binary([binding, domain, lo, hi, occurrence], [
+              :deterministic
+            ])
+          ),
+          case: :lower
+        )
+
+      args =
+        if occurrence,
+          do: [scope, binding, block, nil, nil, nil, occurrence],
+          else: [scope, binding, block, domain, lo, hi, nil]
+
+      query(p.db, "restriction_block", args)
+    end
+  end
+
+  defp purge_batch(batch, p, scope, operation) do
+    for [id, source, ord] <- batch do
+      purge(p.db, scope, id, source, :forgotten)
+      write(p.db, "restriction_remove_target", [operation, ord])
+    end
+  end
+
+  defp prepare_restriction(p, args, scope, original, expected, recorded, operation) do
+    case query(p.db, "restriction_pending", args) do
+      [[payload]] ->
+        JSON.decode!(payload)
+
+      [] ->
+        plan = plan(p, scope, original)
+        unless plan.digest == expected, do: fail(:stale_preview)
+
+        result = %{
+          "originals" => plan.originals,
+          "affected" => plan.affected,
+          "scope_epoch" => plan.scope_epoch
+        }
+
+        write(p.db, "restriction_begin", args ++ [JSON.encode!(result), recorded])
+        query(p.db, "restriction_targets", [scope, original, operation])
+
+        unless query(p.db, "restriction_remaining", [operation]) == [[plan.affected]],
+          do: fail(:integrity)
+
+        block_origins(plan, scope, p)
+
+        result
+    end
+  end
+
+  defp require_restriction_fence(p, scope, result) do
+    unless Enum.any?(
+             query(p.db, "restriction_fence", [scope, p.profile, p.store, p.guard]),
+             fn [_, epoch] -> epoch == result["scope_epoch"] end
+           ),
+           do: fail(:stale_authority)
   end
 end

@@ -106,24 +106,7 @@ defmodule Jarvis.Core.WorldModel.ResourceHistory do
       old = previous.streams[source]
 
       if resource_binding(old) != resource_binding(stream) do
-        case live(ledger, source, stream, mono, wall, "resource_focus") do
-          nil ->
-            acc
-
-          row ->
-            data = Intent.attach(row["data"], ledger, row["project_id"])
-
-            insert(
-              acc,
-              Evidence.new(
-                row["kind"],
-                row["project_id"],
-                row["record_id"],
-                row["observed_at_ms"],
-                data
-              )
-            )
-        end
+        capture_focus(ledger, source, stream, mono, wall, acc)
       else
         acc
       end
@@ -183,5 +166,26 @@ defmodule Jarvis.Core.WorldModel.ResourceHistory do
          "limit" => @limit
        }}
     end)
+  end
+
+  defp capture_focus(ledger, source, stream, mono, wall, acc) do
+    case live(ledger, source, stream, mono, wall, "resource_focus") do
+      nil ->
+        acc
+
+      row ->
+        data = Intent.attach(row["data"], ledger, row["project_id"])
+
+        insert(
+          acc,
+          Evidence.new(
+            row["kind"],
+            row["project_id"],
+            row["record_id"],
+            row["observed_at_ms"],
+            data
+          )
+        )
+    end
   end
 end

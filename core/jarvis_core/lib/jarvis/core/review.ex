@@ -9,11 +9,7 @@ defmodule Jarvis.Core.Review do
 
   def valid?(rows) when is_map(rows) and map_size(rows) <= @limit do
     Enum.all?(rows, fn {id, row} ->
-      Contract.keys?(row, @fields) and row["id"] == id and
-        Enum.all?(~w(id source_id project_id), &Contract.id?(row[&1])) and
-        Enum.all?(~w(started_at_ms ended_at_ms), &Contract.utc_ms?(row[&1])) and
-        row["ended_at_ms"] >= row["started_at_ms"] and
-        is_integer(row["active_ms"]) and row["active_ms"] >= 0 and
+      valid_review_fields?(row, id) and
         (is_nil(row["idle_at_ms"]) or Contract.utc_ms?(row["idle_at_ms"])) and
         row["phase"] in ~w(active idle closed) and
         row["reason"] in [nil, "idle", "gap", "scope_changed", "incomplete"] and
@@ -37,35 +33,22 @@ defmodule Jarvis.Core.Review do
         previous = before.streams[source]
 
         open =
-          Enum.find_value(acc, fn {_, row} ->
-            if row["source_id"] == source and row["phase"] != "closed", do: row
-          end)
+          open_review(acc, source)
 
         gap? =
-          previous.generation != current.generation or current.generation == nil or
-            previous.missing != current.missing or current.session in [:locked, :unknown]
+          gap?(previous, current)
 
         changed? =
-          (current.session == :active and not is_nil(previous.project_id) and
-             current.project_id != previous.project_id) or
-            (not is_nil(open) and not is_nil(current.project_id) and
-               current.project_id != open["project_id"])
+          changed_project?(previous, current, open)
 
         sample? =
-          current.generation != nil and
-            (previous.generation != current.generation or
-               previous.last_sequence != current.last_sequence)
+          new_sample?(previous, current)
 
         broken? = (previous.generation != nil and gap?) or changed?
         broken = if broken?, do: [source | broken], else: broken
 
         {acc, open} =
-          if open && (gap? or changed?) do
-            row = close(open, if(changed?, do: "scope_changed", else: "gap"))
-            {Map.put(acc, row["id"], row), nil}
-          else
-            {acc, open}
-          end
+          close_interrupted(acc, open, gap?, changed?)
 
         if sample? and current.session in [:active, :idle] do
           at = max(0, anchor_wall + current.last_seen_at_ms - anchor_mono)
@@ -77,22 +60,13 @@ defmodule Jarvis.Core.Review do
           # An active sample after the full idle threshold closes the preceding
           # session first, even if the final idle heartbeat was not at the boundary.
           {acc, open, closed} =
-            if active? and not is_nil(open) and open["phase"] == "idle" and
-                 at - open["idle_at_ms"] >= @idle_ms do
-              {ended, eligible} =
-                sample(open, source, nil, false, at, epoch, current.last_seen_at_ms)
-
-              {Map.put(acc, ended["id"], ended), nil,
-               if(eligible, do: [ended | closed], else: closed)}
-            else
-              {acc, open, closed}
-            end
+            close_after_idle({acc, open, closed}, active?, source, at, epoch, current)
 
           {row, eligible} =
             sample(open, source, current.project_id, active?, at, epoch, current.last_seen_at_ms)
 
-          acc = if row, do: Map.put(acc, row["id"], row), else: acc
-          {acc, if(eligible, do: [row | closed], else: closed), broken}
+          acc = put_review(row, acc)
+          {acc, include_eligible(eligible, row, closed), broken}
         else
           {acc, closed, broken}
         end
@@ -321,14 +295,9 @@ defmodule Jarvis.Core.Review do
     ids = Enum.map(evidence, & &1["id"])
 
     valid =
-      Contract.keys?(value, ~w(handoff next_step facts insufficient_evidence)) and
-        text?(value["handoff"], 600) and text?(value["next_step"], 300) and
-        is_boolean(value["insufficient_evidence"]) and is_list(value["facts"]) and
-        length(value["facts"]) in 1..6 and
+      valid_review_result?(value) and
         Enum.all?(value["facts"], fn f ->
-          Contract.keys?(f, ~w(text evidence_ids)) and text?(f["text"], 350) and
-            is_list(f["evidence_ids"]) and length(f["evidence_ids"]) in 1..6 and
-            Enum.uniq(f["evidence_ids"]) == f["evidence_ids"] and
+          valid_fact?(f) and
             Enum.all?(f["evidence_ids"], &(&1 in ids))
         end) and (length(ids) > 1 or value["insufficient_evidence"])
 
@@ -339,4 +308,78 @@ defmodule Jarvis.Core.Review do
     do:
       Contract.text?(value, limit) and String.trim(value) != "" and
         not Regex.match?(~r/[\x00-\x1f\x7f]/u, value)
+
+  defp valid_review_fields?(row, id) do
+    Contract.keys?(row, @fields) and row["id"] == id and
+      Enum.all?(~w(id source_id project_id), &Contract.id?(row[&1])) and
+      Enum.all?(~w(started_at_ms ended_at_ms), &Contract.utc_ms?(row[&1])) and
+      row["ended_at_ms"] >= row["started_at_ms"] and
+      is_integer(row["active_ms"]) and row["active_ms"] >= 0
+  end
+
+  defp include_eligible(eligible, ended, closed) do
+    if(eligible, do: [ended | closed], else: closed)
+  end
+
+  defp valid_review_result?(value) do
+    Contract.keys?(value, ~w(handoff next_step facts insufficient_evidence)) and
+      text?(value["handoff"], 600) and text?(value["next_step"], 300) and
+      is_boolean(value["insufficient_evidence"]) and is_list(value["facts"]) and
+      length(value["facts"]) in 1..6
+  end
+
+  defp valid_fact?(f) do
+    Contract.keys?(f, ~w(text evidence_ids)) and text?(f["text"], 350) and
+      is_list(f["evidence_ids"]) and length(f["evidence_ids"]) in 1..6 and
+      Enum.uniq(f["evidence_ids"]) == f["evidence_ids"]
+  end
+
+  defp put_review(row, acc) do
+    if row, do: Map.put(acc, row["id"], row), else: acc
+  end
+
+  defp open_review(acc, source) do
+    Enum.find_value(acc, fn {_, row} ->
+      if row["source_id"] == source and row["phase"] != "closed", do: row
+    end)
+  end
+
+  defp gap?(previous, current) do
+    previous.generation != current.generation or current.generation == nil or
+      previous.missing != current.missing or current.session in [:locked, :unknown]
+  end
+
+  defp changed_project?(previous, current, open) do
+    (current.session == :active and not is_nil(previous.project_id) and
+       current.project_id != previous.project_id) or
+      (not is_nil(open) and not is_nil(current.project_id) and
+         current.project_id != open["project_id"])
+  end
+
+  defp new_sample?(previous, current) do
+    current.generation != nil and
+      (previous.generation != current.generation or
+         previous.last_sequence != current.last_sequence)
+  end
+
+  defp close_interrupted(acc, open, gap?, changed?) do
+    if open && (gap? or changed?) do
+      row = close(open, if(changed?, do: "scope_changed", else: "gap"))
+      {Map.put(acc, row["id"], row), nil}
+    else
+      {acc, open}
+    end
+  end
+
+  defp close_after_idle({acc, open, closed}, active?, source, at, epoch, current) do
+    if active? and not is_nil(open) and open["phase"] == "idle" and
+         at - open["idle_at_ms"] >= @idle_ms do
+      {ended, eligible} =
+        sample(open, source, nil, false, at, epoch, current.last_seen_at_ms)
+
+      {Map.put(acc, ended["id"], ended), nil, include_eligible(eligible, ended, closed)}
+    else
+      {acc, open, closed}
+    end
+  end
 end

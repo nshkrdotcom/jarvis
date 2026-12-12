@@ -10,8 +10,7 @@ defmodule Jarvis.LivePacket do
     with true <- Enum.all?(refs, &Contract.id?/1),
          [%Event{context: {^scope, _, ^epoch} = context} | _] <- events,
          true <-
-           Contract.id?(elem(context, 0)) and Contract.id?(elem(context, 1)) and
-             Contract.sequence?(epoch),
+           current_context?(context, epoch),
          true <- Enum.all?(events, &match?(%Event{context: ^context}, &1)),
          true <- Enum.all?(events, &ActivitySupport.valid_event?/1),
          true <- Enum.uniq_by(events, & &1.ref) == events do
@@ -25,4 +24,9 @@ defmodule Jarvis.LivePacket do
   end
 
   def reduce(_, _, _), do: {:error, :invalid_packet}
+
+  defp current_context?(context, epoch) do
+    Contract.id?(elem(context, 0)) and Contract.id?(elem(context, 1)) and
+      Contract.sequence?(epoch)
+  end
 end

@@ -41,22 +41,7 @@ defmodule Jarvis.Core.World do
          MapSet.subset?(MapSet.new(projects), world.projects) do
       grants = MapSet.new(projects)
 
-      if grants == world.checkout_grants do
-        {:ok, world}
-      else
-        source = world.checkout_source
-        generation = world.streams[source].generation
-
-        world =
-          if generation do
-            {:ok, next} = disconnect(world, source, generation, now)
-            next
-          else
-            world
-          end
-
-        {:ok, %{world | checkout_grants: grants}}
-      end
+      replace_grants(grants, world, now)
     else
       {:error, :invalid_checkout_authority}
     end
@@ -180,9 +165,7 @@ defmodule Jarvis.Core.World do
       case command.kind do
         :project_status ->
           sources =
-            for {id, s} <- world.streams,
-                s.started_at_ms != nil and s.project_id == command.project_id,
-                do: id
+            open_streams(world, command)
 
           {:ok,
            %{
@@ -374,30 +357,7 @@ defmodule Jarvis.Core.World do
       contiguous = observation.sequence == stream.last_sequence + 1
 
       permitted =
-        case observation do
-          %Observation{kind: :heartbeat} ->
-            true
-
-          %Observation{kind: kind, data: data}
-          when kind in [:checkout_reconcile, :checkout_manifest, :checkout_investigation] ->
-            checkout_authorized?(world, source, data.project_id)
-
-          %Observation{kind: kind, data: data}
-          when kind in [
-                 :project_status,
-                 :checkout_commit,
-                 :checkout_backfill,
-                 :checkout_older,
-                 :checkout_verification,
-                 :work_sample
-               ] ->
-            checkout_authorized?(world, source, data.project_id) and
-              (kind == :project_status or
-                 (is_nil(data.sample["application"]) and is_binary(data.sample["representation"])))
-
-          _ ->
-            false
-        end
+        allowed_observation?(observation, world, source)
 
       if contiguous and permitted, do: :ok, else: {:error, :checkout_source_not_authorized}
     else
@@ -447,4 +407,56 @@ defmodule Jarvis.Core.World do
   end
 
   defp close(world, _, _, _, _), do: world
+
+  defp replace_grants(grants, world, now) do
+    if grants == world.checkout_grants do
+      {:ok, world}
+    else
+      source = world.checkout_source
+      generation = world.streams[source].generation
+
+      world =
+        if generation do
+          {:ok, next} = disconnect(world, source, generation, now)
+          next
+        else
+          world
+        end
+
+      {:ok, %{world | checkout_grants: grants}}
+    end
+  end
+
+  defp open_streams(world, command) do
+    for {id, s} <- world.streams,
+        s.started_at_ms != nil and s.project_id == command.project_id,
+        do: id
+  end
+
+  defp allowed_observation?(observation, world, source) do
+    case observation do
+      %Observation{kind: :heartbeat} ->
+        true
+
+      %Observation{kind: kind, data: data}
+      when kind in [:checkout_reconcile, :checkout_manifest, :checkout_investigation] ->
+        checkout_authorized?(world, source, data.project_id)
+
+      %Observation{kind: kind, data: data}
+      when kind in [
+             :project_status,
+             :checkout_commit,
+             :checkout_backfill,
+             :checkout_older,
+             :checkout_verification,
+             :work_sample
+           ] ->
+        checkout_authorized?(world, source, data.project_id) and
+          (kind == :project_status or
+             (is_nil(data.sample["application"]) and is_binary(data.sample["representation"])))
+
+      _ ->
+        false
+    end
+  end
 end

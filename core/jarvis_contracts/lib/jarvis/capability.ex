@@ -36,9 +36,7 @@ defmodule Jarvis.Capability do
          true <- Contract.keys?(args, cap.input_fields) || {:error, :invalid_arguments},
          true <-
            (args["project_id"] == project and Contract.id?(project)) || {:error, :invalid_project},
-         :ok <- validate_fields(id, args) do
-      :ok
-    end
+         do: validate_fields(id, args)
   end
 
   defp validate_fields(id, _) when id in ["project.scan", "project.verify"], do: :ok

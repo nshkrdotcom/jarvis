@@ -63,20 +63,18 @@ defmodule Jarvis.CheckoutSourceTest do
     }
   end
 
-  defp await(server, attempts \\ 200)
-  defp await(_, 0), do: flunk("independent interpretation did not settle")
+  defp await(server) do
+    Jarvis.TestEvents.commit(server, fn ->
+      {:ok, view} = Jarvis.world_model(server, "work")
 
-  defp await(server, attempts) do
-    {:ok, view} = Jarvis.world_model(server, "work")
+      case Enum.find(view["interpretations"], &(&1["status"] == "accepted")) do
+        nil ->
+          :wait
 
-    case Enum.find(view["interpretations"], &(&1["status"] == "accepted")) do
-      nil ->
-        Process.sleep(10)
-        await(server, attempts - 1)
-
-      row ->
-        row
-    end
+        row ->
+          {:done, row}
+      end
+    end)
   end
 
   test "independent committed evidence, owner fence, durable frontier and recovery" do
