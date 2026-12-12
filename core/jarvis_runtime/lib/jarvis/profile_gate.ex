@@ -87,9 +87,17 @@ defmodule Jarvis.ProfileGate do
   def handle_call(request, {pid, _} = from, s) do
     time = now()
 
-    case dispatch(request, pid, sweep(s, time), time) do
+    current = sweep(s, time)
+
+    case dispatch(request, pid, current, time) do
       {:reply, reply, next} ->
         {:reply, reply, transition(s, drive_persistence(next))}
+
+      {:reserve, stream, lease, wire, decoded} ->
+        case Intake.request(current.intake, stream, lease, from, wire, decoded, time) do
+          {:ok, intake} -> {:noreply, transition(s, %{current | intake: intake})}
+          {:error, reason} -> {:reply, {:error, reason}, transition(s, current)}
+        end
 
       {:defer, action, run, next} ->
         {:noreply, transition(s, start_db(next, action, run, from))}
@@ -108,7 +116,24 @@ defmodule Jarvis.ProfileGate do
       })
     end
 
-    next
+    if next.phase == :closed and
+         (old.persistence_pending != next.persistence_pending or
+            storage_busy?(old) != storage_busy?(next)) do
+      :telemetry.execute([:jarvis, :profile_gate, :drain], %{}, %{instance: self()})
+    end
+
+    service_credit(next, now())
+  end
+
+  defp storage_busy?(s),
+    do: not is_nil(s.db_job) or map_size(s.readers) > 0 or map_size(s.discoveries) > 0
+
+  defp service_credit(%{intake: %{waiters: []}} = s, _), do: s
+
+  defp service_credit(s, t) do
+    {intake, replies} = Intake.dispatch(s.intake, s.leases, t)
+    Enum.each(replies, fn {from, result} -> reply(from, result) end)
+    %{s | intake: intake}
   end
 
   # The gate serializes authority-changing writes only. Database readers and
@@ -419,15 +444,12 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp dispatch({:reserve, lease, spec}, pid, %{phase: :armed} = s, t) do
+  defp dispatch({:reserve, lease, spec}, pid, %{phase: :armed} = s, _) do
     with {stream, _} <- Enum.find(s.leases, fn {_, who} -> who == {pid, lease} end),
          %{capture: ^spec} = grant <- s.grants[stream],
          true <- authorized?(grant, s, stream),
          %{wire: wire, decoded: decoded} <- spec do
-      case Intake.reserve(s.intake, lease, pid, wire, decoded, t + 5_000, t) do
-        {:ok, id, intake} -> {:reply, {:ok, id}, %{s | intake: intake}}
-        {:error, reason, intake} -> {:reply, {:error, reason}, %{s | intake: intake}}
-      end
+      {:reserve, stream, lease, wire, decoded}
     else
       _ -> deny(s)
     end
@@ -817,7 +839,9 @@ defmodule Jarvis.ProfileGate do
      Map.merge(health, %{
        phase: s.phase,
        persistence_pending: s.persistence_pending,
-       storage_busy: not is_nil(s.db_job) or map_size(s.readers) > 0,
+       storage_busy: storage_busy?(s),
+       journal_boot_id: s.journal && s.journal.diagnostics.boot_id,
+       waiting: length(s.intake.waiters),
        usage: Intake.usage(s.intake)
      }), s}
   end
@@ -1260,7 +1284,7 @@ defmodule Jarvis.ProfileGate do
   end
 
   def handle_info({:capacity_changed, capacity}, %{capacity: capacity} = s),
-    do: {:noreply, s |> sweep(now()) |> schedule_wanted() |> drive_persistence()}
+    do: {:noreply, transition(s, s |> sweep(now()) |> schedule_wanted() |> drive_persistence())}
 
   def handle_info({:DOWN, _, :process, owner, _}, %{owner: owner} = s), do: {:stop, :shutdown, s}
 
@@ -1268,10 +1292,12 @@ defmodule Jarvis.ProfileGate do
     cond do
       Map.has_key?(s.readers, ref) ->
         {job, readers} = Map.pop(s.readers, ref)
-        {:noreply, finish_db(sweep(%{s | readers: readers}, now()), job, job.result)}
+
+        {:noreply,
+         transition(s, finish_db(sweep(%{s | readers: readers}, now()), job, job.result))}
 
       s.discoveries[ref] == pid ->
-        {:noreply, %{s | discoveries: Map.delete(s.discoveries, ref)}}
+        {:noreply, transition(s, %{s | discoveries: Map.delete(s.discoveries, ref)})}
 
       s.monitors[pid] != ref ->
         {:noreply, s}
@@ -1279,15 +1305,13 @@ defmodule Jarvis.ProfileGate do
       pid in Map.values(s.principals) ->
         cap = :crypto.strong_rand_bytes(32)
         send(s.owner, {:register_gate, self(), cap})
-        {:noreply, drive_persistence(close(%{s | cap: cap, principals: %{}}))}
+        {:noreply, transition(s, drive_persistence(close(%{s | cap: cap, principals: %{}})))}
 
       true ->
         offers = Map.reject(s.offers, fn {_, o} -> o.pid == pid end)
 
-        {:noreply,
-         drive_persistence(
-           sweep(%{s | offers: offers, intake: Intake.owner_down(s.intake, pid)}, now())
-         )}
+        next = %{s | offers: offers, intake: Intake.owner_down(s.intake, pid)}
+        {:noreply, transition(s, next |> sweep(now()) |> drive_persistence())}
     end
   end
 

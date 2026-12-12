@@ -7,7 +7,9 @@ defmodule Jarvis.Intake do
   process DOWN. No page body or evidence identifier belongs in this state.
   """
 
-  defstruct tickets: %{}
+  defstruct tickets: %{}, waiters: []
+  @wait_ms 1_000
+  @read_ms 5_000
   @page 256 * 1024
   @budget 4 * @page
 
@@ -15,41 +17,78 @@ defmodule Jarvis.Intake do
             when is_integer(wire) and wire in 1..@page and is_integer(decoded) and
                    decoded in 0..@page
 
-  def reserve(state, lease, reader, wire, decoded, deadline, now)
+  # The gate authenticates one current lease per stream. Keep only the call
+  # handle and size bounds. Never queue another request behind the same lease.
+  def request(state, stream, lease, {reader, _} = from, wire, decoded, now)
       when is_reference(lease) and is_pid(reader) and valid_page(wire, decoded) and
-             is_integer(deadline) and is_integer(now) do
-    state = expire(state, now)
-    used = usage(state)
+             is_integer(now) do
+    if occupied?(state, lease) or Enum.any?(state.waiters, &(&1.lease == lease)) do
+      {:error, :busy}
+    else
+      waiter = %{
+        stream: stream,
+        lease: lease,
+        from: from,
+        wire: wire,
+        decoded: decoded,
+        deadline: now + @wait_ms
+      }
+
+      {:ok, %{state | waiters: state.waiters ++ [waiter]}}
+    end
+  end
+
+  def request(_, _, _, _, _, _, _), do: {:error, :invalid_request}
+
+  # Oldest eligible request wins. Smaller requests can use remaining bytes
+  # while an older, larger one keeps its place. Expiry precedes reallocation.
+  def dispatch(state, leases, now) do
+    initial = {expire(%{state | waiters: []}, now), []}
+
+    Enum.reduce(state.waiters, initial, fn waiter, {acc, replies} ->
+      case grant(acc, waiter, leases, now) do
+        :wait -> {%{acc | waiters: [waiter | acc.waiters]}, replies}
+        {:reply, result, next} -> {next, [{waiter.from, result} | replies]}
+      end
+    end)
+    |> then(fn {next, replies} ->
+      {%{next | waiters: Enum.reverse(next.waiters)}, Enum.reverse(replies)}
+    end)
+  end
+
+  defp grant(state, w, leases, now) do
+    {reader, _} = w.from
 
     cond do
-      deadline <= now ->
-        {:error, :expired, state}
+      leases[w.stream] != {reader, w.lease} ->
+        {:reply, {:error, :stale_epoch}, state}
 
-      Enum.any?(state.tickets, fn {_, ticket} -> ticket.lease == lease end) ->
-        {:error, :busy, state}
+      w.deadline <= now ->
+        {:reply, {:error, :busy}, state}
 
-      full?(used, wire, decoded) ->
-        {:error, :busy, state}
+      full?(usage(state), w.wire, w.decoded) ->
+        :wait
 
       true ->
         token = make_ref()
 
         ticket = %{
-          lease: lease,
+          lease: w.lease,
           reader: reader,
           consumer: nil,
-          wire: wire,
-          decoded: decoded,
+          wire: w.wire,
+          decoded: w.decoded,
           phase: :reserved,
-          deadline: deadline,
+          deadline: now + @read_ms,
           revoked: false
         }
 
-        {:ok, token, put_in(state.tickets[token], ticket)}
+        {:reply, {:ok, token}, put_in(state.tickets[token], ticket)}
     end
   end
 
-  def reserve(state, _, _, _, _, _, _), do: {:error, :invalid_request, state}
+  defp occupied?(state, lease),
+    do: Enum.any?(state.tickets, fn {_, ticket} -> ticket.lease == lease end)
 
   def begin_read(state, token, reader, now) when is_pid(reader) and is_integer(now) do
     case state.tickets[token] do

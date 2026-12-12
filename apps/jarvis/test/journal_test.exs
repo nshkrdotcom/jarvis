@@ -179,6 +179,137 @@ defmodule Jarvis.JournalTest do
     start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [file]}})
   end
 
+  @live_spec %{wire: 131_072, decoded: 131_072, representation: "activity.events", locator: "win"}
+  @edit_spec %{@live_spec | representation: "editor.text", locator: "file"}
+  @boot String.duplicate("b", 32)
+
+  defp intake_gate(p) do
+    [session, manager, native] =
+      for _ <- 1..3 do
+        start_supervised!(Supervisor.child_spec({Agent, fn -> nil end}, id: make_ref()))
+      end
+
+    streams = for id <- 1..4, do: {"A", "desktop", Integer.to_string(id)}
+    grants = Map.new(streams, &{&1, %{capture: @live_spec, live_apply: true}})
+    cap = :crypto.strong_rand_bytes(32)
+
+    opts = %{
+      owner: self(),
+      capability: cap,
+      journal: p,
+      grants: Map.put(grants, p.stream, %{capture: @edit_spec, retain: true})
+    }
+
+    gate = start_supervised!({Jarvis.ProfileGate, opts})
+    :ok = Jarvis.register_host(gate, cap, session, manager, native)
+    reader = self()
+
+    open = fn {scope, source, key} ->
+      {:ok, offer} =
+        Agent.get(manager, fn _ -> Jarvis.delegate_source(gate, reader, scope, source, key) end)
+
+      Jarvis.open_source(gate, offer)
+    end
+
+    control = fn frame -> Agent.get(native, fn _ -> Jarvis.native_state(gate, frame) end) end
+    {gate, streams, open, control}
+  end
+
+  # Telemetry runs synchronously in the admission worker. The random boot ID
+  # excludes every other instance, including concurrent tests and backlog I/O.
+  def hold_writer(_, _, %{boot_id: boot}, {boot, test}) do
+    send(test, {:held, self()})
+
+    receive do
+      :proceed -> :ok
+    after
+      5_000 -> exit(:writer_timeout)
+    end
+  end
+
+  def hold_writer(_, _, _, _), do: :ok
+
+  defp barrier(gate, phase) do
+    ref = make_ref()
+    config = {Jarvis.gate_health(gate).journal_boot_id, self()}
+    :ok = :telemetry.attach(ref, [:jarvis, :admission, phase], &__MODULE__.hold_writer/4, config)
+    on_exit(fn -> :telemetry.detach(ref) end)
+  end
+
+  defp wait_until_clear(gate, field) do
+    Jarvis.TestEvents.after_event(gate, [:jarvis, :profile_gate, :drain], fn ->
+      if Map.fetch!(Jarvis.gate_health(gate), field), do: :wait, else: {:done, :ok}
+    end)
+  end
+
+  for {phase, seq, checkpoint} <- [{:start, 1, nil}, {:stop, 7, "next"}] do
+    @tag :tmp_dir
+    test "pause at admission #{phase} fences the fifth reader and preserves the frontier", %{
+      tmp_dir: dir
+    } do
+      file = Path.join(dir, "journal.db")
+      p = parameters()
+      :ok = Database.create(file, p)
+      on_exit(fn -> :ok = Database.seal(file) end)
+      p = %{p | db: open_database(file)}
+      {gate, streams, open, control} = intake_gate(p)
+      assert :confirm_arm = control.({:arming, @boot, 1})
+      assert :ok = control.({:confirmed, @boot, 1})
+      assert {:ok, editor, %{next_seq: 1}} = open.(p.stream)
+      assert {:ok, first} = Jarvis.reserve_page(gate, editor, @edit_spec)
+      assert :ok = Jarvis.begin_read(gate, first)
+
+      live =
+        for stream <- streams do
+          {:ok, lease, _} = open.(stream)
+          lease
+        end
+
+      for lease <- Enum.take(live, 3),
+          do: assert({:ok, _} = Jarvis.reserve_page(gate, lease, @live_spec))
+
+      barrier(gate, unquote(phase))
+      gap = %Gap{reason: "overflow", count: 6, start_us: nil, end_us: 50}
+      admission = :gen_server.send_request(gate, {:admit, first, 1, nil, "next", [gap]})
+      assert_receive {:held, writer}, 2_000
+      pending = :gen_server.send_request(gate, {:reserve, List.last(live), @live_spec})
+
+      assert %{
+               storage_busy: true,
+               waiting: 1,
+               usage: %{pages: 4, wire: 524_288, decoded: 524_288}
+             } =
+               Jarvis.gate_health(gate)
+
+      assert :timeout = :gen_server.wait_response(pending, 0)
+      assert {:error, :persistence_pending} = control.(:stop)
+      assert {:reply, {:error, :stale_epoch}} = :gen_server.receive_response(pending, 1_000)
+      assert %{phase: :closed, waiting: 0, usage: %{pages: 1}} = Jarvis.gate_health(gate)
+      wait_until_clear(gate, :persistence_pending)
+      :ok = Jarvis.release_page(gate, first)
+      assert %{usage: %{pages: 1}} = Jarvis.gate_health(gate)
+      send(writer, :proceed)
+      assert {:reply, {:error, :denied}} = :gen_server.receive_response(admission, 2_000)
+      assert %{usage: %{pages: 0}} = Jarvis.gate_health(gate)
+
+      wait_until_clear(gate, :storage_busy)
+      assert :confirm_arm = control.({:arming, @boot, 2})
+      assert :ok = control.({:confirmed, @boot, 2})
+
+      assert {:ok, _, %{next_seq: unquote(seq), checkpoint: unquote(checkpoint)}} =
+               open.(p.stream)
+
+      assert {:ok, fresh, _} = open.(List.last(streams))
+      assert {:ok, ticket} = Jarvis.reserve_page(gate, fresh, @live_spec)
+      :ok = Jarvis.release_page(gate, first)
+      assert %{usage: %{pages: 1}} = Jarvis.gate_health(gate)
+      :ok = Jarvis.release_page(gate, ticket)
+      assert {:error, :persistence_pending} = control.(:stop)
+      wait_until_clear(gate, :persistence_pending)
+      wait_until_clear(gate, :storage_busy)
+    end
+  end
+
   describe "retained editor stream" do
     @describetag :tmp_dir
     setup %{tmp_dir: dir} = context do
