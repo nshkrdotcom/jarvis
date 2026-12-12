@@ -48,6 +48,16 @@ defmodule Jarvis.Core.SourceItem do
     locator <> ":" <> Base.encode16(digest, case: :lower)
   end
 
+  @desktop ~w(desktop.measured desktop.events)
+  def resource_allowed?(representation, locator, resource)
+      when representation in @desktop and is_binary(locator) and is_binary(resource) do
+    case String.split(resource, ":", parts: 2) do
+      [^locator] -> true
+      [^locator, window] -> Regex.match?(~r/\A[0-9a-f]{32}\z/, window)
+      _ -> false
+    end
+  end
+
   def resource_allowed?(representation, locator, resource)
       when is_binary(locator) and is_binary(resource) do
     if representation in @multi_resource do
@@ -67,13 +77,23 @@ defmodule Jarvis.Core.SourceItem do
         representation: representation,
         locator: locator
       }) do
-    resource_allowed?(representation, locator, item.resource) and
+    resource_allowed?(representation, locator, item.resource) and resource_matches?(item, locator) and
       item.representation == representation and
       representation?(adapter, representation) and
       valid_time?(item) and valid_representation?(item)
   end
 
   def valid?(_, _), do: false
+
+  defp resource_matches?(%{representation: rep, fields: fields, resource: resource}, locator)
+       when rep in @desktop do
+    case fields do
+      %{"window" => window} when is_binary(window) -> resource == locator <> ":" <> window
+      _ -> resource == locator
+    end
+  end
+
+  defp resource_matches?(_, _), do: true
 
   defp valid_time?(%{occurred_us: nil, time_basis: "unknown", uncertainty_us: nil}), do: true
 

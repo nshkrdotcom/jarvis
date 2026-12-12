@@ -2,6 +2,45 @@ defmodule Jarvis.WorkingContextTest do
   use ExUnit.Case, async: true
   alias Jarvis.Core.WorkingContext
 
+  test "one desktop locator does not merge windows or accept conflicting window evidence" do
+    alias Jarvis.Core.SourceItem
+    alias Jarvis.Contracts.EvidenceIdentity
+    descriptor = %{adapter: "desktop", locator: "desktop", representation: "desktop.measured"}
+    a = String.duplicate("a", 32)
+    b = String.duplicate("b", 32)
+
+    item = %EvidenceIdentity{
+      kind: "desktop.accessibility",
+      schema: 1,
+      upstream_key: "event",
+      upstream_rev: "observed",
+      representation: descriptor.representation,
+      origins: [["boot", 1, 1, nil, 10, 11]],
+      resource: "desktop:" <> a,
+      occurred_us: 10,
+      time_basis: "observed_by_host",
+      uncertainty_us: 100,
+      fields: %{"window" => a, "role" => "invoke", "control" => "button", "protected" => false},
+      parts: []
+    }
+
+    assert SourceItem.valid?(item, descriptor)
+    refute SourceItem.valid?(%{item | resource: "desktop"}, descriptor)
+    refute SourceItem.valid?(%{item | resource: "desktop:" <> b}, descriptor)
+    refute SourceItem.valid?(%{item | resource: "other:" <> a}, descriptor)
+
+    row = fn id, window, n ->
+      [n, id, item.kind, "native", item.representation, n, n, "desktop:" <> window]
+    end
+
+    assert %{"members" => ["first", "return"]} =
+             WorkingContext.episode(
+               row.("return", a, 3),
+               [row.("first", a, 1), row.("other", b, 2)],
+               false
+             )
+  end
+
   test "a coverage gap prevents joining neighboring observations" do
     prior = [1, "a", "editor.change", "editor", "editor.text", 100, 101, "file"]
     current = [2, "b", "editor.change", "editor", "editor.text", 110, 111, "file"]
