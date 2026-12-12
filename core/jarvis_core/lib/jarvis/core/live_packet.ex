@@ -46,7 +46,19 @@ defmodule Jarvis.LivePacket do
     }
 
     result = Map.put(derive(context, last.context), :measured, measured)
-    {history, context, result}
+    {history, action_context(context), result}
+  end
+
+  # Classification concerns the latest action. Include at most the previous
+  # attempt and blocker for a new invocation, or the latest invocation for
+  # a response. Keep the longer sequence in the measured view.
+  defp action_context([]), do: []
+
+  defp action_context(events) do
+    case List.last(events).role do
+      role when role in [:queue_ack, :blocker] -> Enum.take(events, -2)
+      _ -> Enum.take(events, -3)
+    end
   end
 
   defp summary(event) do

@@ -13,12 +13,19 @@ defmodule Jarvis.Cognition do
              (route.mode == :test or
                 (route.mode == :local and Inference.locality(route.client) == :local)),
          true <- is_list(events) and length(events) in 1..128,
+         targets =
+           events
+           |> Enum.map(& &1.target)
+           |> Enum.reject(&is_nil/1)
+           |> Enum.uniq()
+           |> Enum.with_index(1)
+           |> Map.new(fn {id, n} -> {id, "t#{n}"} end),
          rows =
            Enum.map(events, fn e ->
              %{
                ref: e.ref,
                role: Atom.to_string(e.role),
-               target: e.target,
+               target: targets[e.target],
                basis: if(e.basis == :observed, do: "observed", else: "inferred")
              }
            end),

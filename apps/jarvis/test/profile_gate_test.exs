@@ -84,7 +84,12 @@ defmodule Jarvis.ProfileGateTest do
     c = event("c", :invoke, "export")
     {first, _, _} = Jarvis.LivePacket.advance([], [a], 0)
     {second, _, _} = Jarvis.LivePacket.advance(first, [b], 1)
-    {_, _, result} = Jarvis.LivePacket.advance(second, [c], 2)
+    {third, _, result} = Jarvis.LivePacket.advance(second, [c], 2)
+    ack = event("d", :queue_ack, "export")
+
+    assert {_, [^c, ^ack], %{relation: :queued, refs: ~w(c d), measured: %{recent: [_, _, _, _]}}} =
+             Jarvis.LivePacket.advance(third, [ack], 3)
+
     assert %{relation: :retry, refs: ~w(a b c), completion: :unknown} = result
 
     assert %{relation: :unresolved} =
