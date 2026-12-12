@@ -87,8 +87,33 @@ defmodule Jarvis.Journal.Retention do
     end
   end
 
-  def preview(p, cut) do
-    transaction(p.db, fn -> query(p.db, "expiry_preview", [cut]) end)
+  def preview(p, cut) when is_integer(cut) and cut >= 0 do
+    snapshot(p.db, fn ->
+      identity = [p.profile, p.store, p.revision, p.guard]
+
+      case query(p.db, "expiry_basis", identity) do
+        [[epoch, ordinal]] ->
+          due = query(p.db, "expiry_preview", [cut])
+          affected = affected_count(p.db, due, cut)
+          basis = {identity, epoch, ordinal, cut, due, affected}
+
+          %{
+            due: due,
+            affected: affected,
+            digest: :crypto.hash(:sha256, :erlang.term_to_binary(basis))
+          }
+
+        [] ->
+          fail(:denied)
+      end
+    end)
+  end
+
+  defp affected_count(_, [], _), do: 0
+
+  defp affected_count(db, _, cut) do
+    [[count]] = query(db, "expiry_affected", [cut])
+    count
   end
 
   # The clock can be sampled outside SQLite. Destructive work must check

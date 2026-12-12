@@ -288,7 +288,12 @@ def pipeline(path):
         assert run(db, "restriction_victims", "A", "S", None, "d", 41, 41, None) == [("x",)]
         run(db, "restriction_block", "A", "S", "deny", "d", 41, 41, None)
         run(db, "restriction_begin", "forget", "A", KEY, DIGEST, "next", "{}", 15)
-        closure = run(db, "closure", "A", "x")
+        assert run(db, "expiry_basis", "p", "store", 1, "g") == [(2, 4)]
+        assert not run(db, "expiry_basis", "p", "store", 2, "g")
+        assert run(db, "expiry_preview", 111) == [("A", "text", 1, 3)]
+        assert run(db, "expiry_affected", 110) == [(0,)]
+        assert run(db, "expiry_affected", 111) == [(4,)]
+        closure = run(db, "closure", "A", '["x","m","x"]')
         assert [row[0] for row in closure] == ["t", "r", "m", "x"]
         for artifact, source, _ in closure:
             for name in "withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_unit_result remove_task_focus remove_task_edges clear_task_parent remove_task remove_task_claim".split():

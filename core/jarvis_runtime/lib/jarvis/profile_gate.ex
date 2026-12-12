@@ -307,11 +307,6 @@ defmodule Jarvis.ProfileGate do
   defp finish_db(s, %{action: :wake_work}, _), do: s
   defp finish_db(s, %{action: {:wake_work, _}}, _), do: s
 
-  defp finish_db(s, %{action: :expiry_preview, from: from}, result) do
-    reply(from, if(s.phase == :closed, do: result, else: {:error, :denied}))
-    s
-  end
-
   defp finish_db(s, %{action: :disarm}, {:ok, :ok}),
     do: %{s | persistence_pending: false, pending_writers: %{}}
 
@@ -814,22 +809,6 @@ defmodule Jarvis.ProfileGate do
       {_, view} -> {:reply, {:ok, view.value}, s}
       nil -> deny(s)
     end
-  end
-
-  defp dispatch(
-         {:expiry_preview, cut},
-         owner,
-         %{
-           owner: owner,
-           phase: :closed,
-           db_job: nil,
-           persistence_pending: false,
-           journal: %{} = p
-         } = s,
-         _
-       )
-       when is_integer(cut) do
-    {:defer, :expiry_preview, fn -> Jarvis.Journal.Retention.preview(p, cut) end, s}
   end
 
   defp dispatch(:health, _, s, _) do

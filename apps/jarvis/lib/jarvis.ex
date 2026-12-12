@@ -6,7 +6,6 @@ defmodule Jarvis do
     do: GenServer.call(i, {:register, cap, sessions, sources, native})
 
   def native_state(i, frame), do: GenServer.call(i, {:native, frame})
-  def expiry_preview(i, cut), do: GenServer.call(i, {:expiry_preview, cut})
   def gate_health(i), do: GenServer.call(i, :health)
 
   def delegate_source(i, pid, scope, source, stream),

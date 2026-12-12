@@ -280,13 +280,8 @@ FROM lineage l JOIN artifact a ON a.id=l.id AND a.scope=?3
 JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
 WHERE a.scope=?4 AND a.origin='observed';
 -- closure
-WITH RECURSIVE edges(original,consumer) AS (
- SELECT original,consumer FROM input WHERE scope=?1
- UNION SELECT target,artifact FROM owner_version WHERE scope=?1 AND target IS NOT NULL
- UNION SELECT f.artifact,u.consumer FROM feed f JOIN generation_use u ON u.scope=f.scope AND u.generation=f.generation
- WHERE f.scope=?1 AND f.artifact IS NOT NULL
-), affected(id) AS (SELECT ?2 UNION SELECT e.consumer FROM edges e JOIN affected a ON e.original=a.id LIMIT 4097)
-SELECT a.id,a.source,a.ord FROM affected x JOIN artifact a ON a.id=x.id AND a.scope=?1 ORDER BY a.ord DESC;
+WITH RECURSIVE affected(id) AS (SELECT value FROM json_each(?2) UNION SELECT e.consumer FROM dependency_edge e JOIN affected a ON e.scope=?1 AND e.original=a.id LIMIT 4097)
+SELECT a.id,a.source,a.ord FROM affected x CROSS JOIN artifact a ON a.id=x.id AND a.scope=?1 ORDER BY a.ord DESC;
 -- withdraw_generation
 UPDATE generation SET selected=0,state='retiring' WHERE scope=?1 AND id IN (SELECT generation FROM feed WHERE scope=?1 AND artifact=?2) AND state<>'retired';
 -- withdraw_feed
@@ -358,6 +353,15 @@ SELECT min(expires_us) FROM retention_entry WHERE scope=? AND pinned=0 AND expir
 SELECT artifact FROM retention_entry WHERE scope=? AND pinned=0 AND expires_us<=? ORDER BY expires_us,artifact LIMIT 64;
 -- mark_expired
 INSERT OR IGNORE INTO tombstone SELECT scope,source,native_key,native_rev,'expired' FROM artifact WHERE scope=? AND id=?;
+-- expiry_basis
+SELECT gate_epoch,coalesce((SELECT seq FROM sqlite_sequence WHERE name='artifact'),0)
+FROM profile WHERE profile_id=? AND store_id=? AND config_rev=? AND guard_token=? AND mode='disarmed';
+-- expiry_affected
+WITH RECURSIVE affected(scope,id) AS (
+ SELECT scope,artifact FROM retention_entry WHERE pinned=0 AND expires_us<=?
+ UNION SELECT e.scope,e.consumer FROM dependency_edge e JOIN affected a ON e.scope=a.scope AND e.original=a.id
+)
+SELECT count(*) FROM affected;
 -- expiry_preview
 SELECT scope,class,count(*),sum(bytes) FROM retention_entry WHERE pinned=0 AND expires_us<=? GROUP BY scope,class ORDER BY scope,class;
 -- task_current_create
@@ -568,12 +572,7 @@ WITH RECURSIVE roots(id) AS (
  WHERE o.scope=?1 AND o.artifact=?2 AND ((o.occurrence_key IS NOT NULL AND e.occurrence_key=o.occurrence_key)
  OR (o.occurrence_key IS NULL AND e.occurrence_key IS NULL AND e.origin_domain=o.origin_domain
  AND e.first_pos<=o.last_pos AND e.last_pos>=o.first_pos))
-), edges(original,consumer) AS (
- SELECT original,consumer FROM input WHERE scope=?1
- UNION SELECT target,artifact FROM owner_version WHERE scope=?1 AND target IS NOT NULL
- UNION SELECT f.artifact,u.consumer FROM feed f JOIN generation_use u ON u.scope=f.scope AND u.generation=f.generation
- WHERE f.scope=?1 AND f.artifact IS NOT NULL
-), affected(id) AS (SELECT id FROM roots UNION SELECT e.consumer FROM edges e JOIN affected a ON e.original=a.id)
+), affected(id) AS (SELECT id FROM roots UNION SELECT e.consumer FROM dependency_edge e JOIN affected a ON e.scope=?1 AND e.original=a.id)
 SELECT (SELECT count(*) FROM roots),count(*) FROM affected x JOIN artifact a ON a.scope=?1 AND a.id=x.id;
 -- restriction_targets
 WITH RECURSIVE roots(id) AS (
@@ -582,12 +581,7 @@ WITH RECURSIVE roots(id) AS (
  WHERE o.scope=?1 AND o.artifact=?2 AND ((o.occurrence_key IS NOT NULL AND e.occurrence_key=o.occurrence_key)
  OR (o.occurrence_key IS NULL AND e.occurrence_key IS NULL AND e.origin_domain=o.origin_domain
  AND e.first_pos<=o.last_pos AND e.last_pos>=o.first_pos))
-), edges(original,consumer) AS (
- SELECT original,consumer FROM input WHERE scope=?1
- UNION SELECT target,artifact FROM owner_version WHERE scope=?1 AND target IS NOT NULL
- UNION SELECT f.artifact,u.consumer FROM feed f JOIN generation_use u ON u.scope=f.scope AND u.generation=f.generation
- WHERE f.scope=?1 AND f.artifact IS NOT NULL
-), affected(id) AS (SELECT id FROM roots UNION SELECT e.consumer FROM edges e JOIN affected a ON e.original=a.id)
+), affected(id) AS (SELECT id FROM roots UNION SELECT e.consumer FROM dependency_edge e JOIN affected a ON e.scope=?1 AND e.original=a.id)
 INSERT INTO restriction_target(operation,ord,artifact,source)
 SELECT ?3,a.ord,a.id,a.source FROM affected x JOIN artifact a ON a.scope=?1 AND a.id=x.id;
 -- restriction_begin

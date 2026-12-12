@@ -198,6 +198,30 @@ defmodule Jarvis.JournalTest do
       %{journal: a, generation: gen, db_path: file, baseline: baseline}
     end
 
+    test "an expiry approval binds the stopped snapshot even when due totals match", %{
+      journal: p,
+      generation: gen
+    } do
+      alias Jarvis.Journal.Retention
+      assert {:error, :denied} = Retention.preview(p, 100)
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
+      assert {:ok, %{due: [], digest: first} = review} = Retention.preview(p, 100)
+      assert {:ok, ^review} = Retention.preview(p, 100)
+      assert {:ok, %{digest: changed}} = Retention.preview(p, 101)
+      refute first == changed
+      assert {:ok, _} = Journal.arm(p)
+      assert {:ok, %{generation: next}} = Journal.handoff(p)
+      assert {:ok, _} = admit(p, next, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => next})
+      assert {:ok, %{due: [], digest: second}} = Retention.preview(p, 100)
+      refute first == second
+
+      assert {:ok, %{due: [["A", "editor-snapshots", 1, bytes]], affected: 1}} =
+               Retention.preview(p, 3_000_000_000_000)
+
+      assert bytes > 0
+    end
+
     test "a superseded discovery worker cannot expire the new owner's history", %{
       journal: p,
       generation: gen

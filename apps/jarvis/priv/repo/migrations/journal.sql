@@ -452,4 +452,16 @@ CREATE TABLE restriction_target (
  PRIMARY KEY(operation,ord), UNIQUE(operation,artifact)
 ) STRICT;
 -- statement
+CREATE INDEX owner_target ON owner_version(scope,target,artifact) WHERE target IS NOT NULL;
+-- statement
+CREATE INDEX feed_artifact ON feed(scope,artifact,generation) WHERE artifact IS NOT NULL;
+-- statement
+CREATE INDEX generation_consumers ON generation_use(scope,generation,consumer);
+-- statement
+CREATE VIEW dependency_edge(scope,original,consumer) AS
+SELECT scope,original,consumer FROM input
+UNION ALL SELECT scope,target,artifact FROM owner_version WHERE target IS NOT NULL
+UNION ALL SELECT f.scope,f.artifact,u.consumer FROM feed f
+JOIN generation_use u ON u.scope=f.scope AND u.generation=f.generation WHERE f.artifact IS NOT NULL;
+-- statement
 CREATE VIRTUAL TABLE search_fts USING fts5(scope UNINDEXED,artifact UNINDEXED,part UNINDEXED,body,tokenize='unicode61');

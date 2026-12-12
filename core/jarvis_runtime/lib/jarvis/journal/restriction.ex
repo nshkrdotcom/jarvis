@@ -132,14 +132,10 @@ defmodule Jarvis.Journal.Restriction do
     end
   end
 
-  def closure(db, scope, originals) do
-    affected =
-      originals
-      |> Enum.flat_map(fn id -> query(db, "closure", [scope, id]) end)
-      |> Enum.uniq_by(&hd/1)
-
+  defp closure(db, scope, originals) do
+    affected = query(db, "closure", [scope, JSON.encode!(originals)])
     if length(affected) > @limit, do: fail(:maintenance_required)
-    Enum.sort_by(affected, &List.last/1, :desc)
+    affected
   end
 
   def withdraw(db, scope, originals, reason \\ :forgotten)
