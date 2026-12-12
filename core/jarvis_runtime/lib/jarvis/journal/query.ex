@@ -2,7 +2,7 @@ defmodule Jarvis.Journal.Query do
   @moduledoc "Bounded authorized views, lexical and attributable semantic retrieval."
   import Jarvis.Journal.SQL
   import Jarvis.Journal.Evidence
-  alias Jarvis.{Journal, Core.SourceItem, Core.EvidencePassage, Core.TimelineCursor}
+  alias Jarvis.{Journal, Core.EvidencePassage, Core.TimelineCursor}
   alias Jarvis.Journal.Tasks
 
   def current(p, scope, grants) do
@@ -17,8 +17,7 @@ defmodule Jarvis.Journal.Query do
         streams
         |> Map.values()
         |> Enum.filter(fn x ->
-          elem(x.stream, 0) == scope and SourceItem.allowed?(x, "owner_display") and
-            match?(%{owner_display: true, retain: true}, grants[x.stream])
+          elem(x.stream, 0) == scope and stream_allowed?(x, grants[x.stream], "owner_display")
         end)
 
       if allowed == [], do: fail(:denied)
@@ -82,14 +81,7 @@ defmodule Jarvis.Journal.Query do
       terms = EvidencePassage.terms(question)
       [[latest]] = query(p.db, "scope_cut", [scope])
       cut = min(latest, Map.get(options, :cut, latest))
-      expression = Enum.map_join(terms, " OR ", &~s("#{&1}"))
-
-      rows =
-        if terms == [], do: [], else: query(p.db, "answer_candidates", [expression, scope, cut])
-
-      entries =
-        matching_entries(rows, p, scope, grants, terms)
-        |> Enum.take(8)
+      {entries, coverage} = lexical_entries(p, scope, grants, terms, cut)
 
       semantic = semantic_entries(p, scope, grants, cut, terms, Map.get(options, :semantic, []))
       entries = Enum.uniq_by(entries ++ semantic, &{&1.id, &1.part, &1.extent}) |> Enum.take(12)
@@ -98,6 +90,7 @@ defmodule Jarvis.Journal.Query do
         status: if(entries == [], do: :insufficient_evidence, else: :evidence_only),
         cut: cut,
         entries: entries,
+        lexical_coverage: coverage,
         memory: Map.get(options, :memory, :not_requested),
         memory_coverage: Map.get(options, :memory_coverage),
         basis:
@@ -185,6 +178,7 @@ defmodule Jarvis.Journal.Query do
   def timeline(p, scope, grants, %{from_us: from, until_us: until, cursor: cursor, actor: actor})
       when is_integer(from) and is_integer(until) and from < until and is_binary(actor) and
              byte_size(actor) == 64 do
+    p = Journal.Retention.sample(p, scope)
     snapshot(p.db, fn -> read_timeline(p, scope, actor, from, until, cursor, grants) end)
   end
 
@@ -193,11 +187,14 @@ defmodule Jarvis.Journal.Query do
   defp working_head(p, scope, grants) do
     case query(p.db, "working_head", [scope]) do
       [[measured, interpreted, mt, it, rev]] ->
+        measurement = visible(p, scope, measured, grants)
+        interpretation = visible(p, scope, interpreted, grants)
+
         %{
-          measured: visible(p, scope, measured, grants),
-          interpreted: visible(p, scope, interpreted, grants),
-          measured_through: if(visible?(p, scope, measured, grants), do: mt, else: 0),
-          interpreted_through: if(visible?(p, scope, interpreted, grants), do: it, else: 0),
+          measured: measurement,
+          interpreted: interpretation,
+          measured_through: if(measurement, do: mt, else: 0),
+          interpreted_through: if(interpretation, do: it, else: 0),
           revision: rev
         }
 
@@ -212,8 +209,42 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
+  defp lexical_entries(_, _, _, [], _), do: {[], :no_terms}
+
+  defp lexical_entries(p, scope, grants, terms, cut) do
+    lanes =
+      for {{^scope, source, _} = stream, d} <- Journal.streams(p),
+          stream_allowed?(d, grants[stream], "answer"),
+          do: [source, d.representation]
+
+    expression = Enum.map_join(terms, " OR ", &~s("#{&1}"))
+
+    clock =
+      case p.retention_sample do
+        {:ok, utc} -> utc
+        _ -> nil
+      end
+
+    rows = query(p.db, "answer_candidates", [expression, scope, cut, JSON.encode!(lanes), clock])
+
+    matches =
+      rows
+      |> Stream.take(64)
+      |> matching_entries(p, scope, grants, terms)
+      |> Enum.take(9)
+
+    coverage =
+      cond do
+        match?({:error, _}, p.retention_sample) -> :clock_uncertain
+        length(rows) > 64 or length(matches) > 8 -> :limited
+        true -> :within_budget
+      end
+
+    {Enum.take(matches, 8), coverage}
+  end
+
   defp matching_entries(rows, p, scope, grants, terms) do
-    Enum.flat_map(rows, fn row ->
+    Stream.flat_map(rows, fn row ->
       [ord, original, kind, _, _, time, _, _, key] = row
 
       with {_, %{answer: true, owner_display: true}} <-

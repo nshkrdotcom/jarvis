@@ -371,7 +371,15 @@ INSERT INTO task_question_event(scope,task,question,status,artifact) VALUES(?,?,
 -- task_current_rows
 SELECT t.task,t.status,r.artifact FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact WHERE t.scope=? ORDER BY a.ord DESC LIMIT 32;
 -- answer_candidates
-SELECT a.ord,a.id,a.kind,a.source,a.representation,a.occurred_us,a.recorded_us,r.resource_id,f.part FROM search_fts f JOIN artifact a ON a.scope=f.scope AND a.id=f.artifact JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original' JOIN part p ON p.scope=a.scope AND p.artifact=a.id AND p.key=f.part WHERE search_fts MATCH ? AND a.scope=? AND a.ord<=? AND p.fidelity IN ('source_text','structured') ORDER BY bm25(search_fts),a.occurred_us DESC,a.ord DESC LIMIT 64;
+SELECT a.ord,a.id,a.kind,a.source,a.representation,a.occurred_us,a.recorded_us,r.resource_id,f.part
+FROM search_fts f JOIN artifact a ON a.scope=f.scope AND a.id=f.artifact
+JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
+JOIN part p ON p.scope=a.scope AND p.artifact=a.id AND p.key=f.part
+JOIN retention_entry t ON t.scope=a.scope AND t.artifact=a.id
+WHERE search_fts MATCH ?1 AND a.scope=?2 AND a.ord<=?3 AND p.fidelity IN ('source_text','structured')
+AND (a.source,a.representation) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?4))
+AND (t.expires_us IS NULL OR t.pinned=1 OR t.expires_us>?5)
+ORDER BY bm25(search_fts),a.occurred_us DESC,a.ord DESC,f.part LIMIT 65;
 -- index_fields
 INSERT INTO search_fts(scope,artifact,part,body) VALUES(?,?,'fields',?);
 -- task_selected_revision

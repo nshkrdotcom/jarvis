@@ -562,8 +562,7 @@ defmodule Jarvis.ProfileGate do
       if key do
         Enum.filter(Journal.streams(p), fn {stream, p} ->
           p.representation == "editor.text" and
-            match?(%{owner_display: true, retain: true}, grants[stream]) and
-            SourceItem.allowed?(p, "owner_display")
+            Evidence.stream_allowed?(p, grants[stream], "owner_display")
         end)
       else
         []

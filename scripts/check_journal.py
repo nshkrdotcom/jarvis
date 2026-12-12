@@ -281,7 +281,11 @@ def pipeline(path):
         run(db, "memory_applied", "A", "bank", 1, "op")
         run(db, "memory_ready", "A", "bank")
         assert run(db, "memory_candidate", "A", "bank", "doc", 4) == [("t",)]
-        assert run(db, "answer_candidates", '"abc"', "A", 4)[0][1] == "x"
+        lanes = '[["S","editor.text"]]'
+        assert not run(db, "answer_candidates", '"abc"', "A", 4, lanes, 111)
+        assert not run(db, "answer_candidates", '"abc"', "A", 4, lanes, None)
+        assert not run(db, "answer_candidates", '"abc"', "A", 4, '[]', 110)
+        assert run(db, "answer_candidates", '"abc"', "A", 4, lanes, 110)[0][1] == "x"
         run(db, "mode", "disarmed", 2)
         assert run(db, "restriction_fence", "A", "p", "store", "g") == [(2, 1)]
         assert run(db, "restriction_origins", "A", "x") == [("S", "d", 41, 41, None)]
@@ -312,7 +316,7 @@ def pipeline(path):
         assert not run(db, "restriction_fence", "A", "p", "store", "g")
         assert run(db, "restriction_fence", "A", "p", "store", "next") == [(3, 2)]
         assert not run(db, "memory_candidate", "A", "bank", "doc", 4)
-        assert not run(db, "answer_candidates", '"abc"', "A", 4)
+        assert not run(db, "answer_candidates", '"abc"', "A", 4, lanes, 110)
         assert not run(db, "task_current_rows", "A")
         assert run(db, "memory_counts", "A") == [("retiring", 1)]
         assert run(db, "working_head", "A")[0][:4] == (None, None, 0, 0)

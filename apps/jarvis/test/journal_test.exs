@@ -270,12 +270,35 @@ defmodule Jarvis.JournalTest do
       assert {:ok, [%{id: ^retained}]} = Journal.history(p)
     end
 
-    test "expiry drains in bounded batches before discovery can advance", %{
+    @tag extra_purposes: ["answer"]
+    test "expired matches cannot crowd the one live result out of ranked retrieval", %{
       journal: p,
       generation: gen
     } do
-      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
+      grants = %{p.stream => %{retain: true, owner_display: true, answer: true}}
 
+      for {range, previous, following} <- [{1..32, nil, "a"}, {33..64, "a", "b"}] do
+        items = Enum.map(range, &edit("r#{&1}", &1 + 1, "timeout=3"))
+        assert {:ok, _} = admit(p, gen, range.first, previous, following, items, 10)
+      end
+
+      assert {:ok, %{dispositions: [%{artifact: live}]}} =
+               admit(p, gen, 65, "b", "c", [edit("late", 1, "timeout=3")], 100)
+
+      due = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
+      assert {:ok, %{entries: [%{id: ^live}]}} = Query.answer(due, "A", grants, "timeout")
+
+      assert {:ok, %{entries: rows, lexical_coverage: :limited}} =
+               Query.answer(p, "A", grants, "timeout")
+
+      assert length(rows) == 8
+      uncertain = %{p | expiry_clock: fn _ -> {:error, :clock_uncertain} end}
+
+      assert {:ok, %{entries: [], lexical_coverage: :clock_uncertain}} =
+               Query.answer(uncertain, "A", grants, "timeout")
+    end
+
+    defp admit_timeline(p, gen) do
       for {range, previous, following} <- [
             {1..32, nil, "a"},
             {33..64, "a", "b"},
@@ -284,6 +307,49 @@ defmodule Jarvis.JournalTest do
         items = Enum.map(range, &edit("r#{&1}", &1, "timeout=3"))
         assert {:ok, _} = admit(p, gen, range.first, previous, following, items, 10)
       end
+    end
+
+    test "a timeline page samples expiry once and binds continuation to the actor and admission cut",
+         %{journal: p, generation: gen} do
+      grants = %{p.stream => %{retain: true, owner_display: true}}
+
+      admit_timeline(p, gen)
+
+      reader = self()
+
+      sampled = %{
+        p
+        | expiry_clock: fn _ ->
+            send(reader, :sample)
+            {:ok, 0}
+          end
+      }
+
+      request = %{actor: String.duplicate("a", 64), from_us: 0, until_us: 100, cursor: nil}
+
+      assert {:ok, %{entries: rows, next: cursor, cut: cut}} =
+               Query.timeline(sampled, "A", grants, request)
+
+      assert length(rows) == 64
+      assert_received :sample
+      refute_received :sample
+      assert {:ok, _} = admit(p, gen, 66, "c", "d", [edit("new", 1, "timeout=4")], 20)
+      next = %{request | cursor: cursor}
+
+      assert {:error, :invalid_cursor} =
+               Query.timeline(sampled, "A", grants, %{next | actor: String.duplicate("b", 64)})
+
+      assert {:ok, %{cut: ^cut, entries: [%{occurred_us: 1}], next: nil}} =
+               Query.timeline(sampled, "A", grants, next)
+    end
+
+    test "expiry drains in bounded batches before discovery can advance", %{
+      journal: p,
+      generation: gen
+    } do
+      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
+
+      admit_timeline(p, gen)
 
       due = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
       assert {:ok, %{expired: 64, expiry_pending: true}} = Context.discover(due, "A", grants, 99)

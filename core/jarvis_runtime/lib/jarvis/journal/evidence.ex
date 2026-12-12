@@ -61,16 +61,22 @@ defmodule Jarvis.Journal.Evidence do
       g = grants[stream]
 
       if matches_stream?(s, scope, src, source, representation, d, resource) and
-           Jarvis.Journal.Retention.visible?(p, scope, Enum.at(row, 1)) and
-           SourceItem.allowed?(d, purpose) and match?(%{retain: true}, g) and
-           grant?(g, purpose) and
-           (Map.get(p, :read_mode) != :saved or
-              (g[:saved_read] == true and SourceItem.allowed?(d, "saved_read"))) do
+           stream_allowed?(d, g, purpose) and
+           Jarvis.Journal.Retention.visible?(p, scope, Enum.at(row, 1)) do
         Journal.assert_read_stream!(d)
         {d, g}
       end
     end)
   end
+
+  def stream_allowed?(d, %{retain: true} = grant, purpose) do
+    grant?(grant, purpose) and SourceItem.allowed?(d, purpose) and
+      (purpose != "answer" or SourceItem.allowed?(d, "owner_display")) and
+      (d[:read_mode] != :saved or
+         (grant[:saved_read] == true and SourceItem.allowed?(d, "saved_read")))
+  end
+
+  def stream_allowed?(_, _, _), do: false
 
   defp grant?(g, "interpret"), do: g[:interpret_granted] == true or is_map(g[:interpret])
   defp grant?(g, "extract"), do: g[:extract] == true
