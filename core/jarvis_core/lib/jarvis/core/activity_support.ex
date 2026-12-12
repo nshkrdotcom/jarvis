@@ -62,6 +62,26 @@ defmodule Jarvis.Core.ActivitySupport do
 
   def valid_event?(_), do: false
 
+  @doc "Replace private target identifiers with request-local equality labels."
+  def model_rows(events) do
+    targets =
+      events
+      |> Enum.map(& &1.target)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> Enum.with_index(1)
+      |> Map.new(fn {id, n} -> {id, "t#{n}"} end)
+
+    Enum.map(events, fn e ->
+      %{
+        ref: e.ref,
+        role: Atom.to_string(e.role),
+        target: targets[e.target],
+        basis: if(e.basis == :observed, do: "observed", else: "inferred")
+      }
+    end)
+  end
+
   defp valid_basis?(:observed), do: true
   defp valid_basis?({:vision, ref}), do: Contract.id?(ref)
   defp valid_basis?(_), do: false

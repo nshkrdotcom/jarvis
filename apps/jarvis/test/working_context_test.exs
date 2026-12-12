@@ -202,6 +202,70 @@ defmodule Jarvis.WorkingContextTest do
              )
   end
 
+  test "opaque button interpretation accepts only independently supported current citations" do
+    alias Jarvis.Core.CognitiveProposal
+
+    entries =
+      for {role, n} <- Enum.with_index(~w(invoke blocker invoke queue_ack), 1) do
+        fields = %{
+          "window" => "private-window",
+          "role" => role,
+          "control" => "private-control",
+          "target" => "private-control",
+          "protected" => false
+        }
+
+        text = JSON.encode!(fields)
+
+        %{
+          id: "id#{n}",
+          ord: n,
+          occurred_us: n,
+          fields: fields,
+          bytes: text,
+          full_bytes: byte_size(text),
+          kind: "desktop.accessibility",
+          representation: "desktop.measured"
+        }
+      end
+
+    rows =
+      Enum.map(
+        entries,
+        &[&1.ord, &1.id, &1.kind, "native", &1.representation, &1.occurred_us, &1.ord, "window"]
+      )
+
+    measured = %{"coverage" => "observed_members", "features" => WorkingContext.features(rows)}
+
+    packet =
+      WorkingContext.packet("m", entries)
+      |> WorkingContext.with_tasks(Enum.map(entries, & &1.id), [])
+      |> WorkingContext.with_measurements(measured)
+
+    assert packet.model["purpose"] == "interpret_buttons"
+    refute JSON.encode!(packet.model) =~ "private-"
+    refute JSON.encode!(packet.model) =~ "retry"
+    answer = %{"retry" => ~w(e1 e2 e3), "queued" => ~w(e3 e4)}
+
+    assert {:ok, %{"changes" => [%{"value" => "retry"}, %{"field" => "activity"}]}} =
+             CognitiveProposal.validate(answer, packet)
+
+    assert {:ok, %{"changes" => []}} =
+             CognitiveProposal.validate(%{"retry" => [], "queued" => []}, packet)
+
+    for bad <- [
+          Map.put(answer, "completion", true),
+          %{answer | "queued" => ~w(e1 e4)},
+          %{answer | "retry" => ~w(e1 e2 e1)},
+          %{"changes" => [], "links" => [], "alternatives" => [], "questions" => []}
+        ] do
+      assert {:error, :unsupported_proposal} = CognitiveProposal.validate(bad, packet)
+    end
+
+    assert {:error, :unsupported_proposal} =
+             CognitiveProposal.validate(answer, %{packet | relations: []})
+  end
+
   test "diacritic folding returns exact original bytes" do
     bytes = String.duplicate("é ", 1200) <> "Café export"
 

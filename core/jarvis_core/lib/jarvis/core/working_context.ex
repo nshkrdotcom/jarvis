@@ -287,7 +287,8 @@ defmodule Jarvis.Core.WorkingContext do
       Map.get(measured, "coverage") == "observed_members" and
         length(events) == length(Map.get(features, "events", []))
 
-    activity = supported_activity(packet.refs, events, complete)
+    sequence = activity_events(packet.refs, events)
+    activity = if complete, do: supported_activity(sequence), else: []
 
     timeline = %{
       "events" => events,
@@ -296,7 +297,7 @@ defmodule Jarvis.Core.WorkingContext do
       "relations" => activity
     }
 
-    model = Map.put(packet.model, "measured_timeline", timeline)
+    model = measurement_model(packet, timeline, sequence)
 
     if byte_size(JSON.encode!(model)) <= @max_bytes - 128 do
       packet |> Map.put(:relations, activity) |> Map.put(:model, model)
@@ -307,42 +308,68 @@ defmodule Jarvis.Core.WorkingContext do
     end
   end
 
+  # Opaque controls support only narrow relations. Give the model all included
+  # rows in order, without private IDs, prior hypotheses or expected labels.
+  defp measurement_model(packet, timeline, sequence) do
+    if sequence != [] and Enum.all?(sequence, &opaque_button?(&1, packet.refs)) do
+      %{
+        "purpose" => "interpret_buttons",
+        "schema" => 1,
+        "events" => Jarvis.Core.ActivitySupport.model_rows(sequence),
+        "coverage" => packet.model["coverage"]
+      }
+    else
+      Map.put(packet.model, "measured_timeline", timeline)
+    end
+  end
+
   # Explicit source-provided operation identities are required. Unidentified
   # inputs, omissions, and gaps cannot establish a repeated operation.
-  defp supported_activity(refs, events, true) do
-    alias Jarvis.Core.ActivitySupport
+  defp opaque_button?(nil, _), do: false
+
+  defp opaque_button?(event, refs) do
+    entry = refs[event.ref]
+
+    entry.representation == "desktop.measured" and
+      Map.has_key?(entry.fields, "control") and map_size(entry.fields) == 5
+  end
+
+  defp activity_events(refs, events) do
     alias Jarvis.Core.ActivitySupport.Event
 
-    normalized =
-      Enum.map(events, fn %{"ref" => ref} ->
-        entry = refs[ref]
+    Enum.map(events, fn %{"ref" => ref} ->
+      entry = refs[ref]
 
-        case {entry.kind, Map.get(entry, :fields, %{})} do
-          {"desktop.accessibility",
-           %{"window" => window, "role" => role, "target" => target, "protected" => false}}
-          when role in ["invoke", "blocker", "queue_ack", "interaction"] ->
-            %Event{
-              ref: ref,
-              occurrence: entry.id,
-              context: {"retained", window, 1},
-              role:
-                Map.fetch!(
-                  %{
-                    "invoke" => :invoke,
-                    "blocker" => :blocker,
-                    "queue_ack" => :queue_ack,
-                    "interaction" => :interaction
-                  },
-                  role
-                ),
-              target: target,
-              basis: :observed
-            }
+      case {entry.kind, Map.get(entry, :fields, %{})} do
+        {"desktop.accessibility",
+         %{"window" => window, "role" => role, "target" => target, "protected" => false}}
+        when role in ["invoke", "blocker", "queue_ack", "interaction"] ->
+          %Event{
+            ref: ref,
+            occurrence: entry.id,
+            context: {"retained", window, 1},
+            role:
+              Map.fetch!(
+                %{
+                  "invoke" => :invoke,
+                  "blocker" => :blocker,
+                  "queue_ack" => :queue_ack,
+                  "interaction" => :interaction
+                },
+                role
+              ),
+            target: target,
+            basis: :observed
+          }
 
-          _ ->
-            nil
-        end
-      end)
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp supported_activity(normalized) do
+    alias Jarvis.Core.ActivitySupport
 
     # Do not bridge an unclassified observation. Keep the exact intervening
     # sequence visible to the same sufficiency predicate used for live activity.
@@ -357,8 +384,6 @@ defmodule Jarvis.Core.WorkingContext do
           do: %{"kind" => Atom.to_string(relation), "refs" => selected}
     end)
   end
-
-  defp supported_activity(_, _, _), do: []
 
   @doc "Exact non-content manifest of a frozen model decision."
   def input_manifest(packet, fingerprint, cutoff) do

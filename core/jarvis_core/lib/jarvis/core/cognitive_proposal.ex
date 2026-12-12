@@ -73,16 +73,74 @@ defmodule Jarvis.Core.CognitiveProposal do
       "additionalProperties" => false
     }
 
-  def validate(
-        %{
-          "changes" => changes,
-          "links" => links,
-          "alternatives" => alternatives,
-          "questions" => questions
-        } = value,
-        %{refs: refs} = packet
+  def button_schema(refs) do
+    object(%{"retry" => button_refs(refs, 3), "queued" => button_refs(refs, 2)})
+  end
+
+  defp button_refs(refs, count) do
+    %{
+      "oneOf" =>
+        for n <- [0, count] do
+          %{
+            "type" => "array",
+            "minItems" => n,
+            "maxItems" => n,
+            "items" => %{"type" => "string", "enum" => refs}
+          }
+        end
+    }
+  end
+
+  def validate(value, %{model: %{"purpose" => "interpret_buttons", "events" => events}} = packet) do
+    ordered = Enum.map(events, & &1.ref)
+    attempts = if List.last(events).role == "queue_ack", do: Enum.drop(ordered, -1), else: ordered
+
+    with %{"retry" => retry, "queued" => queued} when map_size(value) == 2 <- value,
+         true <- supported_button?(packet, "retry", retry, Enum.take(attempts, -3)),
+         true <- supported_button?(packet, "queued", queued, Enum.take(ordered, -2)) do
+      changes =
+        for {field, text, refs} <- [
+              {"stage", "retry", retry},
+              {"activity", "Control reported queued. Completion unknown.", queued}
+            ],
+            refs != [] do
+          %{
+            "field" => field,
+            "value" => text,
+            "refs" => refs,
+            "subject_ref" => "new1",
+            "confidence" => "medium",
+            "operation" => "assert"
+          }
+        end
+
+      validate_proposal(
+        %{"changes" => changes, "links" => [], "alternatives" => [], "questions" => []},
+        packet
       )
-      when map_size(value) == 4 do
+    else
+      _ -> {:error, :unsupported_proposal}
+    end
+  end
+
+  def validate(value, packet), do: validate_proposal(value, packet)
+
+  defp supported_button?(_, _, [], _), do: true
+
+  defp supported_button?(packet, kind, refs, expected) do
+    refs == expected and %{"kind" => kind, "refs" => refs} in packet.relations
+  end
+
+  defp validate_proposal(
+         %{
+           "changes" => changes,
+           "links" => links,
+           "alternatives" => alternatives,
+           "questions" => questions
+         } = value,
+         %{refs: refs} = packet
+       )
+       when map_size(value) == 4 do
     candidates = Map.get(packet, :candidates, %{})
     primary = Map.get(packet, :primary_refs, Map.keys(refs))
 
@@ -109,7 +167,7 @@ defmodule Jarvis.Core.CognitiveProposal do
     end
   end
 
-  def validate(_, _), do: {:error, :invalid_proposal}
+  defp validate_proposal(_, _), do: {:error, :invalid_proposal}
 
   defp change?(%{"operation" => "assert", "field" => field, "value" => value} = item, c)
        when map_size(item) == 6 do

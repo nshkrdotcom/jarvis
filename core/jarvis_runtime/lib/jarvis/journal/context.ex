@@ -136,7 +136,10 @@ defmodule Jarvis.Journal.Context do
           "features" => WorkingContext.features(feature_rows)
         })
 
-      eligible = descriptor(p, scope, row, grants, "interpret") != nil
+      # Recorder state is coverage metadata, never a task or an objective.
+      eligible =
+        Enum.at(row, 2) != "desktop.lifecycle" and
+          descriptor(p, scope, row, grants, "interpret") != nil
 
       manifest =
         derived(p.db, scope, "context.measured", "derived", occurred, recorded, measured, [
