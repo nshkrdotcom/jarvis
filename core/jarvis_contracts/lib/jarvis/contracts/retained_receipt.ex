@@ -17,10 +17,13 @@ defmodule Jarvis.Contracts.RetainedReceipt do
           frontier_checkpoint: checkpoint
         } = receipt,
         %{first: first, last: last, following: following, items: items},
-        cursor
+        %{next_seq: position, checkpoint: _} = cursor
       )
-      when is_integer(next) and next > last and next >= cursor.next_seq and
-             is_binary(checkpoint) and byte_size(checkpoint) <= 4096 do
+      when is_integer(first) and first > 0 and is_integer(last) and last >= first and
+             is_integer(position) and position >= first and is_integer(next) and next > last and
+             next >= position and next <= 9_223_372_036_854_775_807 and
+             is_binary(checkpoint) and byte_size(checkpoint) <= 4096 and
+             is_list(items) and length(items) in 1..32 do
     if consistent?(receipt, following, cursor) and covers?(receipt, items) do
       {:ok, %{cursor | next_seq: next, checkpoint: checkpoint}}
     else
@@ -54,7 +57,8 @@ defmodule Jarvis.Contracts.RetainedReceipt do
          [%Gap{reason: reason, count: count} | items],
          [%{seq: seq, end_seq: last, status: :gap, artifact: nil, reason: reason} | rows],
          seq
-       ) do
+       )
+       when is_nil(count) or (is_integer(count) and count > 0) do
     if last == seq + (count || 1) - 1, do: positions(items, rows, last + 1)
   end
 

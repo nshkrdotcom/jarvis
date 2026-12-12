@@ -397,6 +397,19 @@ defmodule Jarvis.JournalTest do
       assert {:ok, %{next_seq: 5, checkpoint: "d"}} =
                RetainedReceipt.advance(retired, page, cursor)
 
+      # A retired range can cover replay, but cannot jump over an unsubmitted page.
+      assert {:error, :receipt_conflict} =
+               RetainedReceipt.advance(
+                 %{retired | first_seq: 2, end_seq: 2},
+                 %{page | first: 2, last: 2},
+                 cursor
+               )
+
+      assert {:error, :receipt_conflict} = RetainedReceipt.advance(retired, page, %{})
+
+      assert {:error, :receipt_conflict} =
+               RetainedReceipt.advance(retired, %{page | items: []}, cursor)
+
       assert {:error, :receipt_conflict} =
                RetainedReceipt.advance(%{retired | retirement: nil}, page, cursor)
 
