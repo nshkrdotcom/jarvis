@@ -134,30 +134,6 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
-  defp question_provider(p, scope, op, fp, permit, capacity, :issued) do
-    with true <- permit.(), :ok <- capacity.(:issued) do
-      case issue_question(p, scope, op, fp) do
-        {:ok, :ok} ->
-          confirm_provider_issue(permit, p, scope, op, fp, capacity)
-
-        _ ->
-          capacity.(:returned)
-          {:error, :issue_unavailable}
-      end
-    else
-      _ -> {:error, :denied}
-    end
-  end
-
-  defp question_provider(p, _scope, op, fp, _permit, capacity, :returned) do
-    case transaction(p.db, fn -> write(p.db, "model_return", [op, fp]) end) do
-      {:ok, :ok} -> capacity.(:returned)
-      _ -> {:error, :settlement_unavailable}
-    end
-  end
-
-  defp question_provider(_, _, _, _, _, capacity, :uncertain), do: capacity.(:uncertain)
-
   defp semantic_entries(p, scope, grants, cut, terms, groups) do
     Enum.flat_map(Enum.take(groups, 32), fn
       {generation, documents} when is_list(documents) and length(documents) in 1..16 ->
@@ -284,12 +260,14 @@ defmodule Jarvis.Journal.Query do
       {:ok, packet} ->
         if permit.() and capacity.(:acquire) == :ok do
           try do
-            operation = id()
-            fingerprint = route_fingerprint(packet.route)
-
-            observe = fn phase ->
-              question_provider(p, scope, operation, fingerprint, permit, capacity, phase)
-            end
+            observe =
+              Jarvis.ModelExecution.transient(
+                p,
+                scope,
+                route_fingerprint(packet.route),
+                permit,
+                capacity
+              )
 
             result = Jarvis.Cognition.synthesize(packet.route, packet, permit, observe)
 
@@ -336,16 +314,6 @@ defmodule Jarvis.Journal.Query do
       _ ->
         refreshed_answer(p, scope, grants, question, permit, :no_eligible_route)
     end
-  end
-
-  defp confirm_provider_issue(permit, p, scope, op, fp, capacity) do
-    if permit.(),
-      do: :ok,
-      else:
-        (
-          question_provider(p, scope, op, fp, permit, capacity, :returned)
-          {:error, :denied}
-        )
   end
 
   defp rank_semantic_entries(selected, p, scope, cut, grants, terms) do
@@ -435,13 +403,6 @@ defmodule Jarvis.Journal.Query do
           "text" => e.bytes,
           "occurred_us" => e.occurred_us
         }
-  end
-
-  defp issue_question(p, scope, op, fp) do
-    Jarvis.Journal.Budget.routine(p, fn ->
-      fence!(p, scope)
-      write(p.db, "model_issue", [op, fp, System.system_time(:microsecond)])
-    end)
   end
 
   defp semantic_candidate(p, scope, generation, doc, cut, grants) do

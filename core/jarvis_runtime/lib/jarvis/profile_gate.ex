@@ -965,6 +965,7 @@ defmodule Jarvis.ProfileGate do
       when route.destination == dest and route.client.model == model ->
         gate = self()
         epoch = elem(s.binding, 1)
+        journal = s.journal
         handle = entry.handle
 
         binding = s.binding
@@ -973,7 +974,7 @@ defmodule Jarvis.ProfileGate do
         run = fn ->
           receive do
             {:run, ^start} ->
-              interpret(gate, stream, handle, route, events, {scope, epoch}, binding)
+              interpret(gate, stream, handle, route, events, {scope, epoch}, binding, journal)
           after
             1_000 -> :ok
           end
@@ -992,15 +993,26 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp interpret(gate, stream, handle, route, events, {scope, epoch}, binding) do
+  defp interpret(gate, stream, handle, route, events, {scope, epoch}, binding, journal) do
     Process.flag(:sensitive, true)
 
-    with :ok <- GenServer.call(gate, {:interpret, stream, handle}) do
+    permit = fn -> GenServer.call(gate, {:interpret, stream, handle}) == :ok end
+
+    if permit.() do
       started = now()
 
-      observe = fn phase ->
+      capacity = fn phase ->
         GenServer.call(gate, {:live_provider, stream, handle, binding, phase})
       end
+
+      observe =
+        Jarvis.ModelExecution.transient(
+          journal,
+          scope,
+          Evidence.route_fingerprint(route),
+          permit,
+          capacity
+        )
 
       value = classify(route, events, scope, epoch, observe)
       outcome = GenServer.call(gate, {:settle, stream, handle, value})

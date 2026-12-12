@@ -198,6 +198,65 @@ defmodule Jarvis.JournalTest do
       %{journal: a, generation: gen, db_path: file, baseline: baseline}
     end
 
+    test "a live call interrupted after issue keeps the model blocked across reopen", %{
+      journal: p,
+      db_path: path
+    } do
+      parent = self()
+
+      {worker, monitor} =
+        spawn_monitor(fn ->
+          observe =
+            Jarvis.ModelExecution.transient(p, "A", "local", fn -> true end, fn _ -> :ok end)
+
+          :ok = observe.(:issued)
+          send(parent, :issued)
+          exit(:interrupted)
+        end)
+
+      assert_receive :issued, 2000
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :interrupted}
+      assert Journal.execution_uncertainty(p)
+      stop_supervised!(Database)
+      assert {:ok, reopened} = Journal.boot(%{p | db: open_database(path)})
+      assert Journal.execution_uncertainty(reopened)
+    end
+
+    test "a confirmed return can settle after disarm but a different operation cannot", %{
+      journal: p,
+      generation: gen
+    } do
+      alias Jarvis.ModelExecution
+      permit = fn -> true end
+      capacity = fn _ -> :ok end
+      first = ModelExecution.transient(p, "A", "local", permit, capacity)
+      other = ModelExecution.transient(p, "A", "local", permit, capacity)
+      assert :ok = first.(:issued)
+      assert :ok = first.(:uncertain)
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
+      assert {:error, :settlement_unavailable} = other.(:returned)
+      assert Journal.execution_uncertainty(p)
+      assert :ok = first.(:returned)
+      refute Journal.execution_uncertainty(p)
+      assert {:error, :issue_unavailable} = other.(:issued)
+    end
+
+    test "lost permission during issue cancels the durable fence before sending", %{journal: p} do
+      parent = self()
+
+      capacity = fn phase ->
+        send(parent, phase)
+        :ok
+      end
+
+      permit = fn -> not Journal.execution_uncertainty(p) end
+      observe = Jarvis.ModelExecution.transient(p, "A", "local", permit, capacity)
+      assert {:error, :denied} = observe.(:issued)
+      assert_received :issued
+      assert_received :returned
+      refute Journal.execution_uncertainty(p)
+    end
+
     test "an expiry approval binds the stopped snapshot even when due totals match", %{
       journal: p,
       generation: gen

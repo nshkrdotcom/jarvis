@@ -119,31 +119,31 @@ defmodule Jarvis.Journal.Interpretation do
 
   # Issue is fenced; returned/uncertain are settlement metadata and may be
   # recorded after local revocation. They contain no provider response content.
-  def provider_phase(p, job, phase) do
+  def provider_phase(p, job, :issued) do
+    Jarvis.Journal.Budget.routine(p, fn ->
+      fence!(p, job.scope)
+      write(p.db, "issue_attempt", [job.scope, job.work, job.attempt])
+      Jarvis.ModelExecution.issue!(p.db, job.attempt, job.fingerprint)
+    end)
+  end
+
+  def provider_phase(p, job, :returned) do
     transaction(p.db, fn ->
-      args = [job.scope, job.work, job.attempt]
+      Jarvis.ModelExecution.return!(p.db, job.attempt, job.fingerprint)
+      # A concurrent restriction may already have withdrawn the content.
+      query(p.db, "provider_returned", [job.scope, job.work, job.attempt])
+      :ok
+    end)
+  end
 
-      case phase do
-        :issued ->
-          fence!(p, job.scope)
-          write(p.db, "issue_attempt", args)
-
-          write(p.db, "model_issue", [
-            job.attempt,
-            job.fingerprint,
-            System.system_time(:microsecond)
-          ])
-
-        :returned ->
-          write(p.db, "model_return", [job.attempt, job.fingerprint])
-          # A concurrent restriction may have withdrawn the work. The physical
-          # return remains valid independently of that lineage.
-          query(p.db, "provider_returned", args)
-          :ok
-
-        :uncertain ->
-          write(p.db, "provider_uncertain", [System.system_time(:microsecond) | args])
-      end
+  def provider_phase(p, job, :uncertain) do
+    transaction(p.db, fn ->
+      write(p.db, "provider_uncertain", [
+        System.system_time(:microsecond),
+        job.scope,
+        job.work,
+        job.attempt
+      ])
     end)
   end
 

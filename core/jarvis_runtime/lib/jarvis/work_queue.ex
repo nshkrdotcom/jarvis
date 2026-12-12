@@ -122,7 +122,13 @@ defmodule Jarvis.WorkQueue do
          ) do
       {:ok, %{packet: _} = job} ->
         permit = fn -> GenServer.call(gate, {:work_permit, cap, :interpret, c.binding}) == :ok end
-        observe = fn phase -> provider(c, gate, cap, job, phase) end
+
+        capacity = fn phase ->
+          GenServer.call(gate, {:work_provider, cap, :interpret, c.binding, phase})
+        end
+
+        persist = fn phase -> Interpretation.provider_phase(c.journal, job, phase) end
+        observe = Jarvis.ModelExecution.observer(permit, capacity, persist)
         result = Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
 
         settle_interpretation(permit, c, job, result)
@@ -175,29 +181,6 @@ defmodule Jarvis.WorkQueue do
     end
   end
 
-  defp provider(c, gate, cap, job, :issued) do
-    # Reserve the physical lane before the durable issue. If issue or the
-    # final permit fails, no provider call takes place and we can release it.
-    with :ok <- GenServer.call(gate, {:work_provider, cap, :interpret, c.binding, :issued}) do
-      case Interpretation.provider_phase(c.journal, job, :issued) do
-        {:ok, :ok} ->
-          confirm_issue(gate, cap, c, job)
-
-        _ ->
-          GenServer.call(gate, {:work_provider, cap, :interpret, c.binding, :returned})
-          {:error, :issue_unavailable}
-      end
-    end
-  end
-
-  defp provider(c, gate, cap, job, phase) when phase in [:returned, :uncertain] do
-    # Persist the transport result before releasing physical capacity.
-    case Interpretation.provider_phase(c.journal, job, phase) do
-      {:ok, :ok} -> GenServer.call(gate, {:work_provider, cap, :interpret, c.binding, phase})
-      _ -> {:error, :settlement_unavailable}
-    end
-  end
-
   defp settle(permit, run, remaining) do
     if permit.() do
       case run.() do
@@ -244,15 +227,6 @@ defmodule Jarvis.WorkQueue do
 
       _ ->
         {:snooze, 5}
-    end
-  end
-
-  defp confirm_issue(gate, cap, c, job) do
-    if GenServer.call(gate, {:work_permit, cap, :interpret, c.binding}) == :ok do
-      :ok
-    else
-      provider(c, gate, cap, job, :returned)
-      {:error, :denied}
     end
   end
 end
