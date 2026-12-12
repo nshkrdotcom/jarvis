@@ -4,6 +4,14 @@ defmodule Jarvis.Journal.Memory do
   alias Jarvis.Journal.{Budget, Evidence, Query, Retention}
   @max_segments 32
 
+  def selectable?(%{"field" => "resource", "basis" => "owner_declared", "support" => [_]}),
+    do: true
+
+  def selectable?(%{"field" => field, "support" => [_ | _]}),
+    do: field in ~w(objective blocker activity significance disposition)
+
+  def selectable?(_), do: false
+
   # Select an exact supported claim, not the complete transient task body.
   # A finite input remains finite. Projection cannot extend its lifetime.
   def select(p, scope, grants, task, revision, claim, recorded) do
@@ -13,9 +21,6 @@ defmodule Jarvis.Journal.Memory do
       Budget.routine(p, fn ->
         Evidence.fence!(p, scope)
         field = selected_field(p.db, scope, task, revision, claim)
-
-        unless field in ~w(objective blocker activity significance disposition),
-          do: fail(:ineligible_knowledge)
 
         unless Evidence.authorized?(p, scope, revision, grants, "owner_display") and
                  Evidence.authorized?(p, scope, claim, grants, "project"),
@@ -30,12 +35,10 @@ defmodule Jarvis.Journal.Memory do
           old ->
             withdraw_selection(old, p, scope, selection)
 
-            %{bytes: bytes} = Evidence.verified_part(p.db, scope, claim, "body")
             [[next]] = query(p.db, "memory_next_revision", [scope, selection])
             originals = query(p.db, "lineage_originals", [scope, claim, scope, scope])
 
-            durable =
-              durable_originals?(originals, p, scope)
+            durable = durable_originals?(originals, p, scope)
 
             id =
               Evidence.derived(
@@ -52,7 +55,7 @@ defmodule Jarvis.Journal.Memory do
                   "field" => field,
                   "basis" => "owner_selected",
                   "lifetime" => if(durable, do: "durable_support", else: "finite_support"),
-                  "knowledge" => JSON.decode!(bytes)
+                  "knowledge" => selected_knowledge!(p.db, scope, claim)
                 },
                 [claim]
               )
@@ -66,6 +69,24 @@ defmodule Jarvis.Journal.Memory do
     if match?({:ok, _}, result), do: Jarvis.WorkQueue.notify(p, scope)
     result
   end
+
+  defp selected_knowledge!(db, scope, id) do
+    %{bytes: bytes} = Evidence.verified_part(db, scope, id, "body")
+    knowledge = JSON.decode!(bytes)
+    unless selectable?(knowledge), do: fail(:ineligible_knowledge)
+    projection(db, scope, knowledge)
+  end
+
+  defp projection(db, scope, %{"field" => "resource", "support" => [support]} = claim) do
+    %{"original" => id, "part" => part, "extent" => extent} = support
+
+    case Evidence.verified_excerpt(db, scope, id, part, extent) do
+      %{bytes: passage} when byte_size(passage) <= 2048 -> Map.put(claim, "passage", passage)
+      _ -> fail(:integrity)
+    end
+  end
+
+  defp projection(_, _, claim), do: claim
 
   defp selected_field(db, scope, task, revision, claim) do
     unless match?([[_, ^revision]], query(db, "task_selected_revision", [scope, task])),

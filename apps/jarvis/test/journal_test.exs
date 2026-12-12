@@ -858,6 +858,13 @@ defmodule Jarvis.JournalTest do
 
       assert {:error, :stale_revision} = Memory.select(p, "A", grants, task, revision, claim, 31)
       assert {:error, :stale_claim} = Memory.select(p, "A", grants, task, corrected, claim, 32)
+
+      assert {:ok, %{claims: [%{artifact: declaration}]}} =
+               Tasks.resume(p, "A", grants, task, 999, 32)
+
+      assert {:error, :ineligible_knowledge} =
+               Memory.select(p, "A", grants, task, corrected, declaration, 33)
+
       assert {:ok, :withdrawn} = Memory.settle(p, grants, job, :verified)
 
       assert {:ok, %{action: :retire, generation: bank} = retirement} =
@@ -869,7 +876,7 @@ defmodule Jarvis.JournalTest do
       assert {:ok, :idle} = Memory.prepare(p, "A", grants, config)
     end
 
-    @tag extra_purposes: ["answer"]
+    @tag extra_purposes: ["answer", "project"]
     test "owner resource links bind an authorized excerpt at the exact revision", %{
       journal: p,
       generation: generation
@@ -925,6 +932,15 @@ defmodule Jarvis.JournalTest do
       assert linked.guidance == :review_resource
       assert [%{id: ^second, bytes: "check queue", extent: [0, 11]}] = resource.excerpts
       refute inspect(linked) =~ "private"
+
+      alias Jarvis.Journal.Memory
+      assert {:error, :denied} = Memory.select(p, "A", grants, task, next, resource.artifact, 31)
+      approved = put_in(grants, [p.stream, :project], true)
+      assert {:ok, _} = Memory.select(p, "A", approved, task, next, resource.artifact, 32)
+      route = %{fingerprint: "local"}
+      assert {:ok, %{action: :retain} = job} = Memory.prepare(p, "A", approved, route)
+      assert %{"knowledge" => %{"passage" => "check queue"}} = JSON.decode!(job.content)
+      refute job.content =~ "private"
       {restricted, _} = restrict_and_rearm(p, generation, second)
 
       assert {:ok, %{revision: ^rev, originals: [%{id: ^first}]}} =
