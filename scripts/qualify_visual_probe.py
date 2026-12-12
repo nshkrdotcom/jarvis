@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --no-project --isolated --offline --python 3.12.15
 """Probe installed local vision on generated panels only; never read user images."""
 import json
 import os

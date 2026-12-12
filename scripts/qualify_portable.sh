@@ -108,7 +108,7 @@ sha256sum mix.lock apps/jarvis/mix.lock tools/maintainer/mix.lock > "$RUN/locks.
 # Verify the selected model is installed on the expected loopback endpoint.
 curl --noproxy '*' -fsS --max-time 5 \
   http://127.0.0.1:11434/api/tags > "$RUN/models.json"
-python3 - <<'PY'
+uv run --no-project --isolated --offline --python 3.12.15 - <<'PY'
 import json
 import os
 from pathlib import Path
@@ -215,7 +215,7 @@ gate hex bash -euo pipefail -c '
 '
 fi
 
-gate visual-boundary python3 scripts/qualify_visual_probe.py "$RUN"
+gate visual-boundary uv run --no-project --isolated --offline --python 3.12.15 scripts/qualify_visual_probe.py "$RUN"
 sha256sum -c "$RUN/locks.sha256"
 sha256sum -c "$RUN/consumer-lock.sha256"
 git diff --check

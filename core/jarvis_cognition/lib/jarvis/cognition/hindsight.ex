@@ -3,6 +3,7 @@ defmodule Jarvis.Cognition.Hindsight do
   @base "http://127.0.0.1:8888"
   @banks "/v1/default/banks"
   @max 262_144
+  @schema_limit 1_048_576
 
   def execute(key, config, job) do
     with true <- byte_size(key) in 32..256 and Regex.match?(~r/\A[A-Za-z0-9_.-]+\z/, key),
@@ -33,6 +34,7 @@ defmodule Jarvis.Cognition.Hindsight do
          true <-
            Enum.all?(
              [
+               @banks,
                "/v1/default/banks/{bank_id}",
                "/v1/default/banks/{bank_id}/memories",
                "/v1/default/banks/{bank_id}/operations/{operation_id}",
@@ -88,9 +90,8 @@ defmodule Jarvis.Cognition.Hindsight do
     root = bank_path(bank)
 
     with {:ok, status, _} when status in [200, 204, 404] <- request.(:delete, root, nil),
-         {:ok, 200, list} when is_list(list) <- object(request.(:get, @banks, nil)),
-         true <- Enum.all?(list, &match?(%{"bank_id" => id} when is_binary(id), &1)),
-         false <- Enum.any?(list, &(&1["bank_id"] == bank)) do
+         {:ok, 200, %{"banks" => [], "total" => 0, "offset" => 0}} <-
+           object(request.(:get, @banks <> "?q=" <> bank, nil)) do
       :deleted
     else
       _ -> :unknown
@@ -102,12 +103,13 @@ defmodule Jarvis.Cognition.Hindsight do
       {:ok, 404, _} ->
         :missing
 
-      {:ok, 200, %{"operation_id" => ^op, "bank_id" => ^bank, "status" => status} = row} ->
-        if Map.get(row, "child_operations", []) == [] do
-          poll_outcome(status)
-        else
-          :conflict
-        end
+      {:ok, 200, %{"operation_id" => ^op, "status" => status} = row} ->
+        if Map.get(row, "bank_id", bank) == bank,
+          do: operation_outcome(status, row["child_operations"], op),
+          else: :conflict
+
+      {:ok, 200, %{"operation_id" => _}} ->
+        :conflict
 
       {:ok, 409, _} ->
         :conflict
@@ -117,13 +119,45 @@ defmodule Jarvis.Cognition.Hindsight do
     end
   end
 
+  defp operation_outcome(status, children, _) when children in [nil, []],
+    do: poll_outcome(status)
+
+  # Hindsight 1.3.2 creates a parent even for a single submitted item.
+  defp operation_outcome(
+         status,
+         [
+           %{
+             "operation_id" => child,
+             "items_count" => 1,
+             "sub_batch_index" => 1,
+             "status" => child_status
+           }
+         ],
+         op
+       ) do
+    case {uuid?(child) and child != op, poll_outcome(status), poll_outcome(child_status)} do
+      {true, :completed, :completed} ->
+        :completed
+
+      {true, parent, sub}
+      when parent in [:pending, :completed] and sub in [:pending, :completed] ->
+        :pending
+
+      _ ->
+        :conflict
+    end
+  end
+
+  defp operation_outcome(_, _, _), do: :conflict
+
   defp verify_document(request, root, job) do
     case object(request.(:get, root <> "/documents/" <> job.document, nil)) do
-      {:ok, 200, %{"id" => id, "bank_id" => bank, "original_text" => text}}
+      {:ok, 200, %{"id" => id, "bank_id" => bank, "original_text" => text} = document}
       when id == job.document and bank == job.generation and text == job.content ->
-        if Base.encode16(:crypto.hash(:sha256, text), case: :lower) == job.digest,
-          do: :verified,
-          else: :conflict
+        if Base.encode16(:crypto.hash(:sha256, text), case: :lower) == job.digest and
+             valid_metadata?(document["document_metadata"], job.digest),
+           do: :verified,
+           else: :conflict
 
       {:ok, 200, _} ->
         :conflict
@@ -132,6 +166,10 @@ defmodule Jarvis.Cognition.Hindsight do
         :unknown
     end
   end
+
+  defp valid_metadata?(nil, _), do: true
+  defp valid_metadata?(%{"digest" => digest, "manifest_version" => "1"}, digest), do: true
+  defp valid_metadata?(_, _), do: false
 
   # Return candidate document identities only; any incomplete attribution
   # means this result supplies no evidence. Local generation/cut checks follow.
@@ -147,24 +185,41 @@ defmodule Jarvis.Cognition.Hindsight do
     }
 
     case object(request.(:post, bank_path(generation) <> "/memories/recall", body)) do
-      {:ok, 200, %{"results" => rows}} when is_list(rows) and length(rows) <= 64 ->
-        {:ok,
-         Enum.flat_map(rows, fn
-           %{"document_id" => doc, "source_facts" => []} ->
-             if identifier?(doc, "d-"), do: [[doc]], else: []
-
-           %{"source_facts" => facts} when is_list(facts) and length(facts) in 1..16 ->
-             docs = Enum.map(facts, & &1["document_id"])
-             if Enum.all?(docs, &identifier?(&1, "d-")), do: [Enum.uniq(docs)], else: []
-
-           _ ->
-             []
-         end)}
+      {:ok, 200, %{"results" => rows} = response} when is_list(rows) and length(rows) <= 64 ->
+        facts = response["source_facts"]
+        groups = Enum.map(rows, &documents(&1, facts))
+        partial = response["source_facts_truncated"] == true or nil in groups
+        {:ok, Enum.reject(groups, &is_nil/1), if(partial, do: :partial, else: :available)}
 
       _ ->
         {:error, :unattributed}
     end
   end
+
+  defp documents(%{"source_fact_ids" => ids}, facts)
+       when is_list(ids) and length(ids) in 1..16 and is_map(facts) do
+    docs =
+      Enum.map(ids, fn id ->
+        case Map.get(facts, id) do
+          %{"id" => ^id} = fact when is_binary(id) and id != "" -> direct_document(fact)
+          _ -> nil
+        end
+      end)
+
+    unless nil in docs, do: Enum.uniq(docs)
+  end
+
+  defp documents(row, _) do
+    if doc = direct_document(row), do: [doc]
+  end
+
+  defp direct_document(%{"document_id" => doc} = row) do
+    if row["type"] != "observation" and row["source_fact_ids"] in [nil, []] and
+         identifier?(doc, "d-"),
+       do: doc
+  end
+
+  defp direct_document(_), do: nil
 
   defp object({:ok, code, bytes}) when is_binary(bytes) do
     case JSON.decode(bytes) do
@@ -194,7 +249,9 @@ defmodule Jarvis.Cognition.Hindsight do
         )
 
   defp request(key, method, path, body) do
-    # No redirects, retries, arbitrary origins or unbounded decoded bodies.
+    # The pinned schema is larger than a normal result. Keep evidence bounded separately.
+    limit = if path == "/openapi.json", do: @schema_limit, else: @max
+
     opts = [
       method: method,
       url: @base <> path,
@@ -204,13 +261,13 @@ defmodule Jarvis.Cognition.Hindsight do
       decode_body: false,
       receive_timeout: 2_000,
       connect_options: [timeout: 500],
-      into: &bounded/2
+      into: &bounded(&1, &2, limit)
     ]
 
     opts = if is_nil(body), do: opts, else: Keyword.put(opts, :json, body)
 
     case Req.request(opts) do
-      {:ok, %{status: code, body: bytes}} when is_binary(bytes) and byte_size(bytes) <= @max ->
+      {:ok, %{status: code, body: bytes}} when is_binary(bytes) and byte_size(bytes) <= limit ->
         {:ok, code, bytes}
 
       _ ->
@@ -218,10 +275,10 @@ defmodule Jarvis.Cognition.Hindsight do
     end
   end
 
-  defp bounded({:data, chunk}, {request, response}) do
+  defp bounded({:data, chunk}, {request, response}, limit) do
     bytes = if is_binary(response.body), do: response.body, else: <<>>
 
-    if byte_size(bytes) + byte_size(chunk) <= @max do
+    if byte_size(bytes) + byte_size(chunk) <= limit do
       {:cont, {request, %{response | body: bytes <> chunk}}}
     else
       {:halt, {request, %{response | body: :limit}}}
@@ -237,9 +294,11 @@ defmodule Jarvis.Cognition.Hindsight do
       {:ok, code,
        %{"success" => true, "bank_id" => ^bank, "items_count" => 1, "operation_id" => ^op}}
       when code in [200, 202] ->
-        if poll(request, root, bank, op) == :completed,
-          do: verify_document(request, root, job),
-          else: :pending
+        case poll(request, root, bank, op) do
+          :completed -> verify_document(request, root, job)
+          :missing -> :unknown
+          outcome -> outcome
+        end
 
       {:ok, 409, _} ->
         :conflict
@@ -251,6 +310,7 @@ defmodule Jarvis.Cognition.Hindsight do
 
   defp poll_outcome(status) do
     case status do
+      "not_found" -> :missing
       "completed" -> :completed
       s when s in ["pending", "processing"] -> :pending
       _ -> :conflict

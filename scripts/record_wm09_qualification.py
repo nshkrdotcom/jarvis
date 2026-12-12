@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --no-project --isolated --offline --python 3.12.15
 """Record the actual WM-09 portable gates. Does not run tests or commit."""
 import json
 import re

@@ -286,20 +286,16 @@ defmodule Jarvis.Journal.Memory do
   end
 
   defp recall_generation(allowed, config, g, question, acc, queried, state) do
-    if allowed.() do
-      case config.adapter.execute(Map.put(config, :permit, allowed), %{
-             action: :recall,
-             generation: g,
-             question: question
-           }) do
-        {:ok, groups} when is_list(groups) ->
-          {acc ++ Enum.map(Enum.take(groups, 4), &{g, &1}), queried + 1, state}
+    job = %{action: :recall, generation: g, question: question}
 
-        _ ->
-          {acc, queried + 1, :partial}
-      end
+    with true <- allowed.(),
+         {:ok, groups, coverage} when is_list(groups) and coverage in [:available, :partial] <-
+           config.adapter.execute(Map.put(config, :permit, allowed), job) do
+      status = if coverage == :partial or length(groups) > 4, do: :partial, else: state
+      {acc ++ Enum.map(Enum.take(groups, 4), &{g, &1}), queried + 1, status}
     else
-      {acc, queried, :partial}
+      false -> {acc, queried, :partial}
+      _ -> {acc, queried + 1, :partial}
     end
   end
 

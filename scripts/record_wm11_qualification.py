@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --no-project --isolated --offline --python 3.12.15
 """Record measured WM-11 gates and the distinct synthetic vision outcome."""
 import json
 import re

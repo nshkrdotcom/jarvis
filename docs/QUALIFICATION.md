@@ -1,5 +1,51 @@
 # Qualification
 
+## Python and Hindsight environment
+
+Use uv for every Python invocation. The reference tools are uv 0.13.5 and uv-managed CPython 3.12.15. If that interpreter is absent, provision it with `uv python install 3.12.15`. The SQL and historical evidence scripts require only the standard library. Run `uv run --no-project --isolated --offline --python 3.12.15 scripts/check_journal.py` from Jarvis. No system package changes or manual virtual environments are required.
+
+### Local Hindsight trial
+
+From a clean Windows x64 checkout with the Jarvis Mix dependencies available, run the following from the Jarvis root.
+
+```powershell
+uv run --locked --script scripts/qualify_hindsight.py
+```
+
+The launcher provisions the local service for the ExUnit case in `apps/jarvis/test/hindsight_test.exs` and invokes `mix test --warnings-as-errors test/hindsight_test.exs --only live`. All product assertions run in ExUnit. Append `--all` to the uv command for the entire Jarvis suite including other live and slow tests. Supply the disposable Git checkout prerequisites for that run. Ordinary `mix test` runs the fast cases without starting a service.
+
+For the full Windows run, first restore the checked-in Mix dependencies from `apps/jarvis` with `mix deps.get --check-locked`. In a fresh PowerShell 7 session at the Jarvis root with a private per-user temporary directory, prepare the other live Git case as follows.
+
+```powershell
+$fixture = [System.IO.Directory]::CreateTempSubdirectory("jarvis-qualification-")
+$env:JARVIS_SMOKE_GIT = (Get-Command git.exe).Source
+$env:JARVIS_SMOKE_PRIVATE_PARENT = $fixture.FullName
+$env:JARVIS_SMOKE_CHECKOUT = Join-Path $fixture.FullName "repo"
+git init --quiet $env:JARVIS_SMOKE_CHECKOUT
+git -C $env:JARVIS_SMOKE_CHECKOUT -c user.name=Fixture -c user.email=test@example.invalid commit --quiet --allow-empty -m Fixture
+uv run --locked --script scripts/qualify_hindsight.py --all
+```
+
+The Git fixture is disposable. After the run, verify the exact path printed by `$fixture.FullName` is the directory created above, then remove only that directory and close the temporary shell. The focused Hindsight command needs no Git fixture.
+
+The script lock pins Hindsight API Slim 1.3.2, pg0 0.18.1 and CPU ONNX dependencies. The checked-in lock was generated with `uv lock --script scripts/qualify_hindsight.py`. Only regenerate it during a reviewed dependency change. uv uses its own cache for the isolated interpreter environment. Hugging Face Hub caches the six tokenizer and quantized ONNX files for Xenova/all-MiniLM-L6-v2 revision 751bff37182d3f1213fa05d7196b954e230abad9. The initial run requires network access to those public package and model sources. Subsequent runs can reuse the caches.
+
+Require an existing local Ollama endpoint on 127.0.0.1 port 11434. The reference model is qwen3:14b, digest 6e23a45274aa3419b5d322185219cd5220a182bb78ff1aa6bd97040229fbaf97. Use `ollama list` to check the model. If preparing a new host, provision it explicitly with `ollama pull qwen3:14b` before the trial. A changed digest fails the preflight. The runner does not pull, replace or publish a model automatically. The pinned Windows service returns a 460125-byte OpenAPI response with SHA-256 3ff19f3dab856754119e0fce80584d5d8e084d0a5e45eb1154f2601e001d1484. The static documentation file has a different serialization. The API runs on loopback port 8888 with a one-run credential, synthetic inputs, CPU embeddings and reciprocal rank fusion. The local Ollama process owns model resource usage. Run this isolated from normal product activity.
+
+The runner uses a unique embedded PostgreSQL instance, closes the server and drops its own database on exit. uv, model and pg0 binary caches persist. No desktop profile, external LLM, installation or user work history is required. This checks the adapter and the service on a controlled task. The owner-visible two-session test and production deployment qualification remain separate.
+
+The question asks why invoice delivery stalled and which remedy worked. Jarvis first rejects any overlap using its literal excerpt matcher. It retains two synthetic Atlas export episodes, verifies operation and document identity, and waits up to 90 seconds for joint recall. Read the outcome as follows.
+
+- `joint_attribution` means one recalled result maps to both submitted documents.
+- `both_documents` means retrieval succeeded without evidence of joint attribution. It cannot qualify consolidation.
+- Missing evidence, mismatched model or contract, failed publication and unconfirmed bank deletion fail the command. Require the final database removal message and a zero exit.
+
+To verify fallback and correction against real SQLite without running a model, run `mix test test/hindsight_test.exs test/journal_test.exs --warnings-as-errors` in `apps/jarvis`. This uses recorded response shapes and deterministic test data. It covers a literal miss, resolving both retained originals, dropping incomplete support, and exclusion after correction.
+
+To review the environment without resolving new versions, run `uv lock --check --offline --script scripts/qualify_hindsight.py`. The lock and model revision are source-controlled. Only uv's script environment, the public model cache, pg0 runtime files and ordinary Mix build outputs are used. The run sets its process-local Hindsight configuration and generates a fresh ephemeral key. Normal termination removes the trial database. After a hard interruption, identify only the exact `jarvis-trial-...` name printed by that run. Use the pg0 executable bundled with the locked pg0-embedded package to run `pg0 drop --name EXACT_TRIAL_NAME` and confirm that name. Never drop the default instance or clear shared caches as part of a trial.
+
+
+
 **Current cross-repository source: D027 consolidated, through D031 recall repair.**
 
 [WORK_MEMORY.md](WORK_MEMORY.md) documents the current connected work agent:
@@ -81,7 +127,7 @@ visual-boundary check after the earlier gates passed:
 
 After every WM-10 portable gate passes, record measured results with:
 
-    python3 scripts/record_wm10_qualification.py EXISTING_RUN
+    uv run --no-project --isolated --offline --python 3.12.15 scripts/record_wm10_qualification.py EXISTING_RUN
 
 WM-11 extends cross-window continuation and conservative question grouping.
 WM-11 portable host qualification passed. Three added scenarios in
@@ -90,7 +136,7 @@ resolution and correction, strict grouping, and complete-support briefing
 admission. Run the existing portable qualifier. After it passes, record
 measured results with:
 
-    python3 scripts/record_wm11_qualification.py EXISTING_RUN
+    uv run --no-project --isolated --offline --python 3.12.15 scripts/record_wm11_qualification.py EXISTING_RUN
 
 The pinned Inference visual block remains unchanged; no model is downloaded.
 
@@ -101,7 +147,7 @@ permanent live consumer must emit `TASK_RESUMPTION_VERIFIED` along with its
 existing world-loop marker. Run the portable qualifier and record the result:
 
     bash scripts/qualify_portable.sh EXISTING_RUN
-    python3 scripts/record_wm12_qualification.py EXISTING_RUN
+    uv run --no-project --isolated --offline --python 3.12.15 scripts/record_wm12_qualification.py EXISTING_RUN
 
 No dependency changes or vision model download. The live consumer remains
 versioned, independent of old temporary directories.
@@ -113,7 +159,7 @@ support. The live consumer must emit `TASK_QUESTION_ASSISTANCE_VERIFIED`;
 the workload retains 160 reviewed question-bound reads and 160 scans.
 After the existing portable qualifier succeeds, record measured results:
 
-    python3 scripts/record_wm13_qualification.py EXISTING_RUN
+    uv run --no-project --isolated --offline --python 3.12.15 scripts/record_wm13_qualification.py EXISTING_RUN
 
 See WORLD_MODEL_STATUS.md for measured evidence and remaining scope.
 
@@ -124,7 +170,7 @@ workload must emit `TASK_STEP_WORKLOAD_VERIFIED`. The qualifier explicitly
 formats the app/core and scripts, then checks both formatter scopes.
 Record measured results only after the full qualifier succeeds:
 
-    python3 scripts/record_wm14_qualification.py EXISTING_RUN
+    uv run --no-project --isolated --offline --python 3.12.15 scripts/record_wm14_qualification.py EXISTING_RUN
 
 ## Regression checks
 
@@ -190,7 +236,7 @@ If only that fixture requires repair, retain completed gates using
 `bash scripts/qualify_portable.sh EXISTING_RUN --resume-wall-clock` before
 fresh package staging. Do not use this resume for broader runtime changes.
 
-    python3 scripts/record_wm15_qualification.py EXISTING_RUN
+    uv run --no-project --isolated --offline --python 3.12.15 scripts/record_wm15_qualification.py EXISTING_RUN
 
 This short real-clock smoke is not a multi-day soak or native acceptance.
 
@@ -207,7 +253,7 @@ real SQLite and Ollixir. It must emit `HOST_PRESENTATION_VERIFIED` alongside
 all existing markers. Keep the same accelerated workload, two-period
 real-clock gate and independent package checks. After all gates pass:
 
-    python3 scripts/record_wm16_qualification.py EXISTING_RUN
+    uv run --no-project --isolated --offline --python 3.12.15 scripts/record_wm16_qualification.py EXISTING_RUN
 
 For a fixture-only local smoke repair, the existing `--resume-local` mode
 rechecks source and retries the live and downstream gates. No actual native

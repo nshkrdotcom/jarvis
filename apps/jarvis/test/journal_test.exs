@@ -121,7 +121,7 @@ defmodule Jarvis.JournalTest do
     end
   end
 
-  defp interpret(p, original, existing, occurred, value) do
+  defp interpret(p, original, existing, occurred, value, task_count \\ 1) do
     assert {:ok, result} =
              Journal.SQL.transaction(p.db, fn ->
                packet = %{
@@ -167,7 +167,9 @@ defmodule Jarvis.JournalTest do
                  )
 
                Journal.Tasks.reduce(p.db, "A", id, accepted, packet, occurred, 25)
-               [[task, _, rev]] = Journal.SQL.query(p.db, "task_current_rows", ["A"])
+               rows = Journal.SQL.query(p.db, "task_current_rows", ["A"])
+               assert length(rows) == task_count
+               [[task, _, rev] | _] = rows
                [[cut]] = Journal.SQL.query(p.db, "scope_cut", ["A"])
                {task, rev, cut}
              end)
@@ -681,6 +683,86 @@ defmodule Jarvis.JournalTest do
 
       {task, revision, cut} = interpret(p, original, nil, 20, "first")
       {grants, task, revision, cut}
+    end
+
+    defmodule RecallFixture do
+      def execute(%{documents: documents}, %{
+            action: :recall,
+            generation: bank,
+            question: question
+          }) do
+        request = fn :post, _, _ ->
+          facts =
+            Map.new(documents, fn {id, doc} ->
+              {id, %{id: id, document_id: doc, text: "untrusted provider text"}}
+            end)
+
+          observation = %{
+            id: "obs",
+            type: "observation",
+            source_fact_ids: ["one", "two"],
+            text: "remote summary"
+          }
+
+          {:ok, 200, JSON.encode!(%{results: [observation], source_facts: facts})}
+        end
+
+        Jarvis.Cognition.Hindsight.recall(request, bank, question)
+      end
+    end
+
+    @tag extra_purposes: ["project", "answer"]
+    test "a paraphrase reopens both authorized originals or rejects the entire observation", %{
+      journal: p,
+      generation: gen
+    } do
+      alias Jarvis.Journal.{Memory, Tasks}
+      {grants, first, rev, cut} = projection_task(p, gen)
+      grants = put_in(grants, [p.stream, :answer], true)
+      assert {:ok, %{claims: [%{artifact: claim}]}} = Tasks.resume(p, "A", grants, first, cut, 20)
+      assert {:ok, _} = Memory.select(p, "A", grants, first, rev, claim, 26)
+
+      assert {:ok, %{dispositions: [%{artifact: original}]}} =
+               admit(p, gen, 2, "one", "two", [edit("r2", 2, "timeout=9")], 30)
+
+      {second, rev2, cut2} = interpret(p, original, nil, 40, "second", 2)
+
+      assert {:ok, %{claims: [%{artifact: claim2}]}} =
+               Tasks.resume(p, "A", grants, second, cut2, 40)
+
+      assert {:ok, _} = Memory.select(p, "A", grants, second, rev2, claim2, 46)
+
+      route = %{fingerprint: "local", adapter: RecallFixture}
+      assert {:ok, a} = Memory.prepare(p, "A", grants, route)
+      assert {:ok, :applied} = Memory.settle(p, grants, a, :verified)
+      assert {:ok, b} = Memory.prepare(p, "A", grants, route)
+      assert {:ok, :published} = Memory.settle(p, grants, b, :verified)
+      config = Map.put(route, :documents, %{"one" => a.document, "two" => b.document})
+      question = "delay"
+
+      search = fn settings ->
+        Memory.recall(p, "A", grants, settings, question, fn -> true end)
+      end
+
+      assert {:ok, %{entries: []}} = Query.answer(p, "A", grants, question)
+      assert {:ok, %{entries: hits, memory: :available}} = search.(config)
+      assert Enum.sort(Enum.map(hits, & &1.bytes)) == ["timeout=3", "timeout=9"]
+      assert Enum.all?(hits, &(&1.discovery == :semantic_candidate))
+      incomplete = %{config | documents: Map.delete(config.documents, "two")}
+      assert {:ok, %{entries: [], memory: :partial}} = search.(incomplete)
+
+      assert {:ok, _} =
+               Tasks.correct_task(
+                 p,
+                 "A",
+                 grants,
+                 first,
+                 rev,
+                 %{field: "objective", value: "corrected"},
+                 50
+               )
+
+      assert {:ok, %{entries: [], memory: :no_eligible_generation}} = search.(config)
     end
 
     defp issued_projection(p, generation) do
