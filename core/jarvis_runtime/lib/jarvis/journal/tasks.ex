@@ -43,6 +43,7 @@ defmodule Jarvis.Journal.Tasks do
               current_revision: current_revision,
               current_artifact: current_artifact,
               original: id,
+              retry_original: Enum.find_value(claims, & &1.retry_original),
               cut: cut,
               effective_us: time,
               inputs: Enum.map(claims, & &1.artifact),
@@ -286,12 +287,29 @@ defmodule Jarvis.Journal.Tasks do
              )
            end),
          %{bytes: bytes} <- verified_part(p.db, scope, claim, "body"),
-         {:ok, %{"field" => ^field, "value" => value}} <- JSON.decode(bytes) do
-      [%{field: field, artifact: claim, value: value, lineage: lineage}]
+         {:ok, %{"field" => ^field, "value" => value} = body} <- JSON.decode(bytes) do
+      [
+        %{
+          field: field,
+          artifact: claim,
+          value: value,
+          lineage: lineage,
+          retry_original: retry_original(body)
+        }
+      ]
     else
       _ -> []
     end
   end
+
+  defp retry_original(%{
+         "field" => "stage",
+         "relation" => "retry",
+         "support" => [_, _, %{"original" => invocation}]
+       }),
+       do: invocation
+
+  defp retry_original(_), do: nil
 
   defp current_lineage?(p, scope, claim, route, grants) do
     case query(p.db, "lineage_originals", [scope, claim, scope, scope]) do

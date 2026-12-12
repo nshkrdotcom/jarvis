@@ -408,6 +408,7 @@ defmodule Jarvis.Core.WorkingContext do
             "current_revision" => c.current_revision,
             "current_artifact" => c.current_artifact,
             "claims" => Map.get(c, :inputs, []),
+            "retry_original" => Map.get(c, :retry_original),
             "evidence" => c.evidence
           }
 

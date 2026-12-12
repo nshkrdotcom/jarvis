@@ -224,7 +224,7 @@ defmodule Jarvis.Cognition do
 
   defp working_request(%{model: %{"purpose" => "interpret_buttons", "events" => events}}) do
     {"Classify the latest attempt using the ordered rows. For retry, copy the three ref strings for invoke, blocker, invoke. For queued, copy the two ref strings for invoke, queue_ack. Each sequence must be consecutive and refer to the same target. Both can apply when the retry was queued. Return an empty array for any unsupported sequence. Never infer completion.",
-     Jarvis.Core.CognitiveProposal.button_schema(Enum.map(events, & &1.ref)), 160}
+     Jarvis.Core.CognitiveProposal.button_schema(events), 160}
   end
 
   defp working_request(packet) do

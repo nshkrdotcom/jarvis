@@ -73,9 +73,17 @@ defmodule Jarvis.Core.CognitiveProposal do
       "additionalProperties" => false
     }
 
-  def button_schema(refs) do
-    object(%{"retry" => button_refs(refs, 3), "queued" => button_refs(refs, 2)})
+  def button_schema(events) do
+    refs = Enum.map(events, & &1.ref)
+    roles = Enum.map(events, & &1.role)
+
+    object(%{
+      "retry" => button_refs(refs, if("blocker" in roles, do: 3, else: 0)),
+      "queued" => button_refs(refs, if("queue_ack" in roles, do: 2, else: 0))
+    })
   end
+
+  defp button_refs(_, 0), do: %{"const" => []}
 
   defp button_refs(refs, count) do
     %{
@@ -98,42 +106,60 @@ defmodule Jarvis.Core.CognitiveProposal do
     with %{"retry" => retry, "queued" => queued} when map_size(value) == 2 <- value,
          true <- supported_button?(packet, "retry", retry, Enum.take(attempts, -3)),
          true <- supported_button?(packet, "queued", queued, Enum.take(ordered, -2)) do
+      # A delayed status may include an already interpreted retry. Validate
+      # the whole response but emit only relations with new observations.
+      subject = button_subject(packet, queued)
+
       changes =
-        for {field, text, refs} <- [
-              {"stage", "retry", retry},
-              {"activity", "Control reported queued. Completion unknown.", queued}
+        for {relation, field, text, refs} <- [
+              {"retry", "stage", "retry", retry},
+              {"queued", "activity", "Control reported queued. Completion unknown.", queued}
             ],
-            refs != [] do
+            Enum.any?(refs, &(&1 in packet.primary_refs)) do
           %{
             "field" => field,
             "value" => text,
             "refs" => refs,
-            "subject_ref" => "new1",
+            "subject_ref" => subject,
             "confidence" => "medium",
-            "operation" => "assert"
+            "operation" => "assert",
+            "relation" => relation
           }
         end
 
-      proposal = %{"changes" => changes, "links" => [], "alternatives" => [], "questions" => []}
-
-      # Only independently checked sequences receive these tags. Free text
-      # and owner declarations cannot manufacture a measured relation.
-      with {:ok, accepted} <- validate_proposal(proposal, packet) do
-        {:ok,
-         update_in(
-           accepted["changes"],
-           &Enum.map(&1, fn change ->
-             relation = if change["field"] == "activity", do: "queued", else: "retry"
-             Map.put(change, "relation", relation)
-           end)
-         )}
-      end
+      {:ok,
+       %{
+         "basis" => "inferred",
+         "changes" => changes,
+         "links" => [],
+         "alternatives" => [],
+         "questions" => []
+       }}
     else
       _ -> {:error, :unsupported_proposal}
     end
   end
 
   def validate(value, packet), do: validate_proposal(value, packet)
+
+  # A window or control alone cannot identify a task. Only an exact
+  # invocation shared with one prior retry can continue that task.
+  defp button_subject(packet, [invocation, ack]) do
+    matches =
+      for {subject, candidate} <- packet.candidates,
+          ack in packet.primary_refs,
+          invocation not in packet.primary_refs,
+          invocation in candidate.evidence,
+          candidate.retry_original == packet.refs[invocation].id,
+          do: subject
+
+    case matches do
+      [only] -> only
+      _ -> "new1"
+    end
+  end
+
+  defp button_subject(_, []), do: "new1"
 
   defp supported_button?(_, _, [], _), do: true
 

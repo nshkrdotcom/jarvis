@@ -243,6 +243,14 @@ defmodule Jarvis.WorkingContextTest do
       |> WorkingContext.with_measurements(measured)
 
     assert packet.model["purpose"] == "interpret_buttons"
+    [first, _, _, _] = events = packet.model["events"]
+
+    assert %{"properties" => %{"queued" => %{"const" => []}, "retry" => %{"oneOf" => _}}} =
+             CognitiveProposal.button_schema(Enum.take(events, 3))
+
+    assert %{"properties" => %{"queued" => %{"const" => []}, "retry" => %{"const" => []}}} =
+             CognitiveProposal.button_schema([first])
+
     refute JSON.encode!(packet.model) =~ "private-"
     refute JSON.encode!(packet.model) =~ "retry"
     answer = %{"retry" => ~w(e1 e2 e3), "queued" => ~w(e3 e4)}
@@ -258,6 +266,30 @@ defmodule Jarvis.WorkingContextTest do
 
     assert {:ok, %{"changes" => []}} =
              CognitiveProposal.validate(%{"retry" => [], "queued" => []}, packet)
+
+    # Only the acknowledgement is new. Do not reject it for including
+    # the previous retry as context, and do not assert that retry again.
+    previous = %{evidence: ["e3"], retry_original: "id3"}
+    split = %{packet | primary_refs: ["e4"], candidates: %{"t1" => previous}}
+
+    for response <- [answer, %{answer | "retry" => []}] do
+      assert {:ok,
+              %{
+                "changes" => [
+                  %{"subject_ref" => "t1", "relation" => "queued", "refs" => ~w(e3 e4)}
+                ]
+              }} =
+               CognitiveProposal.validate(response, split)
+    end
+
+    for candidates <- [
+          %{},
+          %{"t1" => %{previous | retry_original: "id1"}},
+          %{"t1" => previous, "t2" => previous}
+        ] do
+      assert {:ok, %{"changes" => [%{"subject_ref" => "new1"}]}} =
+               CognitiveProposal.validate(answer, %{split | candidates: candidates})
+    end
 
     for bad <- [
           Map.put(answer, "completion", true),
