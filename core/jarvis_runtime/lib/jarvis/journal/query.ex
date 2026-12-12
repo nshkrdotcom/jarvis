@@ -148,6 +148,7 @@ defmodule Jarvis.Journal.Query do
       _ ->
         []
     end)
+    |> Enum.uniq_by(&{&1.id, &1.part, &1.extent})
     |> Enum.take(8)
   end
 

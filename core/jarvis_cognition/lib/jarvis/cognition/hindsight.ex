@@ -36,6 +36,7 @@ defmodule Jarvis.Cognition.Hindsight do
              [
                @banks,
                "/v1/default/banks/{bank_id}",
+               "/v1/default/banks/{bank_id}/stats",
                "/v1/default/banks/{bank_id}/memories",
                "/v1/default/banks/{bank_id}/operations/{operation_id}",
                "/v1/default/banks/{bank_id}/documents/{document_id}",
@@ -156,8 +157,33 @@ defmodule Jarvis.Cognition.Hindsight do
       when id == job.document and bank == job.generation and text == job.content ->
         if Base.encode16(:crypto.hash(:sha256, text), case: :lower) == job.digest and
              valid_metadata?(document["document_metadata"], job.digest),
-           do: :verified,
+           do: consolidation(request, root, bank),
            else: :conflict
+
+      {:ok, 200, _} ->
+        :conflict
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defguardp counter(value) when is_integer(value) and value >= 0
+
+  # A completed write can still have outstanding consolidation work.
+  defp consolidation(request, root, bank) do
+    case object(request.(:get, root <> "/stats", nil)) do
+      {:ok, 200,
+       %{
+         "bank_id" => ^bank,
+         "failed_operations" => 0,
+         "failed_consolidation" => 0,
+         "pending_operations" => ops,
+         "pending_consolidation" => pending,
+         "total_documents" => count
+       }}
+      when counter(ops) and counter(pending) and counter(count) and count > 0 ->
+        if ops == 0 and pending == 0, do: :verified, else: :pending
 
       {:ok, 200, _} ->
         :conflict

@@ -55,7 +55,7 @@ defmodule Jarvis.Journal.Memory do
                   "field" => field,
                   "basis" => "owner_selected",
                   "lifetime" => if(durable, do: "durable_support", else: "finite_support"),
-                  "knowledge" => selected_knowledge!(p.db, scope, claim)
+                  "content" => selected_content!(p.db, scope, claim)
                 },
                 [claim]
               )
@@ -70,7 +70,7 @@ defmodule Jarvis.Journal.Memory do
     result
   end
 
-  defp selected_knowledge!(db, scope, id) do
+  defp selected_content!(db, scope, id) do
     %{bytes: bytes} = Evidence.verified_part(db, scope, id, "body")
     knowledge = JSON.decode!(bytes)
     unless selectable?(knowledge), do: fail(:ineligible_knowledge)
@@ -81,12 +81,19 @@ defmodule Jarvis.Journal.Memory do
     %{"original" => id, "part" => part, "extent" => extent} = support
 
     case Evidence.verified_excerpt(db, scope, id, part, extent) do
-      %{bytes: passage} when byte_size(passage) <= 2048 -> Map.put(claim, "passage", passage)
-      _ -> fail(:integrity)
+      %{bytes: passage} when byte_size(passage) <= 2048 ->
+        "The owner linked " <>
+          JSON.encode!(claim["value"]) <>
+          " to this task. The selected passage reads " <> JSON.encode!(passage)
+
+      _ ->
+        fail(:integrity)
     end
   end
 
-  defp projection(_, _, claim), do: claim
+  defp projection(_, _, %{"field" => field, "value" => value}) do
+    "The inferred task " <> field <> " was recorded as " <> JSON.encode!(value)
+  end
 
   defp selected_field(db, scope, task, revision, claim) do
     unless match?([[_, ^revision]], query(db, "task_selected_revision", [scope, task])),
@@ -125,7 +132,10 @@ defmodule Jarvis.Journal.Memory do
 
   defp job(p, scope, grants, [generation, seq, selection, artifact, document, operation, state]) do
     if Evidence.authorized?(p, scope, artifact, grants, "project") do
-      %{bytes: bytes} = Evidence.verified_part(p.db, scope, artifact, "body")
+      # Freeze the exact external text at selection. Local identifiers, access
+      # metadata and support edges do not belong in a model's document.
+      %{bytes: body} = Evidence.verified_part(p.db, scope, artifact, "body")
+      %{"content" => bytes} = JSON.decode!(body)
       if byte_size(bytes) > 16_384, do: fail(:capacity)
       write(p.db, "memory_issue", [scope, generation, seq])
 
@@ -214,6 +224,7 @@ defmodule Jarvis.Journal.Memory do
           memory_coverage: %{
             eligible: length(generations),
             queried: queried,
+            matched: length(Enum.uniq_by(attributed, &elem(&1, 0))),
             omitted: length(generations) - queried
           }
         })
@@ -312,6 +323,7 @@ defmodule Jarvis.Journal.Memory do
     with true <- allowed.(),
          {:ok, groups, coverage} when is_list(groups) and coverage in [:available, :partial] <-
            config.adapter.execute(Map.put(config, :permit, allowed), job) do
+      groups = Enum.uniq(groups)
       status = if coverage == :partial or length(groups) > 4, do: :partial, else: state
       {acc ++ Enum.map(Enum.take(groups, 4), &{g, &1}), queried + 1, status}
     else

@@ -8,6 +8,14 @@ defmodule Jarvis.Cognition.HindsightTest do
   @second "d-" <> String.duplicate("2", 32)
   @op "170ef3e6-1b32-474f-8c3c-05db844e9128"
   @digest Base.encode16(:crypto.hash(:sha256, "timeout=3"), case: :lower)
+  @settled %{
+    bank_id: @bank,
+    total_documents: 1,
+    failed_operations: 0,
+    failed_consolidation: 0,
+    pending_operations: 0,
+    pending_consolidation: 0
+  }
   @job %{
     action: :retain,
     generation: @bank,
@@ -83,6 +91,9 @@ defmodule Jarvis.Cognition.HindsightTest do
       } ->
         response(%{success: true, items_count: 1, bank_id: @bank, operation_id: @op})
 
+      :get, @root <> "/stats", nil ->
+        response(@settled)
+
       :get, @root <> "/documents/" <> @first, nil ->
         response(%{
           bank_id: @bank,
@@ -118,8 +129,37 @@ defmodule Jarvis.Cognition.HindsightTest do
         :get, @root <> "/operations/" <> @op, nil ->
           response(%{operation_id: @op, status: "completed", child_operations: children})
 
+        :get, @root <> "/stats", nil ->
+          response(@settled)
+
         :get, @root <> "/documents/" <> @first, nil ->
           response(%{bank_id: @bank, id: @first, original_text: "timeout=3"})
+      end
+
+      assert ^expected = Hindsight.perform(request, @job)
+    end
+  end
+
+  test "publication waits for consolidation of the verified document in the same bank" do
+    for {stats, expected} <- [
+          {%{@settled | pending_consolidation: 1}, :pending},
+          {%{@settled | pending_operations: 1}, :pending},
+          {%{@settled | failed_consolidation: 1}, :conflict},
+          {%{@settled | bank_id: "unrelated"}, :conflict},
+          {Map.delete(@settled, :pending_consolidation), :conflict}
+        ] do
+      request = fn
+        :put, @root, _ ->
+          response(%{bank_id: @bank})
+
+        :get, @root <> "/operations/" <> @op, nil ->
+          response(%{operation_id: @op, status: "completed"})
+
+        :get, @root <> "/documents/" <> @first, nil ->
+          response(%{bank_id: @bank, id: @first, original_text: "timeout=3"})
+
+        :get, @root <> "/stats", nil ->
+          response(stats)
       end
 
       assert ^expected = Hindsight.perform(request, @job)
@@ -171,8 +211,7 @@ defmodule Jarvis.Cognition.HindsightTest do
 
     try do
       documents = Enum.map(@episodes, &retain(invoke, &1))
-      IO.puts("Both documents verified")
-      await_consolidation(key, bank, now() + 90_000)
+      IO.puts("Both documents verified and consolidation settled")
       result = recall_result(invoke, documents)
       IO.puts("Paraphrase result #{result}")
 
@@ -212,57 +251,6 @@ defmodule Jarvis.Cognition.HindsightTest do
 
       result ->
         raise "retain failed (#{result})"
-    end
-  end
-
-  # A retain acknowledgement covers ingestion. The real service consolidates
-  # asynchronously. Wait for its own completion signal before testing recall.
-  defp await_consolidation(key, bank, deadline) do
-    response =
-      Req.get("http://127.0.0.1:8888/v1/default/banks/" <> bank <> "/stats",
-        headers: [{"authorization", "Bearer " <> key}],
-        retry: false,
-        redirect: false,
-        receive_timeout: 5_000
-      )
-
-    case response do
-      {:ok,
-       %{
-         status: 200,
-         body: %{
-           "bank_id" => ^bank,
-           "total_documents" => 2,
-           "failed_operations" => 0,
-           "failed_consolidation" => 0,
-           "pending_operations" => 0,
-           "pending_consolidation" => 0,
-           "total_observations" => count
-         }
-       }} ->
-        IO.puts("Bank settled with #{count} observations")
-
-      {:ok,
-       %{
-         status: 200,
-         body: %{
-           "bank_id" => ^bank,
-           "failed_operations" => 0,
-           "failed_consolidation" => 0,
-           "pending_operations" => ops,
-           "pending_consolidation" => pending
-         }
-       }}
-      when ops > 0 or pending > 0 ->
-        if now() >= deadline, do: flunk("consolidation deadline exceeded")
-        Process.sleep(1_000)
-        await_consolidation(key, bank, deadline)
-
-      {:ok, %{status: status}} ->
-        flunk("bank failed or returned inconsistent counters (HTTP #{status})")
-
-      _ ->
-        flunk("bank status unavailable")
     end
   end
 

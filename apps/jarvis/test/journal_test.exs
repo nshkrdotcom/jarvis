@@ -704,7 +704,9 @@ defmodule Jarvis.JournalTest do
             text: "remote summary"
           }
 
-          {:ok, 200, JSON.encode!(%{results: [observation], source_facts: facts})}
+          # Multiple observations can point back to the same pair of documents.
+          {:ok, 200,
+           JSON.encode!(%{results: List.duplicate(observation, 6), source_facts: facts})}
         end
 
         Jarvis.Cognition.Hindsight.recall(request, bank, question)
@@ -843,7 +845,13 @@ defmodule Jarvis.JournalTest do
                Memory.prepare(p, "A", grants, config)
 
       assert {:ok, ^operation} = Ecto.UUID.cast(operation)
-      assert %{"lifetime" => "finite_support"} = JSON.decode!(job.content)
+      assert job.content == ~s(The inferred task objective was recorded as "first")
+
+      assert {:ok, %{"lifetime" => "finite_support"}} =
+               Journal.SQL.snapshot(p.db, fn ->
+                 %{bytes: body} = Journal.Evidence.verified_part(p.db, "A", selection, "body")
+                 JSON.decode!(body)
+               end)
 
       assert {:ok, %{revision: corrected}} =
                Tasks.correct_task(
@@ -939,8 +947,22 @@ defmodule Jarvis.JournalTest do
       assert {:ok, _} = Memory.select(p, "A", approved, task, next, resource.artifact, 32)
       route = %{fingerprint: "local"}
       assert {:ok, %{action: :retain} = job} = Memory.prepare(p, "A", approved, route)
-      assert %{"knowledge" => %{"passage" => "check queue"}} = JSON.decode!(job.content)
-      refute job.content =~ "private"
+
+      assert job.content ==
+               ~s(The owner linked "export notes" to this task. The selected passage reads "check queue")
+
+      assert {:ok, :published} = Memory.settle(p, approved, job, :verified)
+
+      config =
+        Map.merge(route, %{
+          adapter: RecallFixture,
+          documents: %{"one" => job.document, "two" => job.document}
+        })
+
+      assert {:ok,
+              %{entries: [%{id: ^second, bytes: "check queue", discovery: :semantic_candidate}]}} =
+               Memory.recall(p, "A", approved, config, "pending", fn -> true end)
+
       {restricted, _} = restrict_and_rearm(p, generation, second)
 
       assert {:ok, %{revision: ^rev, originals: [%{id: ^first}]}} =

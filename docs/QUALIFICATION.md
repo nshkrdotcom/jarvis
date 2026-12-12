@@ -24,13 +24,21 @@ uv run --locked --script scripts/qualify_hindsight.py --all
 ExUnit creates an isolated repository with an empty hooks directory and removes
 it together with the test database on exit. No personal checkout is read.
 
+For the two-session Windows check, build the matching Menu Nook stage using its README. In the same fresh PowerShell and build toolchain, from its staged `examples/desktop` directory, set the documented `NOOK_TEST_HELPER`, `MIX_TARGET` and `MIX_ENV`. Save `$stage = (Get-Location).Path`, change to the Jarvis checkout and run
+
+```powershell
+uv run --locked --script scripts/qualify_hindsight.py --desktop-stage $stage
+```
+
+This runs only the paired Hindsight case. Use a trusted local stage. The disposable server supplies the generated tenant key to the test, which writes it into the temporary ACL-protected profile and removes that directory on exit. The local package lock digest identifies the test build in the profile image field. The live schema digest pins the API. Keep 8888 and 47293 free and run separately from all other tests using the model. No installed profile or system-wide settings change.
+
 The script lock pins Hindsight API Slim 1.3.2, pg0 0.18.1 and CPU ONNX dependencies. The checked-in lock was generated with `uv lock --script scripts/qualify_hindsight.py`. Only regenerate it during a reviewed dependency change. uv uses its own cache for the isolated interpreter environment. Hugging Face Hub caches the six tokenizer and quantized ONNX files for Xenova/all-MiniLM-L6-v2 revision 751bff37182d3f1213fa05d7196b954e230abad9. The initial run requires network access to those public package and model sources. Subsequent runs can reuse the caches.
 
 Require an existing local Ollama endpoint on 127.0.0.1 port 11434. The reference model is qwen3:14b, digest 6e23a45274aa3419b5d322185219cd5220a182bb78ff1aa6bd97040229fbaf97. Use `ollama list` to check the model. If preparing a new host, provision it explicitly with `ollama pull qwen3:14b` before the trial. A changed digest fails the preflight. The runner does not pull, replace or publish a model automatically. The pinned Windows service returns a 460125-byte OpenAPI response with SHA-256 3ff19f3dab856754119e0fce80584d5d8e084d0a5e45eb1154f2601e001d1484. The static documentation file has a different serialization. The API runs on loopback port 8888 with a one-run credential, synthetic inputs, CPU embeddings and reciprocal rank fusion. The local Ollama process owns model resource usage. Run this isolated from normal product activity.
 
 The runner uses a unique embedded PostgreSQL instance, closes the server and drops its own database on exit. uv, model and pg0 binary caches persist. No desktop profile, external LLM, installation or user work history is required. This checks the adapter and the service on a controlled task. The owner-visible two-session test and production deployment qualification remain separate.
 
-The question asks why invoice delivery stalled and which remedy worked. Jarvis first rejects any overlap using its literal excerpt matcher. It retains two synthetic Atlas export episodes, verifies operation and document identity, and waits up to 90 seconds for the bank to report two stored documents, no pending operations or consolidation, and no failures. It then asks the question once. Read the outcome as follows.
+The question asks why invoice delivery stalled and which remedy worked. Jarvis first rejects any overlap using its literal excerpt matcher. It retains two synthetic Atlas export episodes, verifies operation and document identity, and allows up to 170 seconds per document for readback and the bank to report no pending operations or consolidation and no failures. The paired host uses the same publication check. It then asks the question once. Read the outcome as follows.
 
 - `joint_attribution` means one recalled result maps to both submitted documents.
 - `both_documents` means retrieval succeeded without evidence of joint attribution. It cannot qualify consolidation.

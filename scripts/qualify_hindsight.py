@@ -63,7 +63,7 @@ def configure(name, model):
     os.environ.update({"HINDSIGHT_API_" + k: v for k, v in settings.items()})
 
 
-def exercise(all_tests):
+def exercise(options):
     # The generated FastAPI document and the published JSON can differ in
     # serialization. This isolated process owns the server under test.
     data = local_get("http://127.0.0.1:8888/openapi.json")
@@ -76,16 +76,25 @@ def exercise(all_tests):
     mix = shutil.which("mix.bat" if os.name == "nt" else "mix")
     if not mix:
         raise SystemExit("Mix is required.")
-    selection = (["--include", "live", "--include", "slow"] if all_tests else
-                 ["test/hindsight_test.exs", "--only", "live"])
+    directory = ROOT / "apps/jarvis"
+    env = {**os.environ, "MIX_ENV": "test", "TRIAL_SPEC": digest}
+    if options.desktop_stage:
+        directory = options.desktop_stage
+        env["MIX_TARGET"] = "host"
+        lock = Path(__file__).with_suffix(".py.lock")
+        env["TRIAL_BUILD"] = hashlib.sha256(lock.read_bytes()).hexdigest()
+        selection = ["test/jarvis_profile_creation_test.exs", "--only", "hindsight"]
+    elif options.all:
+        selection = ["--include", "live", "--include", "slow"]
+    else:
+        selection = ["test/hindsight_test.exs", "--only", "live"]
     return subprocess.run(
         [mix, "test", "--warnings-as-errors", *selection],
-        cwd=ROOT / "apps/jarvis", timeout=540, check=False,
-        env={**os.environ, "MIX_ENV": "test", "TRIAL_SPEC": digest},
+        cwd=directory, timeout=540, check=False, env=env,
     ).returncode
 
 
-async def serve(all_tests):
+async def serve(options):
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(
@@ -99,7 +108,7 @@ async def serve(all_tests):
                 await service
                 raise SystemExit("Hindsight startup failed.")
             await asyncio.sleep(0.1)
-        return await asyncio.to_thread(exercise, all_tests)
+        return await asyncio.to_thread(exercise, options)
     finally:
         server.should_exit = True
         await service
@@ -115,8 +124,15 @@ def main():
                       LITELLM_LOCAL_MODEL_COST_MAP="True", DO_NOT_TRACK="1")
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--all", action="store_true", help="Include the other Jarvis tests, including live and slow cases")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--desktop-stage", type=Path, help="Paired Menu Nook examples/desktop test directory")
+    mode.add_argument("--all", action="store_true", help="Include the other Jarvis tests, including live and slow cases")
     options = parser.parse_args()
+    if options.desktop_stage:
+        options.desktop_stage = options.desktop_stage.resolve(strict=True)
+        case = options.desktop_stage / "test/jarvis_profile_creation_test.exs"
+        if os.name != "nt" or not os.getenv("NOOK_TEST_HELPER") or "@tag :hindsight" not in case.read_text(encoding="utf-8"):
+            parser.error("Use the documented Windows host stage with the paired Hindsight test and NOOK_TEST_HELPER.")
     model = prepare()
     from pg0 import Pg0
 
@@ -125,7 +141,7 @@ def main():
     os.chdir(ROOT / "scripts")
     print(f"Starting disposable instance {name}", flush=True)
     try:
-        return asyncio.run(serve(options.all))
+        return asyncio.run(serve(options))
     finally:
         Pg0(name=name).drop()
         print("Disposable database removed", flush=True)
