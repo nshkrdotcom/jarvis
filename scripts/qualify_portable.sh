@@ -135,10 +135,7 @@ grep -Fq TASK_STEP_WORKLOAD_VERIFIED "$RUN/workload.log"
 
 gate real-git bash -euo pipefail -c '
   cd "$ROOT/apps/jarvis"
-  JARVIS_SMOKE_GIT="$(command -v git)" \
-  JARVIS_SMOKE_CHECKOUT="$ROOT" \
-  JARVIS_SMOKE_PRIVATE_PARENT="$RUN/private" \
-    mix test --warnings-as-errors --include real_checkout test/git_scan_test.exs
+  mix test --warnings-as-errors --include live --include slow test/git_scan_test.exs
 '
 
 git init -q -b main "$FIXTURE"

@@ -54,23 +54,48 @@ defmodule Jarvis.GitScanTest do
   @tag :slow
   @tag reason: "A real Git process and checkout establish scan correlation across SQLite restart."
   @tag timeout: 90_000
-  test "operator-selected checkout, correlated scan, checkpoint and overdue reminder survive restart" do
-    git = System.fetch_env!("JARVIS_SMOKE_GIT")
-    checkout = System.fetch_env!("JARVIS_SMOKE_CHECKOUT")
-    parent = System.fetch_env!("JARVIS_SMOKE_PRIVATE_PARENT")
+  test "a correlated Git scan, checkpoint and overdue reminder survive restart" do
+    git = System.find_executable("git") || flunk("Git must be on PATH")
 
-    unless Enum.all?([git, checkout, parent], &(Path.type(&1) == :absolute)) and
-             File.regular?(git) and File.dir?(parent) and
-             File.exists?(Path.join(checkout, ".git")) do
-      flunk("use an absolute trusted Git executable, checkout root and private parent")
-    end
+    dir =
+      Path.join(System.tmp_dir!(), "jarvis-smoke-" <> Base.encode16(:crypto.strong_rand_bytes(8)))
 
-    # This is an explicit maintainer test, not a production enrollment validator.
-    # Windows inherits ACLs from the pre-qualified private parent.
-    dir = Path.join(parent, "jarvis-smoke-" <> Base.encode16(:crypto.strong_rand_bytes(8)))
     File.mkdir!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
     if match?({:unix, _}, :os.type()), do: File.chmod!(dir, 0o700)
+    checkout = Path.join(dir, "repo")
+    hooks = Path.join(dir, "hooks")
+    File.mkdir!(hooks)
+
+    env = [
+      {"GIT_CONFIG_NOSYSTEM", "1"},
+      {"GIT_CONFIG_GLOBAL", if(match?({:win32, _}, :os.type()), do: "NUL", else: "/dev/null")}
+    ]
+
+    assert {_, 0} = System.cmd(git, ["init", "-q", "-b", "main", checkout], env: env)
+
+    assert {_, 0} =
+             System.cmd(
+               git,
+               [
+                 "-C",
+                 checkout,
+                 "-c",
+                 "core.hooksPath=" <> hooks,
+                 "-c",
+                 "commit.gpgsign=false",
+                 "-c",
+                 "user.name=Fixture",
+                 "-c",
+                 "user.email=test@example.invalid",
+                 "commit",
+                 "--quiet",
+                 "--allow-empty",
+                 "-m",
+                 "Initial scan"
+               ],
+               env: env
+             )
 
     registry =
       start_supervised!({Agent, fn -> %{git: git, projects: %{"checkout" => checkout}} end})

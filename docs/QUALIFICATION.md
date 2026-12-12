@@ -12,21 +12,17 @@ From a clean Windows x64 checkout with the Jarvis Mix dependencies available, ru
 uv run --locked --script scripts/qualify_hindsight.py
 ```
 
-The launcher provisions the local service for the ExUnit case in `apps/jarvis/test/hindsight_test.exs` and invokes `mix test --warnings-as-errors test/hindsight_test.exs --only live`. All product assertions run in ExUnit. Append `--all` to the uv command for the entire Jarvis suite including other live and slow tests. Supply the disposable Git checkout prerequisites for that run. Ordinary `mix test` runs the fast cases without starting a service.
+The launcher provisions the local service for the ExUnit case in `apps/jarvis/test/hindsight_test.exs` and invokes `mix test --warnings-as-errors test/hindsight_test.exs --only live`. All product assertions run in ExUnit. Append `--all` to the uv command for the entire Jarvis suite including other live and slow tests. The live Git test creates its own temporary repository. Ordinary `mix test` runs the fast cases without starting a service.
 
-For the full Windows run, first restore the checked-in Mix dependencies from `apps/jarvis` with `mix deps.get --check-locked`. In a fresh PowerShell 7 session at the Jarvis root with a private per-user temporary directory, prepare the other live Git case as follows.
+For the full Windows run use the checked-in Mix dependencies, Git on PATH,
+and a private user temporary directory. Run from the Jarvis root.
 
 ```powershell
-$fixture = [System.IO.Directory]::CreateTempSubdirectory("jarvis-qualification-")
-$env:JARVIS_SMOKE_GIT = (Get-Command git.exe).Source
-$env:JARVIS_SMOKE_PRIVATE_PARENT = $fixture.FullName
-$env:JARVIS_SMOKE_CHECKOUT = Join-Path $fixture.FullName "repo"
-git init --quiet $env:JARVIS_SMOKE_CHECKOUT
-git -C $env:JARVIS_SMOKE_CHECKOUT -c user.name=Fixture -c user.email=test@example.invalid commit --quiet --allow-empty -m Fixture
 uv run --locked --script scripts/qualify_hindsight.py --all
 ```
 
-The Git fixture is disposable. After the run, verify the exact path printed by `$fixture.FullName` is the directory created above, then remove only that directory and close the temporary shell. The focused Hindsight command needs no Git fixture.
+ExUnit creates an isolated repository with an empty hooks directory and removes
+it together with the test database on exit. No personal checkout is read.
 
 The script lock pins Hindsight API Slim 1.3.2, pg0 0.18.1 and CPU ONNX dependencies. The checked-in lock was generated with `uv lock --script scripts/qualify_hindsight.py`. Only regenerate it during a reviewed dependency change. uv uses its own cache for the isolated interpreter environment. Hugging Face Hub caches the six tokenizer and quantized ONNX files for Xenova/all-MiniLM-L6-v2 revision 751bff37182d3f1213fa05d7196b954e230abad9. The initial run requires network access to those public package and model sources. Subsequent runs can reuse the caches.
 
@@ -180,8 +176,7 @@ From the repository root:
     mix format --check-formatted
     mix quality --release
 
-For real Git/SQLite smoke, run from apps/jarvis with JARVIS_SMOKE_GIT,
-JARVIS_SMOKE_CHECKOUT and a fresh JARVIS_SMOKE_PRIVATE_PARENT.
+For the Git and SQLite test, run from apps/jarvis with Git on PATH.
 
     mix test --warnings-as-errors --include live --include slow test/git_scan_test.exs
 
