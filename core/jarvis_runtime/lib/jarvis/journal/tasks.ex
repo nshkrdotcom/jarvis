@@ -200,6 +200,8 @@ defmodule Jarvis.Journal.Tasks do
   def correct_task(p, scope, grants, task, expected, %{field: field, value: correction}, recorded)
       when field in ~w(objective activity blocker resource significance disposition) and
              is_binary(correction) and byte_size(correction) in 1..1024 do
+    p = Jarvis.Journal.Retention.sample(p, scope)
+
     transaction(p.db, fn ->
       fence!(p, scope)
 
@@ -261,6 +263,8 @@ defmodule Jarvis.Journal.Tasks do
   def resume(p, scope, grants, task, cut, until_us)
       when is_binary(task) and cut in 0..9_223_372_036_854_775_807 and
              until_us in -9_223_372_036_854_775_808..9_223_372_036_854_775_807 do
+    p = Jarvis.Journal.Retention.sample(p, scope)
+
     snapshot(p.db, fn ->
       fence!(p, scope)
       [[latest]] = query(p.db, "scope_cut", [scope])

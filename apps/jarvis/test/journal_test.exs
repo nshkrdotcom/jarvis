@@ -61,7 +61,7 @@ defmodule Jarvis.JournalTest do
     {next, writer}
   end
 
-  defp parameters do
+  defp parameters(extra_purposes \\ []) do
     %{
       profile: "p",
       store: "s",
@@ -76,7 +76,7 @@ defmodule Jarvis.JournalTest do
       representation: "editor.text",
       rules:
         JSON.encode!(
-          for purpose <- ~w(capture retain owner_display index extract) do
+          for purpose <- ~w(capture retain owner_display index extract) ++ extra_purposes do
             %{"purpose" => purpose, "locator" => "file", "representation" => "editor.text"}
           end
         ),
@@ -179,10 +179,10 @@ defmodule Jarvis.JournalTest do
 
   describe "retained editor stream" do
     @describetag :tmp_dir
-    setup %{tmp_dir: dir} do
+    setup %{tmp_dir: dir} = context do
       on_exit(fn -> File.rm_rf!(dir) end)
       file = Path.join(dir, "journal.db")
-      p = parameters()
+      p = parameters(Map.get(context, :extra_purposes, []))
       assert :ok = Database.create(file, p)
 
       on_exit(fn ->
@@ -194,6 +194,69 @@ defmodule Jarvis.JournalTest do
       assert {:ok, :ok} = Journal.mode(a, "ready")
       assert {:ok, %{generation: gen}} = Journal.handoff(a)
       %{journal: a, generation: gen, db_path: file}
+    end
+
+    @tag extra_purposes: ["project"]
+    test "a correction withdraws an issued memory job and fences stale selections", %{
+      journal: p,
+      generation: generation
+    } do
+      alias Jarvis.Journal.{Memory, Tasks}
+      grants = %{p.stream => %{retain: true, owner_display: true, project: true}}
+
+      assert {:ok, %{dispositions: [%{artifact: original}]}} =
+               admit(p, generation, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
+
+      {task, revision, cut} = interpret(p, original, nil, 20, "first")
+      test_pid = self()
+
+      p = %{
+        p
+        | expiry_clock: fn _ ->
+            send(test_pid, :sampled)
+            {:ok, 0}
+          end
+      }
+
+      assert {:ok, %{claims: [%{artifact: claim}]}} = Tasks.resume(p, "A", grants, task, cut, 20)
+      assert_received :sampled
+      refute_received :sampled
+
+      assert {:ok, %{selection: selection}} =
+               Memory.select(p, "A", grants, task, revision, claim, 26)
+
+      assert_received :sampled
+      refute_received :sampled
+      assert {:ok, :replayed} = Memory.select(p, "A", grants, task, revision, claim, 27)
+      config = %{fingerprint: "local"}
+
+      assert {:ok, %{action: :retain, artifact: ^selection, operation: operation} = job} =
+               Memory.prepare(p, "A", grants, config)
+
+      assert {:ok, ^operation} = Ecto.UUID.cast(operation)
+      assert %{"lifetime" => "finite_support"} = JSON.decode!(job.content)
+
+      assert {:ok, %{revision: corrected}} =
+               Tasks.correct_task(
+                 p,
+                 "A",
+                 grants,
+                 task,
+                 revision,
+                 %{field: "objective", value: "owner"},
+                 30
+               )
+
+      assert {:error, :stale_revision} = Memory.select(p, "A", grants, task, revision, claim, 31)
+      assert {:error, :stale_claim} = Memory.select(p, "A", grants, task, corrected, claim, 32)
+      assert {:ok, :withdrawn} = Memory.settle(p, grants, job, :verified)
+
+      assert {:ok, %{action: :retire, generation: bank} = retirement} =
+               Memory.prepare(p, "A", grants, config)
+
+      assert bank == job.generation
+      assert {:ok, :retired} = Memory.settle(p, grants, retirement, :deleted)
+      assert {:ok, :idle} = Memory.prepare(p, "A", grants, config)
     end
 
     test "task history respects effective time, admission cut, authority and expiry", %{

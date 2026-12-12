@@ -1,17 +1,18 @@
 defmodule Jarvis.Journal.Memory do
   @moduledoc "Bounded immutable memory segments. Remote content is never the authority."
   import Jarvis.Journal.SQL
-  alias Jarvis.Journal.{Evidence, Query}
+  alias Jarvis.Journal.{Evidence, Query, Retention}
   @max_segments 32
 
   # Select an exact supported claim, not the complete transient task body.
   # A finite input remains finite. Projection cannot extend its lifetime.
   def select(p, scope, grants, task, revision, claim, recorded) do
+    p = Retention.sample(p, scope)
+
     result =
       transaction(p.db, fn ->
         Evidence.fence!(p, scope)
-        [[_, ^revision]] = query(p.db, "task_selected_revision", [scope, task])
-        [[field, ^claim]] = query(p.db, "task_claim_selected", [scope, task, claim])
+        field = selected_field(p.db, scope, task, revision, claim)
 
         unless field in ~w(objective blocker activity significance disposition),
           do: fail(:ineligible_knowledge)
@@ -66,9 +67,21 @@ defmodule Jarvis.Journal.Memory do
     result
   end
 
+  defp selected_field(db, scope, task, revision, claim) do
+    unless match?([[_, ^revision]], query(db, "task_selected_revision", [scope, task])),
+      do: fail(:stale_revision)
+
+    case query(db, "task_claim_selected", [scope, task, claim]) do
+      [[field, ^claim]] -> field
+      [] -> fail(:stale_claim)
+    end
+  end
+
   # Allocate a bounded immutable segment of eligible documents. The actual feed UUID
   # and document ID are persisted before the worker can perform a side effect.
   def prepare(p, scope, grants, config) do
+    p = Retention.sample(p, scope)
+
     transaction(p.db, fn ->
       Evidence.fence!(p, scope)
       fingerprint = config.fingerprint
@@ -109,6 +122,8 @@ defmodule Jarvis.Journal.Memory do
   end
 
   def settle(p, grants, job, outcome) do
+    p = Retention.sample(p, job.scope)
+
     transaction(p.db, fn ->
       Evidence.fence!(p, job.scope)
 
@@ -137,6 +152,8 @@ defmodule Jarvis.Journal.Memory do
   # An explicit owner query is the only caller of recall. No source bytes
   # are sent to Hindsight during recall; its returned text is never released.
   def recall(p, scope, grants, config, question, permit) do
+    p = Retention.sample(p, scope)
+
     prepared =
       snapshot(p.db, fn ->
         Evidence.fence!(p, scope)
@@ -174,46 +191,13 @@ defmodule Jarvis.Journal.Memory do
     end
   end
 
-  # An opaque remote candidate is usable only when every supplied document
-  # resolves to an eligible local selection. No remote summary is returned.
-  def candidates(p, scope, grants, generation, cut, documents)
-      when is_list(documents) and length(documents) in 1..16 do
-    snapshot(p.db, fn ->
-      Evidence.fence!(p, scope)
-
-      rows =
-        Enum.map(Enum.uniq(documents), fn doc ->
-          resolve_candidate(p, scope, generation, doc, cut, grants)
-        end)
-
-      rows
-    end)
-  end
-
-  defp id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-
-  defp uuid do
-    <<a::32, b::16, c::16, d::16, e::48>> = :crypto.strong_rand_bytes(16)
-
-    Enum.zip(
-      [
-        a,
-        b,
-        Bitwise.bor(Bitwise.band(c, 0xFFF), 0x4000),
-        Bitwise.bor(Bitwise.band(d, 0x3FFF), 0x8000),
-        e
-      ],
-      [8, 4, 4, 4, 12]
-    )
-    |> Enum.map_join("-", fn {n, size} ->
-      n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(size, "0")
-    end)
-  end
-
   defp durable_originals?(originals, p, scope) do
     Enum.all?(originals, fn [_, id | _] ->
-      query(p.db, "retention_deadline", [scope, id]) in [[[nil, 0]], [[nil, 1]]] or
-        match?([[_, 1]], query(p.db, "retention_deadline", [scope, id]))
+      case query(p.db, "retention_deadline", [scope, id]) do
+        [[nil, _]] -> true
+        [[_, 1]] -> true
+        _ -> false
+      end
     end)
   end
 
@@ -223,7 +207,7 @@ defmodule Jarvis.Journal.Memory do
         :idle
 
       rows ->
-        generation = "g-" <> id()
+        generation = "g-" <> Evidence.id()
         cut = rows |> Enum.map(&List.last/1) |> Enum.max()
 
         write(p.db, "memory_generation", [
@@ -243,8 +227,8 @@ defmodule Jarvis.Journal.Memory do
             seq,
             selection,
             artifact,
-            "d-" <> id(),
-            uuid()
+            "d-" <> Evidence.id(),
+            Ecto.UUID.generate()
           ])
         end
 
@@ -295,16 +279,6 @@ defmodule Jarvis.Journal.Memory do
       end
     else
       {acc, queried, :partial}
-    end
-  end
-
-  defp resolve_candidate(p, scope, generation, doc, cut, grants) do
-    case query(p.db, "memory_candidate", [scope, generation, doc, cut]) do
-      [[id]] ->
-        if Evidence.authorized?(p, scope, id, grants, "answer"), do: id, else: fail(:denied)
-
-      _ ->
-        fail(:unattributed)
     end
   end
 
