@@ -276,7 +276,7 @@ def pipeline(path):
         run(db, "memory_generation", "A", "bank", "fp", "task", 4, "A", "A")
         run(db, "memory_feed", "A", "bank", 1, "task", "t", "doc", "op")
         run(db, "memory_issue", "A", "bank", 1)
-        assert run(db, "memory_current_feed", "A", "bank", 1, "t", "op") == [(1,)]
+        assert run(db, "memory_feed_state", "A", "bank", 1, "t", "op", "doc") == [("building", "issued", "current")]
         assert not run(db, "memory_candidate", "A", "bank", "doc", 4)
         run(db, "memory_applied", "A", "bank", 1, "op")
         run(db, "memory_ready", "A", "bank")

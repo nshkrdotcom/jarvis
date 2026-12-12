@@ -398,18 +398,68 @@ defmodule Jarvis.JournalTest do
       assert {:ok, %{revision: 2}} = Journal.boot(%{p | revision: 2, digest: digest})
     end
 
-    @tag extra_purposes: ["project"]
-    test "a correction withdraws an issued memory job and fences stale selections", %{
-      journal: p,
-      generation: generation
-    } do
-      alias Jarvis.Journal.{Memory, Tasks}
+    defp projection_task(p, generation) do
       grants = %{p.stream => %{retain: true, owner_display: true, project: true}}
 
       assert {:ok, %{dispositions: [%{artifact: original}]}} =
                admit(p, generation, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
 
       {task, revision, cut} = interpret(p, original, nil, 20, "first")
+      {grants, task, revision, cut}
+    end
+
+    defp issued_projection(p, generation) do
+      alias Jarvis.Journal.{Memory, Tasks}
+      {grants, task, revision, cut} = projection_task(p, generation)
+      config = %{fingerprint: "local"}
+      assert {:ok, %{claims: [%{artifact: claim}]}} = Tasks.resume(p, "A", grants, task, cut, 20)
+      assert {:ok, %{selection: _}} = Memory.select(p, "A", grants, task, revision, claim, 26)
+      assert {:ok, %{action: :retain} = job} = Memory.prepare(p, "A", grants, config)
+      {grants, config, job}
+    end
+
+    @tag extra_purposes: ["project"]
+    test "duplicate publication cannot retire the already confirmed bank", %{
+      journal: p,
+      generation: gen
+    } do
+      alias Jarvis.Journal.Memory
+      {grants, config, job} = issued_projection(p, gen)
+      assert {:ok, :published} = Memory.settle(p, grants, job, :verified)
+      assert {:ok, :published} = Memory.settle(p, grants, job, :verified)
+
+      assert {:error, :stale_authority} =
+               Memory.settle(p, grants, %{job | operation: Ecto.UUID.generate()}, :verified)
+
+      assert {:ok, :idle} = Memory.prepare(p, "A", grants, config)
+      assert {:ok, :withdrawn} = Memory.settle(p, grants, job, :conflict)
+      assert {:ok, %{action: :retire}} = Memory.prepare(p, "A", grants, config)
+    end
+
+    @tag extra_purposes: ["project"]
+    test "publication pauses under pressure and reconciles the same operation", %{
+      journal: p,
+      generation: gen
+    } do
+      alias Jarvis.Journal.Memory
+      {grants, config, job} = issued_projection(p, gen)
+      low = %{p | available_bytes: fn -> {:ok, 0} end}
+      assert {:error, :capacity} = Memory.settle(low, grants, job, :verified)
+      assert {:ok, %{metadata_bytes: used}} = Journal.Budget.status(p)
+      capped = %{p | limits: %{p.limits | "metadata_bytes" => used}}
+      assert {:error, :capacity} = Memory.settle(capped, grants, job, :verified)
+      retry = %{job | previous: "issued"}
+      assert {:ok, ^retry} = Memory.prepare(p, "A", grants, config)
+      assert {:ok, :published} = Memory.settle(p, grants, job, :verified)
+    end
+
+    @tag extra_purposes: ["project"]
+    test "a correction withdraws an issued memory job and fences stale selections", %{
+      journal: p,
+      generation: generation
+    } do
+      alias Jarvis.Journal.{Memory, Tasks}
+      {grants, task, revision, cut} = projection_task(p, generation)
       test_pid = self()
 
       p = %{
@@ -457,7 +507,8 @@ defmodule Jarvis.JournalTest do
                Memory.prepare(p, "A", grants, config)
 
       assert bank == job.generation
-      assert {:ok, :retired} = Memory.settle(p, grants, retirement, :deleted)
+      low = %{p | available_bytes: fn -> {:ok, 0} end}
+      assert {:ok, :retired} = Memory.settle(low, grants, retirement, :deleted)
       assert {:ok, :idle} = Memory.prepare(p, "A", grants, config)
     end
 

@@ -398,8 +398,11 @@ INSERT INTO feed(scope,generation,seq,selection_key,artifact,external_id,operati
 UPDATE feed SET state='issued' WHERE scope=? AND generation=? AND seq=? AND state IN ('pending','issued','unknown');
 -- memory_retiring
 UPDATE generation SET selected=0,state='retiring' WHERE scope=? AND id=? AND state<>'retired';
--- memory_current_feed
-SELECT 1 FROM feed f JOIN selection_state s ON s.scope=f.scope AND s.artifact=f.artifact JOIN generation g ON g.scope=f.scope AND g.id=f.generation WHERE f.scope=? AND f.generation=? AND f.seq=? AND f.artifact=? AND f.operation=? AND s.state='current' AND g.state='building' AND f.state='issued';
+-- memory_feed_state
+SELECT g.state,f.state,s.state FROM feed f
+JOIN generation g ON g.scope=f.scope AND g.id=f.generation
+LEFT JOIN selection_state s ON s.scope=f.scope AND s.artifact=f.artifact
+WHERE f.scope=? AND f.generation=? AND f.seq=? AND f.artifact=? AND f.operation=? AND f.external_id=?;
 -- memory_applied
 UPDATE feed SET state='applied' WHERE scope=? AND generation=? AND seq=? AND operation=? AND state='issued';
 -- memory_ready

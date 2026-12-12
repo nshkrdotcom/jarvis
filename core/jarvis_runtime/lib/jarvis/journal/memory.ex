@@ -1,7 +1,7 @@
 defmodule Jarvis.Journal.Memory do
   @moduledoc "Bounded immutable memory segments. Remote content is never the authority."
   import Jarvis.Journal.SQL
-  alias Jarvis.Journal.{Evidence, Query, Retention}
+  alias Jarvis.Journal.{Budget, Evidence, Query, Retention}
   @max_segments 32
 
   # Select an exact supported claim, not the complete transient task body.
@@ -10,7 +10,7 @@ defmodule Jarvis.Journal.Memory do
     p = Retention.sample(p, scope)
 
     result =
-      Jarvis.Journal.Budget.routine(p, fn ->
+      Budget.routine(p, fn ->
         Evidence.fence!(p, scope)
         field = selected_field(p.db, scope, task, revision, claim)
 
@@ -81,7 +81,7 @@ defmodule Jarvis.Journal.Memory do
   # and document ID are persisted before the worker can perform a side effect.
   def prepare(p, scope, grants, config) do
     p = Retention.sample(p, scope)
-    reserve = Jarvis.Journal.Budget.verify_reserve(p)
+    reserve = Budget.verify_reserve(p)
 
     transaction(p.db, fn ->
       Evidence.fence!(p, scope)
@@ -96,7 +96,7 @@ defmodule Jarvis.Journal.Memory do
 
         [] ->
           job = pending_job(p, scope, grants, fingerprint)
-          Jarvis.Journal.Budget.check!(p)
+          Budget.check!(p)
           job
       end
     end)
@@ -127,30 +127,35 @@ defmodule Jarvis.Journal.Memory do
     end
   end
 
-  def settle(p, grants, job, outcome) do
-    p = Retention.sample(p, job.scope)
-
+  def settle(p, _grants, %{action: :retire} = job, outcome) do
     transaction(p.db, fn ->
       Evidence.fence!(p, job.scope)
 
-      case {job.action, outcome} do
-        {:retire, :deleted} ->
-          write(p.db, "memory_retired", [job.scope, job.generation])
-          :retired
+      if outcome == :deleted do
+        write(p.db, "memory_retired", [job.scope, job.generation])
+        :retired
+      else
+        :retry
+      end
+    end)
+  end
 
-        {:retire, _} ->
-          :retry
+  def settle(p, grants, %{action: :retain} = job, outcome) do
+    p = Retention.sample(p, job.scope)
+    reserve = if outcome == :verified, do: Budget.verify_reserve(p)
 
-        {:retain, :verified} ->
-          settle_publication(p, job, grants)
+    transaction(p.db, fn ->
+      Evidence.fence!(p, job.scope)
+      identity = [job.scope, job.generation, job.seq, job.artifact, job.operation, job.document]
 
-        {:retain, :conflict} ->
-          query(p.db, "memory_retiring", [job.scope, job.generation])
-          :withdrawn
-
-        {:retain, _} ->
-          query(p.db, "memory_unknown", [job.scope, job.generation, job.seq, job.operation])
-          :retry
+      case query(p.db, "memory_feed_state", identity) do
+        [[state, _, _]] when state in ["retiring", "retired"] -> :withdrawn
+        [[_, _, _]] when outcome == :conflict -> withdraw(p, job)
+        [["ready", "applied", "current"]] -> :published
+        [["building", "applied", "current"]] -> :applied
+        [["building", "issued", "current"]] -> settle_issued(p, job, grants, outcome, reserve)
+        [["building", "issued", _]] -> withdraw(p, job)
+        _ -> fail(:stale_authority)
       end
     end)
   end
@@ -245,29 +250,39 @@ defmodule Jarvis.Journal.Memory do
     end
   end
 
-  defp settle_publication(p, job, grants) do
-    if Evidence.authorized?(p, job.scope, job.artifact, grants, "project") and
-         query(p.db, "memory_current_feed", [
-           job.scope,
-           job.generation,
-           job.seq,
-           job.artifact,
-           job.operation
-         ]) == [[1]] do
-      write(p.db, "memory_applied", [job.scope, job.generation, job.seq, job.operation])
-
-      case query(p.db, "memory_outstanding", [job.scope, job.generation]) do
-        [[0]] ->
-          write(p.db, "memory_ready", [job.scope, job.generation])
-          :published
-
-        _ ->
-          :applied
-      end
+  defp settle_issued(p, job, grants, :verified, reserve) do
+    if Evidence.authorized?(p, job.scope, job.artifact, grants, "project") do
+      if reserve != :ok, do: fail(:capacity)
+      Budget.check!(p)
+      result = apply_feed(p, job)
+      Budget.check!(p)
+      result
     else
-      query(p.db, "memory_retiring", [job.scope, job.generation])
-      :withdrawn
+      withdraw(p, job)
     end
+  end
+
+  defp settle_issued(p, job, _, _, _) do
+    write(p.db, "memory_unknown", [job.scope, job.generation, job.seq, job.operation])
+    :retry
+  end
+
+  defp apply_feed(p, job) do
+    write(p.db, "memory_applied", [job.scope, job.generation, job.seq, job.operation])
+
+    case query(p.db, "memory_outstanding", [job.scope, job.generation]) do
+      [[0]] ->
+        write(p.db, "memory_ready", [job.scope, job.generation])
+        :published
+
+      _ ->
+        :applied
+    end
+  end
+
+  defp withdraw(p, job) do
+    write(p.db, "memory_retiring", [job.scope, job.generation])
+    :withdrawn
   end
 
   defp recall_generation(allowed, config, g, question, acc, queried, state) do
