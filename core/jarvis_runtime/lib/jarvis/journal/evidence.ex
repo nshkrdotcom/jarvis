@@ -89,6 +89,15 @@ defmodule Jarvis.Journal.Evidence do
     Enum.find(Map.values(Journal.streams(p)), &(elem(&1.stream, 0) == scope)) || fail(:denied)
   end
 
+  def stopped_basis!(p) do
+    identity = [p.profile, p.store, p.revision, p.guard, p.digest]
+
+    case query(p.db, "stopped_basis", identity) do
+      [[epoch, cut]] -> %{identity: identity, epoch: epoch, cut: cut}
+      [] -> fail(:denied)
+    end
+  end
+
   def fence!(p, scope) do
     d = scope_descriptor!(p, scope)
     name = if Map.get(p, :read_mode) == :saved, do: "saved_scope_fence", else: "scope_fence"

@@ -353,9 +353,9 @@ SELECT min(expires_us) FROM retention_entry WHERE scope=? AND pinned=0 AND expir
 SELECT artifact FROM retention_entry WHERE scope=? AND pinned=0 AND expires_us<=? ORDER BY expires_us,artifact LIMIT 64;
 -- mark_expired
 INSERT OR IGNORE INTO tombstone SELECT scope,source,native_key,native_rev,'expired' FROM artifact WHERE scope=? AND id=?;
--- expiry_basis
+-- stopped_basis
 SELECT gate_epoch,coalesce((SELECT seq FROM sqlite_sequence WHERE name='artifact'),0)
-FROM profile WHERE profile_id=? AND store_id=? AND config_rev=? AND guard_token=? AND mode='disarmed';
+FROM profile WHERE profile_id=? AND store_id=? AND config_rev=? AND guard_token=? AND config_digest=CAST(? AS BLOB) AND mode='disarmed';
 -- expiry_affected
 WITH RECURSIVE affected(scope,id) AS (
  SELECT scope,artifact FROM retention_entry WHERE pinned=0 AND expires_us<=?

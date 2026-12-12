@@ -116,16 +116,11 @@ defmodule Jarvis.Journal.Database do
     with {:ok, %{type: :regular, links: 1}} <- File.lstat(path),
          {:ok, db} <- Native.open(path, mode: :readonly) do
       try do
-        with {:ok, [[cut]]} <-
-               rows(
-                 db,
-                 "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='artifact'),0)",
-                 []
-               ),
-             {:ok, counts} <-
-               rows(db, "SELECT scope,count(*) FROM artifact GROUP BY scope ORDER BY scope", []),
-             {:ok, [["disarmed"]]} <- rows(db, "SELECT mode FROM profile WHERE singleton=1", []) do
-          {:ok, %{cut: cut, counts: counts}}
+        with {:ok, [["disarmed"]]} <- rows(db, "SELECT mode FROM profile WHERE singleton=1", []),
+             {:ok, [[cut]]} <- rows(db, Journal.SQL.statement!("backup_cut"), []),
+             {:ok, counts} <- rows(db, Journal.SQL.statement!("backup_counts"), []),
+             {:ok, streams} <- rows(db, Journal.SQL.statement!("backup_streams"), []) do
+          {:ok, %{cut: cut, counts: counts, streams: streams}}
         else
           _ -> {:error, :snapshot_failed}
         end

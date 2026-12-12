@@ -292,8 +292,8 @@ def pipeline(path):
         assert run(db, "restriction_victims", "A", "S", None, "d", 41, 41, None) == [("x",)]
         run(db, "restriction_block", "A", "S", "deny", "d", 41, 41, None)
         run(db, "restriction_begin", "forget", "A", KEY, DIGEST, "next", "{}", 15)
-        assert run(db, "expiry_basis", "p", "store", 1, "g") == [(2, 4)]
-        assert not run(db, "expiry_basis", "p", "store", 2, "g")
+        assert run(db, "stopped_basis", "p", "store", 1, "g", DIGEST) == [(2, 4)]
+        assert not run(db, "stopped_basis", "p", "store", 2, "g", DIGEST)
         assert run(db, "expiry_preview", 111) == [("A", "text", 1, 3)]
         assert run(db, "expiry_affected", 110) == [(0,)]
         assert run(db, "expiry_affected", 111) == [(4,)]

@@ -55,11 +55,13 @@ defmodule Jarvis.Journal.SQL do
     end
   end
 
+  def statement!(name), do: Map.fetch!(@queries, name)
+
   def query(db, name, args), do: execute(db, name, args).rows || []
 
   defp execute(db, name, args) do
     Repo.on(db, fn ->
-      case Repo.query(Map.fetch!(@queries, name), args,
+      case Repo.query(statement!(name), args,
              log: false,
              timeout: 10_000
            ) do

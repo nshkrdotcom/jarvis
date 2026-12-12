@@ -903,6 +903,48 @@ defmodule Jarvis.JournalTest do
       assert {:ok, [%{id: ^third}]} = Journal.history(b)
     end
 
+    test "a gap-only advance appears in restore review and stays retired after recovery", %{
+      journal: p,
+      generation: gen,
+      db_path: file
+    } do
+      alias Jarvis.Journal.Recovery
+      assert {:error, :denied} = Recovery.state(p)
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
+      path = file <> ".snapshot"
+      assert :ok = Database.backup(p.db, path)
+      assert {:ok, snapshot} = Database.inspect_summary(path)
+      assert {:ok, _} = Journal.arm(p)
+      assert {:ok, %{generation: writer}} = Journal.handoff(p)
+      gap = %Gap{reason: "overflow", count: 6, start_us: nil, end_us: 50}
+      assert {:ok, _} = admit(p, writer, 1, nil, "next", [gap], 51)
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => writer})
+      assert {:ok, current} = Recovery.state(p)
+      assert snapshot.cut == current.cut
+
+      assert {:ok, [%{scope: "A", source: "editor", stream: "main", first: 1, last: 6}]} =
+               Recovery.losses(snapshot.streams, current.streams)
+
+      assert {:error, :restore_boundary} = Recovery.losses(current.streams, snapshot.streams)
+      assert {:error, :restore_boundary} = Recovery.losses(current.streams, [])
+      [row] = current.streams
+
+      assert {:error, :restore_boundary} =
+               Recovery.losses([List.replace_at(row, 5, "other")], current.streams)
+
+      stop_supervised!(Database)
+      staged = %{p | db: open_database(path)}
+      assert {:ok, :restored} = Recovery.restore(staged, current, "fresh", 0)
+      assert {:ok, restored} = Journal.boot(%{staged | store: "fresh"})
+      assert {:ok, _} = Journal.arm(restored)
+
+      assert {:ok, %{generation: new, next_seq: 7, checkpoint: "next"}} =
+               Journal.handoff(restored)
+
+      assert {:ok, %{status: :retired, retirement: :restore_loss, next_seq: 7}} =
+               admit(restored, new, 1, nil, "next", [gap], 52)
+    end
+
     test "known and unknown gaps occupy exact sequence widths", %{journal: b, generation: latest} do
       gap = %Gap{reason: "overflow", count: 6, start_us: nil, end_us: 50}
       unknown = %Gap{reason: "source_restart", count: nil, start_us: 50, end_us: nil}

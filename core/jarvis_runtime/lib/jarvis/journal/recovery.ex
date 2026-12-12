@@ -5,7 +5,7 @@ defmodule Jarvis.Journal.Recovery do
 
   def state(p) do
     snapshot(p.db, fn ->
-      [[cut]] = query(p.db, "backup_cut", [])
+      %{cut: cut} = Jarvis.Journal.Evidence.stopped_basis!(p)
       if query(p.db, "unknown_attempts", []) != [[0]], do: fail(:uncertain_execution)
 
       %{
@@ -26,8 +26,13 @@ defmodule Jarvis.Journal.Recovery do
       if query(p.db, "unknown_attempts", []) != [[0]], do: fail(:uncertain_execution)
       old = query(p.db, "backup_streams", [])
 
-      unless length(old) == length(current.streams) and length(current.markers) <= 100_000,
-        do: fail(:restore_boundary)
+      if length(current.markers) > 100_000, do: fail(:restore_boundary)
+
+      plan =
+        case frontier_plan(old, current.streams) do
+          {:ok, rows} -> rows
+          {:error, reason} -> fail(reason)
+        end
 
       write(p.db, "restore_identity", [
         next_store,
@@ -41,7 +46,7 @@ defmodule Jarvis.Journal.Recovery do
       query(p.db, "restore_ordinal_seed", [current.cut])
       query(p.db, "restore_ordinal", [current.cut])
 
-      restore_frontiers(old, current, next_store, p)
+      restore_frontiers(plan, next_store, p.db)
 
       for marker <- current.markers, do: query(p.db, "restore_marker", marker)
       query(p.db, "boot_attempts", [System.system_time(:microsecond)])
@@ -102,47 +107,58 @@ defmodule Jarvis.Journal.Recovery do
 
   defp expire(_, _, _, _), do: fail(:maintenance_required)
 
-  defp restore_frontiers(old, current, next_store, p) do
-    for {[scope, source, stream, prior_gen, prior_next, _prior_checkpoint, prior_retired],
-         [scope2, source2, stream2, generation, next, checkpoint, retired]} <-
-          Enum.zip(old, current.streams) do
-      unless {scope, source, stream} == {scope2, source2, stream2} and next >= prior_next and
-               retired >= prior_retired,
-             do: fail(:restore_boundary)
+  @doc "Report exact lost positions, including gaps with no artifact ordinal."
+  def losses(saved, current) do
+    with {:ok, plan} <- frontier_plan(saved, current) do
+      {:ok, for(%{loss: loss} <- plan, loss != nil, do: loss)}
+    end
+  end
 
-      if next > prior_next do
-        digest =
-          :crypto.hash(
-            :sha256,
-            :erlang.term_to_binary([next_store, scope, source, stream, prior_next, next])
-          )
+  # Both inputs are ordered by the same composite stream identity. Do not
+  # accept an unmatched suffix or a divergent checkpoint at an equal offset.
+  defp frontier_plan(saved, current) when length(saved) == length(current) do
+    plan = Enum.zip_with(saved, current, &frontier/2)
+    if :invalid in plan, do: {:error, :restore_boundary}, else: {:ok, plan}
+  end
 
-        write(p.db, "receipt", [scope, source, stream, prior_next, next - 1, digest, nil, "gap"])
+  defp frontier_plan(_, _), do: {:error, :restore_boundary}
 
-        write(p.db, "gap", [
-          scope,
-          source,
-          stream,
-          prior_next,
-          nil,
-          nil,
-          "restore_loss",
-          JSON.encode!(%{"count" => next - prior_next})
-        ])
+  defp frontier(
+         [scope, source, stream, old_gen, first, prior_checkpoint, old_retired],
+         [scope, source, stream, generation, next, checkpoint, retired]
+       )
+       when retired >= old_retired and
+              (next > first or (next == first and checkpoint == prior_checkpoint)) do
+    loss =
+      if next > first do
+        %{scope: scope, source: source, stream: stream, first: first, last: next - 1}
       end
 
-      # Never compact accepted backup positions. A missing post-backup range
-      # remains a real explicit gap, not a successful replay receipt.
-      write(p.db, "restore_frontier", [
-        max(generation, prior_gen) + 1,
-        next,
-        checkpoint,
-        prior_retired,
-        scope,
-        source,
-        stream,
-        prior_next
-      ])
+    %{
+      loss: loss,
+      key: [scope, source, stream],
+      first: first,
+      next: next,
+      generation: max(generation, old_gen) + 1,
+      checkpoint: checkpoint,
+      retired: old_retired
+    }
+  end
+
+  defp frontier(_, _), do: :invalid
+
+  defp restore_frontiers(plan, next_store, db) do
+    for row <- plan do
+      if row.loss do
+        identity = [next_store | row.key] ++ [row.first, row.next]
+        digest = :crypto.hash(:sha256, :erlang.term_to_binary(identity))
+        write(db, "receipt", row.key ++ [row.first, row.loss.last, digest, nil, "gap"])
+        detail = JSON.encode!(%{"count" => row.next - row.first})
+        write(db, "gap", row.key ++ [row.first, nil, nil, "restore_loss", detail])
+      end
+
+      args = [row.generation, row.next, row.checkpoint, row.retired]
+      write(db, "restore_frontier", args ++ row.key ++ [row.first])
     end
   end
 

@@ -89,23 +89,11 @@ defmodule Jarvis.Journal.Retention do
 
   def preview(p, cut) when is_integer(cut) and cut >= 0 do
     snapshot(p.db, fn ->
-      identity = [p.profile, p.store, p.revision, p.guard]
-
-      case query(p.db, "expiry_basis", identity) do
-        [[epoch, ordinal]] ->
-          due = query(p.db, "expiry_preview", [cut])
-          affected = affected_count(p.db, due, cut)
-          basis = {identity, epoch, ordinal, cut, due, affected}
-
-          %{
-            due: due,
-            affected: affected,
-            digest: :crypto.hash(:sha256, :erlang.term_to_binary(basis))
-          }
-
-        [] ->
-          fail(:denied)
-      end
+      basis = Jarvis.Journal.Evidence.stopped_basis!(p)
+      due = query(p.db, "expiry_preview", [cut])
+      affected = affected_count(p.db, due, cut)
+      digest = Jarvis.Journal.Evidence.digest({basis, cut, due, affected})
+      %{due: due, affected: affected, digest: digest}
     end)
   end
 
