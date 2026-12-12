@@ -253,6 +253,15 @@ defmodule Jarvis.JournalTest do
       assert before_write.pressure == :normal
     end
 
+    test "low space after arm still permits replay and disarm", %{journal: p, generation: gen} do
+      first = edit("r1", 1, "timeout=3")
+      assert {:ok, receipt} = admit(p, gen, 1, nil, "one", [first], 10)
+      low = %{p | available_bytes: fn -> {:ok, p.limits["maintenance_reserve_bytes"]} end}
+      assert {:ok, ^receipt} = admit(low, gen, 1, nil, "one", [first], 11)
+      assert {:error, :capacity} = admit(low, gen, 2, "one", "two", [edit("r2", 2, "new")], 12)
+      assert {:ok, :ok} = Journal.disarm(low, %{p.stream => gen})
+    end
+
     test "arming requires a measured maintenance reserve", %{journal: p, generation: gen} do
       assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
 

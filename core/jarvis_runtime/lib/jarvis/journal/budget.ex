@@ -37,6 +37,8 @@ defmodule Jarvis.Journal.Budget do
     else
       _ -> {:error, :capacity}
     end
+  catch
+    :exit, _ -> {:error, :capacity}
   end
 
   def verify_reserve(_), do: {:error, :capacity}
@@ -47,10 +49,12 @@ defmodule Jarvis.Journal.Budget do
   end
 
   def routine(p, run) do
-    transaction(p.db, fn ->
-      result = run.()
-      check!(p)
-      result
-    end)
+    with :ok <- verify_reserve(p) do
+      transaction(p.db, fn ->
+        result = run.()
+        check!(p)
+        result
+      end)
+    end
   end
 end

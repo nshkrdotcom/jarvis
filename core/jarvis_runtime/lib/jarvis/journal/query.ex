@@ -11,8 +11,10 @@ defmodule Jarvis.Journal.Query do
     snapshot(p.db, fn ->
       fence!(p, scope)
 
+      streams = Journal.streams(p)
+
       allowed =
-        Journal.streams(p)
+        streams
         |> Map.values()
         |> Enum.filter(fn x ->
           elem(x.stream, 0) == scope and SourceItem.allowed?(x, "owner_display") and
@@ -32,27 +34,38 @@ defmodule Jarvis.Journal.Query do
           MapSet.member?(sources, {source, stream})
         end)
 
-      head =
-        working_head(p, scope, grants)
+      in_scope = Enum.count(streams, fn {{s, _, _}, _} -> s == scope end)
 
-      all_streams = Enum.count(Journal.streams(p), fn {{s, _, _}, _} -> s == scope end)
-      full = length(allowed) == all_streams
-
-      Map.merge(head, %{
-        frontiers: coverage,
-        gaps: gaps,
-        units: if(full, do: query(p.db, "unit_counts", [scope]), else: []),
-        collecting:
-          if(full,
-            do: query(p.db, "demand_count", [scope]) |> List.flatten() |> List.first(),
-            else: nil
-          ),
-        retention: if(full, do: Jarvis.Journal.Retention.status(p, scope), else: []),
-        tasks: Tasks.list(p, scope, grants),
-        memory: if(full, do: query(p.db, "memory_counts", [scope]), else: []),
-        aggregate_coverage: if(full, do: :scope, else: :restricted)
-      })
+      working_head(p, scope, grants)
+      |> Map.merge(%{frontiers: coverage, gaps: gaps, tasks: Tasks.list(p, scope, grants)})
+      |> Map.merge(
+        aggregates(p, scope, length(allowed) == in_scope, in_scope == map_size(streams))
+      )
     end)
+  end
+
+  defp aggregates(p, scope, true, whole_profile) do
+    [[collecting]] = query(p.db, "demand_count", [scope])
+
+    %{
+      units: query(p.db, "unit_counts", [scope]),
+      collecting: collecting,
+      budget: if(whole_profile, do: Journal.Budget.usage(p)),
+      retention: Journal.Retention.status(p, scope),
+      memory: query(p.db, "memory_counts", [scope]),
+      aggregate_coverage: :scope
+    }
+  end
+
+  defp aggregates(_, _, false, _) do
+    %{
+      units: [],
+      collecting: nil,
+      budget: nil,
+      retention: [],
+      memory: [],
+      aggregate_coverage: :restricted
+    }
   end
 
   # Exact lexical and locally resolved semantic discovery. Remote summaries

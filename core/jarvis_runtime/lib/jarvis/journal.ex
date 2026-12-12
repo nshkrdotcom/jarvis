@@ -133,9 +133,7 @@ defmodule Jarvis.Journal do
   end
 
   def mode(p, "ready") do
-    with :ok <- Budget.verify_reserve(p) do
-      Budget.routine(p, fn -> write(p.db, "mode", ["ready", p.gate_epoch]) end)
-    end
+    Budget.routine(p, fn -> write(p.db, "mode", ["ready", p.gate_epoch]) end)
   end
 
   def mode(p, "disarmed") do
@@ -205,6 +203,7 @@ defmodule Jarvis.Journal do
   @doc "Admit one sealed, ordered batch under the current writer and read deadline."
   def admit(p, generation, first, previous, following, items, recorded_us, deadline) do
     span = Jarvis.Journal.Telemetry.start(p, :admission)
+    reserve = Budget.verify_reserve(p)
 
     result =
       transaction(p.db, fn ->
@@ -244,6 +243,9 @@ defmodule Jarvis.Journal do
 
             first != next or previous != cursor ->
               fail(:cursor_conflict)
+
+            reserve != :ok ->
+              fail(:capacity)
 
             true ->
               Budget.check!(p)

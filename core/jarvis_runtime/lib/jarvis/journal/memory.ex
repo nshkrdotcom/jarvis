@@ -81,6 +81,7 @@ defmodule Jarvis.Journal.Memory do
   # and document ID are persisted before the worker can perform a side effect.
   def prepare(p, scope, grants, config) do
     p = Retention.sample(p, scope)
+    reserve = Jarvis.Journal.Budget.verify_reserve(p)
 
     transaction(p.db, fn ->
       Evidence.fence!(p, scope)
@@ -89,6 +90,9 @@ defmodule Jarvis.Journal.Memory do
       case query(p.db, "memory_retire", [scope, fingerprint]) do
         [[generation]] ->
           %{action: :retire, scope: scope, generation: generation}
+
+        [] when reserve != :ok ->
+          fail(:capacity)
 
         [] ->
           job = pending_job(p, scope, grants, fingerprint)
