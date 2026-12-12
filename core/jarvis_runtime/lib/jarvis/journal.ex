@@ -132,12 +132,13 @@ defmodule Jarvis.Journal do
     end
   end
 
-  def mode(p, "ready") do
-    Budget.routine(p, fn -> write(p.db, "mode", ["ready", p.gate_epoch]) end)
-  end
-
-  def mode(p, "disarmed") do
-    transaction(p.db, fn -> write(p.db, "mode", ["disarmed", p.gate_epoch]) end)
+  def arm(p) do
+    with :ok <- Budget.verify_reserve(p) do
+      transaction(p.db, fn ->
+        write(p.db, "mode", ["ready", p.gate_epoch])
+        Budget.baseline!(p)
+      end)
+    end
   end
 
   @doc "Persist the local stop and writer invalidation in one transaction."

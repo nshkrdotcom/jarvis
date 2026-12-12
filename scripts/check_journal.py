@@ -222,6 +222,7 @@ def pipeline(path):
         run(db, "index_text", "A", "x", "abc")
         run(db, "retention_policy", "A", "text", 100, 10)
         run(db, "retention_record", "A", "x", "text", 1, 111, 3)
+        assert run(db, "retention_baseline") == [("A", "text", 3)]
         assert run(db, "retention_capacity", "A", "text") == [(1, 100, 10, 3)]
         allocated, free, payload = run(db, "storage_usage")[0]
         assert allocated > free >= 0 and payload == 3

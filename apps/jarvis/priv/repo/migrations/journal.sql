@@ -405,7 +405,7 @@ CREATE TABLE origin_block (
 CREATE TABLE retention_policy (
  scope TEXT NOT NULL REFERENCES scope(id), class TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK(revision>0),
- ttl_us INTEGER CHECK(ttl_us>0), byte_budget INTEGER CHECK(byte_budget>0),
+ ttl_us INTEGER CHECK(ttl_us>0), byte_budget INTEGER NOT NULL CHECK(byte_budget>0),
  cap_mode TEXT NOT NULL CHECK(cap_mode IN ('pause','rolling')),
  used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0),
  item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count>=0),

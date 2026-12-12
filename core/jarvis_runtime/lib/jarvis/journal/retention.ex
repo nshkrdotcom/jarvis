@@ -73,7 +73,18 @@ defmodule Jarvis.Journal.Retention do
   end
 
   def status(p, scope) do
-    query(p.db, "retention_status", [scope])
+    for [class, ttl, cap, mode, bytes, count] <- query(p.db, "retention_status", [scope]) do
+      measurement = Jarvis.Journal.Budget.measure(p[:growth], {scope, class}, bytes, cap, ttl)
+
+      Map.merge(measurement, %{
+        class: class,
+        ttl_us: ttl,
+        cap: cap,
+        mode: mode,
+        bytes: bytes,
+        count: count
+      })
+    end
   end
 
   def preview(p, cut) do

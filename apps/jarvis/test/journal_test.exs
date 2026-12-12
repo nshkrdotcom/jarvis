@@ -56,7 +56,7 @@ defmodule Jarvis.JournalTest do
     assert {:ok, %{originals: 1}} = Journal.Restriction.commit(p, pending, 100)
     assert Journal.Restriction.committed?(%{p | guard: token}, pending)
     assert {:ok, next} = Journal.boot(%{p | guard: token})
-    assert {:ok, :ok} = Journal.mode(next, "ready")
+    assert {:ok, %{metadata: _}} = Journal.arm(next)
     assert {:ok, %{generation: writer}} = Journal.handoff(next)
     {next, writer}
   end
@@ -193,9 +193,9 @@ defmodule Jarvis.JournalTest do
 
       p = %{p | db: open_database(file)}
       assert {:ok, a} = Journal.boot(p)
-      assert {:ok, :ok} = Journal.mode(a, "ready")
+      assert {:ok, %{{"A", "editor-snapshots"} => 0, metadata: _} = baseline} = Journal.arm(a)
       assert {:ok, %{generation: gen}} = Journal.handoff(a)
-      %{journal: a, generation: gen, db_path: file}
+      %{journal: a, generation: gen, db_path: file, baseline: baseline}
     end
 
     test "a superseded discovery worker cannot expire the new owner's history", %{
@@ -209,7 +209,7 @@ defmodule Jarvis.JournalTest do
 
       assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
       assert {:ok, next} = Journal.boot(p)
-      assert {:ok, :ok} = Journal.mode(next, "ready")
+      assert {:ok, %{metadata: _}} = Journal.arm(next)
       stale = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
       assert {:error, :stale_authority} = Context.discover(stale, "A", grants, 12)
       assert {:ok, [%{id: ^id}]} = Journal.history(next)
@@ -299,6 +299,30 @@ defmodule Jarvis.JournalTest do
       assert remaining == bytes - byte_size("timeout=3") + byte_size("new")
     end
 
+    test "capacity estimates use net growth and identify a time-limited policy" do
+      alias Jarvis.Journal.Budget
+      sample = %{elapsed_ms: 60_000, bytes: %{{"A", "raw"} => 500, metadata: 700}}
+
+      assert %{pressure: :warning, forecast: %{bytes_per_hour: 6000, seconds_to_cap: 120}} =
+               Budget.measure(sample, :metadata, 800, 1000)
+
+      assert %{pressure: :normal, forecast: %{seconds_to_cap: 240, limiting: :time}} =
+               Budget.measure(sample, {"A", "raw"}, 600, 1000, 120_000_000)
+
+      assert %{pressure: :full, forecast: %{seconds_to_cap: 0}} =
+               Budget.measure(sample, :metadata, 1001, 1000)
+
+      for unavailable <- [
+            nil,
+            %{sample | elapsed_ms: 59_999},
+            %{sample | bytes: %{}},
+            %{sample | bytes: %{metadata: 800}},
+            %{sample | bytes: %{metadata: 900}}
+          ] do
+        assert %{forecast: :unknown} = Budget.measure(unavailable, :metadata, 800, 1000)
+      end
+    end
+
     test "a write crossing the budget rolls back the whole derived artifact", %{journal: p} do
       alias Jarvis.Journal.Budget
       assert {:ok, %{metadata_bytes: used} = before_write} = Budget.status(p)
@@ -340,11 +364,11 @@ defmodule Jarvis.JournalTest do
       assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
 
       assert {:error, :capacity} =
-               Journal.mode(%{p | available_bytes: fn -> {:ok, 0} end}, "ready")
+               Journal.arm(%{p | available_bytes: fn -> {:ok, 0} end})
 
-      assert {:error, :capacity} = Journal.mode(Map.delete(p, :available_bytes), "ready")
-      assert {:error, :capacity} = Journal.mode(%{p | limits: %{}}, "ready")
-      assert {:ok, :ok} = Journal.mode(p, "ready")
+      assert {:error, :capacity} = Journal.arm(Map.delete(p, :available_bytes))
+      assert {:error, :capacity} = Journal.arm(%{p | limits: %{}})
+      assert {:ok, %{metadata: _}} = Journal.arm(p)
     end
 
     test "only the disarmed winner selects a settings snapshot and its exact retry replays", %{
@@ -510,6 +534,7 @@ defmodule Jarvis.JournalTest do
     end
 
     test "idle discovery, immediate measurement, replay and withdrawal of display", %{
+      baseline: baseline,
       journal: p,
       generation: generation
     } do
@@ -528,6 +553,13 @@ defmodule Jarvis.JournalTest do
                Query.current(p, "A", grants)
 
       assert is_map(measured)
+      assert [%{forecast: :unknown}] = view.retention
+      sample = Map.put(p, :growth, %{elapsed_ms: 60_000, bytes: baseline})
+
+      assert {:ok, %{retention: [%{bytes: size, forecast: %{bytes_per_hour: rate}}]}} =
+               Query.current(sample, "A", grants)
+
+      assert rate == 60 * size
       assert {:ok, %RetainedReceipt{}} = admit(p, generation, 1, nil, "one", [item], 12)
       assert {:ok, %{scanned: 1, count: 0}} = Context.discover(p, "A", grants, 13)
       assert {:ok, ^view} = Query.current(p, "A", grants)
@@ -621,7 +653,7 @@ defmodule Jarvis.JournalTest do
       assert {:ok, b} = Journal.boot(%{p | db: reopened})
       assert {:error, :stale_authority} = Journal.handoff(b)
       assert {:error, :stale_authority} = Journal.history(b)
-      assert {:ok, :ok} = Journal.mode(b, "ready")
+      assert {:ok, %{metadata: _}} = Journal.arm(b)
       assert {:ok, %{generation: latest}} = Journal.handoff(b)
       assert {:error, :stale_authority} = Journal.history(%{p | db: reopened})
       assert {:ok, rows} = Journal.history(b)
@@ -733,7 +765,7 @@ defmodule Jarvis.JournalTest do
 
       assert {:ok, :ok} = Journal.disarm(b, %{b.stream => latest})
       assert {:error, :stale_authority} = Journal.history(b)
-      assert {:ok, :ok} = Journal.mode(b, "ready")
+      assert {:ok, %{metadata: _}} = Journal.arm(b)
       assert {:ok, %{generation: after_stop, next_seq: 1}} = Journal.handoff(b)
       assert after_stop == latest + 2
     end

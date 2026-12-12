@@ -65,6 +65,7 @@ defmodule Jarvis.ProfileGate do
        views: %{},
        live_frontiers: %{},
        journal: journal,
+       arm_baseline: nil,
        journals: if(journal, do: Journal.streams(journal), else: %{}),
        writers: %{},
        pending_writers: %{},
@@ -208,12 +209,14 @@ defmodule Jarvis.ProfileGate do
   defp reply(from, result), do: GenServer.reply(from, result)
 
   defp finish_db(s, %{action: {:arm, key}, from: from}, result) do
-    if result == {:ok, :ok} and s.phase == :preparing and s.binding == key do
-      reply(from, :confirm_arm)
-      %{s | phase: :arming, deadline: now() + 2_000}
-    else
-      reply(from, {:error, :denied})
-      close(s)
+    case result do
+      {:ok, bytes} when is_map(bytes) and s.phase == :preparing and s.binding == key ->
+        reply(from, :confirm_arm)
+        %{s | phase: :arming, deadline: now() + 2_000, arm_baseline: bytes}
+
+      _ ->
+        reply(from, {:error, :denied})
+        close(s)
     end
   end
 
@@ -762,13 +765,20 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp dispatch({:current_work, scope}, pid, %{principals: %{sessions: pid}, journal: %{}} = s, _) do
+  defp dispatch({:current_work, scope}, pid, %{principals: %{sessions: pid}, journal: %{}} = s, t) do
     case read_key(s) do
       nil ->
         deny(s)
 
       key ->
         {p, grants} = read_context(s)
+
+        p =
+          case s.arm_baseline do
+            {started, bytes} -> Map.put(p, :growth, %{elapsed_ms: t - started, bytes: bytes})
+            nil -> p
+          end
+
         {:read, {:history, pid, key}, fn -> Query.current(p, scope, grants) end, s}
     end
   end
@@ -929,7 +939,7 @@ defmodule Jarvis.ProfileGate do
       true ->
         p = s.journal
 
-        {:defer, {:arm, key}, fn -> Journal.mode(p, "ready") end,
+        {:defer, {:arm, key}, fn -> Journal.arm(p) end,
          %{s | phase: :preparing, binding: key, deadline: t + 2_000}}
     end
   end
@@ -942,7 +952,7 @@ defmodule Jarvis.ProfileGate do
       if next.journal do
         p = next.journal
 
-        resume_backlog(next, p)
+        resume_backlog(%{next | arm_baseline: {t, next.arm_baseline}}, p)
       else
         next
       end
@@ -1160,6 +1170,7 @@ defmodule Jarvis.ProfileGate do
     s = %{
       s
       | phase: :closed,
+        arm_baseline: nil,
         deadline: nil,
         saved_binding: nil,
         saved_deadline: nil,

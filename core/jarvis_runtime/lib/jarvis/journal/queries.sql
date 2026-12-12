@@ -348,6 +348,8 @@ SELECT coalesce(sum(length(bytes)),0) FROM part WHERE scope=? AND artifact=?;
 INSERT INTO retention_entry(scope,artifact,class,policy_revision,expires_us,pinned,bytes) VALUES(?,?,?,?,?,0,?);
 -- retention_deadline
 SELECT expires_us,pinned FROM retention_entry WHERE scope=? AND artifact=?;
+-- retention_baseline
+SELECT scope,class,used_bytes FROM retention_policy;
 -- retention_status
 SELECT class,ttl_us,byte_budget,cap_mode,used_bytes,item_count FROM retention_policy WHERE scope=? ORDER BY class;
 -- next_deadline
