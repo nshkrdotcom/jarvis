@@ -154,7 +154,7 @@ defmodule Jarvis.Journal.Restriction do
     # Dependents first, including external publication withdrawal. Access is
     # closed by the host throughout a persistent multi-transaction operation.
     for name <-
-          ~w(withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_members reset_unit_result task_unclose task_head_recover task_claim_recover remove_task_focus remove_task_edges remove_task_questions clear_task_parent remove_task remove_task_claim) do
+          ~w(withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_members reset_unit_result task_unclose task_head_recover task_claim_recover remove_task_focus remove_task_edges clear_task_parent remove_task remove_task_claim) do
       query(db, name, [scope, id])
     end
 

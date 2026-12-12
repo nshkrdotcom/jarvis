@@ -39,14 +39,13 @@ commands, alter authorization, or impersonate verification.
   Acquisition is bounded (4 KiB fragments, 256 KiB source ceiling), not an
   unrestricted file crawler. Withheld resources are never bypassed.
 
-## Persistence, migration and recall
+## Persistence and recall
 
-The SQLite physical format is `jarvis_history_archive_v3`. The legacy logical
-schema remains intact with additive validated state. The header, hot rows,
-archive movements, resource observations and revision CAS commit atomically.
-Inline, row-v1 and ref-v2 profiles migrate on the next successful revision;
-exact frozen contexts are preserved, with inline fallback when no identical
-retained original exists. A failed transaction cannot publish its new header.
+The standalone checkout store requires `jarvis_history_archive_v3` and a
+complete logical ledger. First publication and later compare-and-swap
+updates commit the header, hot rows, archive movements and resource
+observations together. Missing fields and earlier formats fail closed.
+The paired journal has a separate schema and lifecycle.
 
 `Archive.plan` moves settled checkout records and associated attempts in
 complete immutable commit groups. It protects current frontier, partial
@@ -107,7 +106,7 @@ startup shortcut, without elevation, policy bypass or new grants.
 
 The automated source regressions include independent backward traversal and
 forgetting; exact gap admission and digest fencing; clean epochs and citation
-validation; row-v1/v2/v3 migration, rollback, archive restoration and deletion;
+validation, earlier-format rejection, rollback, archive restoration and deletion,
 indexed retrieval; 14-commit real native Git history and distinct staged/
 unstaged evidence; actual model interpretation of a test assertion rather
 than fixture prose; prior 3/5/7 sequence and post-restart cited recall;

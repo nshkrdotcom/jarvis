@@ -119,6 +119,60 @@ defmodule Jarvis.JournalTest do
     end
   end
 
+  defp interpret(p, original, existing, occurred, value) do
+    assert {:ok, result} =
+             Journal.SQL.transaction(p.db, fn ->
+               packet = %{
+                 candidates: %{"t" => existing},
+                 refs: %{"e" => %{id: original, key: "text", extent: [0, 9]}}
+               }
+
+               changes = [
+                 %{
+                   "subject_ref" => "t",
+                   "refs" => ["e"],
+                   "field" => "objective",
+                   "value" => value
+                 }
+               ]
+
+               questions = [
+                 %{
+                   "subject_ref" => "t",
+                   "refs" => ["e"],
+                   "text" => "Why?",
+                   "missing_fact" => "cause"
+                 }
+               ]
+
+               accepted = %{
+                 "changes" => changes,
+                 "questions" => questions,
+                 "links" => [],
+                 "alternatives" => []
+               }
+
+               id =
+                 Journal.Evidence.derived(
+                   p.db,
+                   "A",
+                   "context.interpreted",
+                   "inferred",
+                   occurred,
+                   25,
+                   accepted,
+                   [original]
+                 )
+
+               Journal.Tasks.reduce(p.db, "A", id, accepted, packet, occurred, 25)
+               [[task, _, rev]] = Journal.SQL.query(p.db, "task_current_rows", ["A"])
+               [[cut]] = Journal.SQL.query(p.db, "scope_cut", ["A"])
+               {task, rev, cut}
+             end)
+
+    result
+  end
+
   defp open_database(file) do
     start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [file]}})
   end
@@ -140,6 +194,78 @@ defmodule Jarvis.JournalTest do
       assert {:ok, :ok} = Journal.mode(a, "ready")
       assert {:ok, %{generation: gen}} = Journal.handoff(a)
       %{journal: a, generation: gen, db_path: file}
+    end
+
+    test "task history respects effective time, admission cut, authority and expiry", %{
+      journal: p,
+      generation: generation
+    } do
+      grants = %{p.stream => %{retain: true, owner_display: true}}
+
+      assert {:ok, %{dispositions: [%{artifact: original}]}} =
+               admit(p, generation, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
+
+      {task, rev, cut} = interpret(p, original, nil, 20, "first")
+      assert {:error, :not_found} = Journal.Tasks.resume(p, "A", grants, task, cut, 19)
+      assert {:ok, early} = Journal.Tasks.resume(p, "A", grants, task, cut, 20)
+      assert [%{field: "objective", value: %{"value" => "first"}}] = early.claims
+      assert [%{value: %{"text" => "Why?"}}] = early.questions
+      assert [%{id: ^original}] = early.originals
+
+      {^task, ^rev, late_cut} = interpret(p, original, %{task: task, artifact: rev}, 15, "late")
+
+      assert {:ok, %{claims: [%{value: %{"value" => "late"}}]}} =
+               Journal.Tasks.resume(p, "A", grants, task, late_cut, 19)
+
+      assert {:ok, ^early} = Journal.Tasks.resume(p, "A", grants, task, cut, 20)
+
+      correction = %{field: "objective", value: "owner"}
+
+      assert {:ok, %{revision: next}} =
+               Journal.Tasks.correct_task(p, "A", grants, task, rev, correction, 30)
+
+      assert {:error, :stale_revision} =
+               Journal.Tasks.correct_task(p, "A", grants, task, rev, correction, 31)
+
+      assert {:ok, %{revision: ^next, claims: [%{value: %{"basis" => "owner_declared"}}]}} =
+               Journal.Tasks.resume(p, "A", grants, task, 999, 30)
+
+      assert {:ok, %{revision: ^rev}} = Journal.Tasks.resume(p, "A", grants, task, 999, 29)
+      assert {:ok, ^early} = Journal.Tasks.resume(p, "A", grants, task, cut, 20)
+      assert {:error, :denied} = Journal.Tasks.resume(p, "A", %{}, task, cut, 30)
+      expired = %{p | expiry_clock: fn deadline -> {:ok, deadline + 1} end}
+      assert {:error, :denied} = Journal.Tasks.resume(expired, "A", grants, task, cut, 30)
+      {restricted, _} = restrict_and_rearm(p, generation, original)
+      assert {:error, :not_found} = Journal.Tasks.resume(restricted, "A", grants, task, cut, 30)
+    end
+
+    test "a dated result cannot disclose later original support", %{journal: p, generation: gen} do
+      grants = %{p.stream => %{retain: true, owner_display: true}}
+
+      assert {:ok, %{dispositions: [%{artifact: original}]}} =
+               admit(p, gen, 1, nil, "one", [edit("r1", 8, "timeout=3")], 10)
+
+      {task, _, cut} = interpret(p, original, nil, 5, "premature")
+      assert {:error, :unresolved_chronology} = Journal.Tasks.resume(p, "A", grants, task, cut, 6)
+
+      assert {:error, :invalid_query} =
+               Journal.Tasks.resume(p, "A", grants, task, cut, Integer.pow(2, 63))
+    end
+
+    test "undated interpretations remain unresolved outside dated facts", %{
+      journal: p,
+      generation: generation
+    } do
+      grants = %{p.stream => %{retain: true, owner_display: true}}
+
+      assert {:ok, %{dispositions: [%{artifact: original}]}} =
+               admit(p, generation, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
+
+      {task, _, cut} = interpret(p, original, nil, nil, "uncertain")
+      assert {:error, :not_found} = Journal.Tasks.resume(p, "A", grants, task, cut, 10)
+
+      assert [%{claims: [], undated: [%{field: "objective"}], status: "unresolved"}] =
+               Journal.Tasks.list(p, "A", grants)
     end
 
     test "idle discovery, immediate measurement, replay and withdrawal of display", %{

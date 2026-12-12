@@ -308,8 +308,6 @@ UPDATE interpretation_unit SET result=NULL,state='pending',reason='support_withd
 DELETE FROM task_focus WHERE scope=?1 AND (basis=?2 OR task IN (SELECT t.task FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision WHERE t.scope=?1 AND (r.artifact=?2 OR t.closure_artifact=?2)));
 -- remove_task_edges
 DELETE FROM task_prerequisite WHERE scope=?1 AND (basis=?2 OR task IN (SELECT t.task FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision WHERE t.scope=?1 AND (r.artifact=?2 OR t.closure_artifact=?2)) OR prerequisite IN (SELECT t.task FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision WHERE t.scope=?1 AND (r.artifact=?2 OR t.closure_artifact=?2)));
--- remove_task_questions
-DELETE FROM task_question_head WHERE scope=?1 AND (artifact=?2 OR task IN (SELECT t.task FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision WHERE t.scope=?1 AND (r.artifact=?2 OR t.closure_artifact=?2)));
 -- clear_task_parent
 UPDATE current_task SET parent_task=NULL WHERE scope=?1 AND parent_task IN (SELECT t.task FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision WHERE t.scope=?1 AND (r.artifact=?2 OR t.closure_artifact=?2));
 -- remove_task
@@ -363,9 +361,7 @@ SELECT scope,class,count(*),sum(bytes) FROM retention_entry WHERE pinned=0 AND e
 -- task_current_create
 INSERT INTO current_task(scope,task,revision,status) VALUES(?,?,1,'unresolved');
 -- task_question_create
-INSERT INTO task_question_head(scope,task,question,revision,status,artifact) VALUES(?,?,?,1,'open',?)
-ON CONFLICT(scope,question) DO UPDATE SET artifact=excluded.artifact,revision=task_question_head.revision+1
-WHERE task_question_head.task=excluded.task AND task_question_head.status='open';
+INSERT INTO task_question_event(scope,task,question,status,artifact) VALUES(?,?,?,'open',?);
 -- task_current_rows
 SELECT t.task,t.status,r.artifact FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact WHERE t.scope=? ORDER BY a.ord DESC LIMIT 32;
 -- answer_candidates
@@ -473,7 +469,16 @@ ON CONFLICT(scope) DO UPDATE SET task=excluded.task,basis=excluded.basis;
 -- task_claim_rows
 SELECT claim,artifact FROM current_task_claim WHERE scope=? AND task=? ORDER BY claim;
 -- task_question_rows
-SELECT question,status,artifact FROM task_question_head WHERE scope=? AND task=? ORDER BY question;
+WITH ranked AS (
+ SELECT q.question,q.status,q.artifact,a.occurred_us,a.ord,
+ row_number() OVER(PARTITION BY q.question ORDER BY a.occurred_us DESC,a.ord DESC) AS rank
+ FROM task_question_event q JOIN artifact a ON a.scope=q.scope AND a.id=q.artifact
+ WHERE q.scope=?1 AND q.task=?2 AND (?3 IS NULL OR a.ord<=?3) AND (?4 IS NULL OR a.occurred_us<=?4)
+) SELECT question,status,artifact,occurred_us FROM ranked WHERE rank=1 AND status='open'
+ ORDER BY occurred_us DESC,ord DESC LIMIT 32;
+-- task_undated
+SELECT e.claim,e.artifact FROM task_claim_event e JOIN artifact a ON a.scope=e.scope AND a.id=e.artifact
+WHERE e.scope=? AND e.task=? AND a.occurred_us IS NULL ORDER BY a.ord DESC LIMIT 32;
 -- task_has_owner_field
 SELECT 1 FROM current_task_claim c JOIN artifact a ON a.scope=c.scope AND a.id=c.artifact
 WHERE c.scope=? AND c.task=? AND c.claim=? AND a.origin='declared';
@@ -484,14 +489,14 @@ INSERT INTO task_claim_event(scope,task,claim,artifact) VALUES(?,?,?,?);
 -- task_claim_refresh
 INSERT INTO current_task_claim(scope,task,claim,artifact)
 SELECT e.scope,e.task,e.claim,e.artifact FROM task_claim_event e JOIN artifact a ON a.scope=e.scope AND a.id=e.artifact
-WHERE e.scope=? AND e.task=? AND e.claim=?
-ORDER BY (a.origin='declared') DESC,(a.occurred_us IS NOT NULL) DESC,a.occurred_us DESC,a.ord DESC LIMIT 1
+WHERE e.scope=? AND e.task=? AND e.claim=? AND a.occurred_us IS NOT NULL
+ORDER BY (a.origin='declared') DESC,a.occurred_us DESC,a.ord DESC LIMIT 1
 ON CONFLICT(scope,task,claim) DO UPDATE SET artifact=excluded.artifact;
 -- task_claim_recover
 UPDATE current_task_claim SET artifact=(SELECT e.artifact FROM task_claim_event e JOIN artifact a ON a.scope=e.scope AND a.id=e.artifact
- WHERE e.scope=current_task_claim.scope AND e.task=current_task_claim.task AND e.claim=current_task_claim.claim AND e.artifact<>?2
- ORDER BY (a.origin='declared') DESC,(a.occurred_us IS NOT NULL) DESC,a.occurred_us DESC,a.ord DESC LIMIT 1)
- WHERE scope=?1 AND artifact=?2 AND EXISTS(SELECT 1 FROM task_claim_event e WHERE e.scope=current_task_claim.scope AND e.task=current_task_claim.task AND e.claim=current_task_claim.claim AND e.artifact<>?2);
+ WHERE e.scope=current_task_claim.scope AND e.task=current_task_claim.task AND e.claim=current_task_claim.claim AND a.occurred_us IS NOT NULL AND e.artifact<>?2
+ ORDER BY (a.origin='declared') DESC,a.occurred_us DESC,a.ord DESC LIMIT 1)
+ WHERE scope=?1 AND artifact=?2 AND EXISTS(SELECT 1 FROM task_claim_event e JOIN artifact a ON a.scope=e.scope AND a.id=e.artifact WHERE e.scope=current_task_claim.scope AND e.task=current_task_claim.task AND e.claim=current_task_claim.claim AND a.occurred_us IS NOT NULL AND e.artifact<>?2);
 -- task_head_recover
 UPDATE current_task SET revision=(SELECT r.revision FROM task_revision r JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact
  WHERE r.scope=current_task.scope AND r.task=current_task.task AND r.artifact<>?2
@@ -504,13 +509,13 @@ UPDATE current_task SET closure_artifact=NULL,status='unresolved' WHERE scope=? 
 UPDATE current_task SET status=?,closure_artifact=? WHERE scope=? AND task=?;
 -- task_at_cut
 SELECT r.artifact,a.occurred_us,r.revision FROM task_revision r JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact
- WHERE r.scope=? AND r.task=? AND a.ord<=? AND (a.occurred_us<=? OR a.occurred_us IS NULL)
- ORDER BY (a.occurred_us IS NOT NULL) DESC,a.occurred_us DESC,a.ord DESC LIMIT 1;
+ WHERE r.scope=? AND r.task=? AND a.ord<=? AND a.occurred_us<=?
+ ORDER BY a.occurred_us DESC,a.ord DESC LIMIT 1;
 -- task_claims_at_cut
 WITH eligible AS (SELECT e.claim,e.artifact,row_number() OVER(PARTITION BY e.claim ORDER BY
- (a.origin='declared') DESC,(a.occurred_us IS NOT NULL) DESC,a.occurred_us DESC,a.ord DESC) AS rank
+ (a.origin='declared') DESC,a.occurred_us DESC,a.ord DESC) AS rank
  FROM task_claim_event e JOIN artifact a ON a.scope=e.scope AND a.id=e.artifact
- WHERE e.scope=? AND e.task=? AND a.ord<=? AND (a.occurred_us<=? OR a.occurred_us IS NULL))
+ WHERE e.scope=? AND e.task=? AND a.ord<=? AND a.occurred_us<=?)
  SELECT claim,artifact FROM eligible WHERE rank=1 ORDER BY claim;
 -- task_claim_selected
 SELECT c.claim,c.artifact FROM current_task_claim c WHERE c.scope=? AND c.task=? AND c.artifact=?;

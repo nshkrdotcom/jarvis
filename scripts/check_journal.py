@@ -288,7 +288,7 @@ def pipeline(path):
         closure = run(db, "closure", "A", "x")
         assert [row[0] for row in closure] == ["t", "r", "m", "x"]
         for artifact, source, _ in closure:
-            for name in "withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_unit_result remove_task_focus remove_task_edges remove_task_questions clear_task_parent remove_task remove_task_claim".split():
+            for name in "withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_unit_result remove_task_focus remove_task_edges clear_task_parent remove_task remove_task_claim".split():
                 run(db, name, "A", artifact)
             if source:
                 for name in "mark clear_ack clear_duplicate retire".split():
@@ -360,6 +360,15 @@ def refactoring_regressions(path):
         assert run(db, "task_at_cut", "A", "task", 6, 100)[0][0] == "t1"
         assert run(db, "task_claims_at_cut", "A", "task", 6, 100) == [("objective", "t1")]
         assert run(db, "task_claims_at_cut", "A", "task", 8, 100) == [("objective", "t3")]
+        for name in ["t1", "t2", "t4"]:
+            run(db, "task_question_create", "A", "task", "why", name)
+        assert run(db, "task_question_rows", "A", "task", 6, 100) == [("why", "open", "t1", 40)]
+        assert run(db, "task_question_rows", "A", "task", 8, 30) == [("why", "open", "t2", 20)]
+        assert run(db, "task_question_rows", "A", "task", None, None) == [("why", "open", "t4", 50)]
+        run(db, "derived_artifact", "A", "undated", "task.claim", "inferred", None, 60, DIGEST)
+        run(db, "task_claim_event", "A", "task", "blocker", "undated")
+        assert run(db, "task_undated", "A", "task") == [("blocker", "undated")]
+        assert run(db, "task_claims_at_cut", "A", "task", 9, 100) == [("objective", "t3")]
         run(db, "task_claim_recover", "A", "t3")
         assert run(db, "task_claim_rows", "A", "task") == [("objective", "t4")]
         for i, name in enumerate(["t1", "t4"], 1):
@@ -381,8 +390,8 @@ def refactoring_regressions(path):
         assert len(run(db, "memory_unfed", "A", "fp")) == 2
         run(db, "advance", 5, b"four", *STREAM, 1, 1, None)
         run(db, "mode", "disarmed", 2)
-        assert run(db, "backup_cut") == [(8,)]
-        assert run(db, "backup_counts") == [("A",8)]
+        assert run(db, "backup_cut") == [(9,)]
+        assert run(db, "backup_counts") == [("A",9)]
         assert run(db, "backup_streams")[0] == ("A", "S", "editor", 1, 5, b"four", 0)
         run(db, "restore_identity", "next-store", "p", "store", "g", 1, DIGEST)
         run(db, "restore_ordinal_seed", 99)
@@ -535,7 +544,7 @@ def durable_regressions(path):
         assert run(db, "restriction_pending", *args) == [(payload.encode(),)]
         assert run(db, "restriction_remaining", "op") == [(10,)]
         for artifact, source, ord_ in run(db, "restriction_batch", "op"):
-            for name in "withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_members reset_unit_result task_unclose task_head_recover task_claim_recover remove_task_focus remove_task_edges remove_task_questions clear_task_parent remove_task remove_task_claim".split():
+            for name in "withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_members reset_unit_result task_unclose task_head_recover task_claim_recover remove_task_focus remove_task_edges clear_task_parent remove_task remove_task_claim".split():
                 run(db, name, "A", artifact)
             if source:
                 for name in "mark clear_ack clear_duplicate retire".split():

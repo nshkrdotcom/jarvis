@@ -4,7 +4,7 @@ defmodule Jarvis.IntakeTest do
 
   test "the fifth reader is held before I/O and pause retains each outstanding copy" do
     leases = for _ <- 1..5, do: make_ref()
-    receiver = start_supervised!({Task, fn -> Process.sleep(:infinity) end})
+    receiver = start_supervised!({Agent, fn -> :receiver end})
 
     {tokens, full} =
       Enum.map_reduce(Enum.take(leases, 4), %Intake{}, fn lease, acc ->
@@ -40,7 +40,7 @@ defmodule Jarvis.IntakeTest do
 
   test "lease replacement fences handoff without refunding the active reader" do
     lease = make_ref()
-    receiver = start_supervised!({Task, fn -> Process.sleep(:infinity) end})
+    receiver = start_supervised!({Agent, fn -> :receiver end})
     {:ok, t, s} = Intake.reserve(%Intake{}, lease, self(), 16, 8, 5, 0)
     assert {:error, :busy, ^s} = Intake.reserve(s, lease, self(), 1, 1, 5, 0)
     assert {:error, :stale_ticket, ^s} = Intake.begin_read(s, t, receiver, 0)

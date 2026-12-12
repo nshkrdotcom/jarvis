@@ -86,9 +86,11 @@ investigation follows clipped evidence back to its exact authorized resource;
 immutable commits or digest-revalidated working evidence are required. It
 never accepts model-generated commands or paths.
 
-The SQLite store migrates legacy inline, row-v1 and reference-v2 formats
-atomically to archive-v3. Retained originals are indexed independently of
-interpretations; exact frozen references are rehydrated on read. Complete,
+The standalone checkout store creates archive-v3 and requires that exact
+format on reopen. Earlier formats are refused without rewriting the file.
+The paired Desktop journal has its own schema and admission protocol.
+Retained originals are indexed independently of interpretations.
+Exact frozen references are rehydrated on read. Complete,
 settled historical groups move out of the bounded live ledger without losing
 original IDs, records or ordering. Current and unresolved work remains hot.
 Explicit forgetting removes both hot and cold records and prevents replay of

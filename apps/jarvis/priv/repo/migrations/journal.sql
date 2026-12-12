@@ -361,14 +361,15 @@ CREATE TABLE task_prerequisite (
  FOREIGN KEY(scope,basis) REFERENCES artifact(scope,id)
 ) STRICT;
 -- statement
-CREATE TABLE task_question_head (
+CREATE TABLE task_question_event (
  scope TEXT NOT NULL, task TEXT NOT NULL, question TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>0),
  status TEXT NOT NULL CHECK(status IN ('open','deferred','resolved')), artifact TEXT NOT NULL,
- PRIMARY KEY(scope,question),
- FOREIGN KEY(scope,task) REFERENCES current_task(scope,task),
- FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id)
+ PRIMARY KEY(scope,task,question,artifact),
+ FOREIGN KEY(scope,task) REFERENCES current_task(scope,task) ON DELETE CASCADE,
+ FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id) ON DELETE CASCADE
 ) STRICT;
+-- statement
+CREATE INDEX task_question_artifact ON task_question_event(scope,artifact);
 -- statement
 CREATE TABLE evidence_origin (
  scope TEXT NOT NULL, artifact TEXT NOT NULL, binding TEXT NOT NULL,

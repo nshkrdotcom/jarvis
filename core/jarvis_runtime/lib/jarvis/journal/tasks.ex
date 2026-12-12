@@ -141,10 +141,10 @@ defmodule Jarvis.Journal.Tasks do
       # observations contribute history without overwriting a later event.
       record_claims(db, scope, task, body, packet, result_id, {occurred, recorded})
 
+      record_questions(body, task, db, scope, occurred, recorded, result_id)
+
       unless historical do
         advance_task(candidate, db, number, scope, task)
-
-        record_questions(body, task, db, scope, occurred, recorded, result_id)
 
         record_task_links(body, db, packet, scope, task, revision)
       end
@@ -174,10 +174,10 @@ defmodule Jarvis.Journal.Tasks do
 
         body ->
           claims =
-            visible_claims(p, scope, task, grants)
+            visible_claims(p, scope, grants, query(p.db, "task_claim_rows", [scope, task]))
 
           questions =
-            open_questions(p, scope, task, grants)
+            open_questions(p, scope, task, grants, nil, nil)
 
           [
             %{
@@ -186,6 +186,8 @@ defmodule Jarvis.Journal.Tasks do
               revision: revision,
               body: body,
               claims: claims,
+              undated:
+                visible_claims(p, scope, grants, query(p.db, "task_undated", [scope, task])),
               questions: questions
             }
           ]
@@ -257,7 +259,8 @@ defmodule Jarvis.Journal.Tasks do
   def correct_task(_, _, _, _, _, _, _), do: {:error, :invalid_correction}
 
   def resume(p, scope, grants, task, cut, until_us)
-      when is_binary(task) and is_integer(cut) and cut >= 0 and is_integer(until_us) do
+      when is_binary(task) and cut in 0..9_223_372_036_854_775_807 and
+             until_us in -9_223_372_036_854_775_808..9_223_372_036_854_775_807 do
     snapshot(p.db, fn ->
       fence!(p, scope)
       [[latest]] = query(p.db, "scope_cut", [scope])
@@ -316,17 +319,13 @@ defmodule Jarvis.Journal.Tasks do
     end
   end
 
-  defp open_questions(p, scope, task, grants) do
-    Enum.flat_map(query(p.db, "task_question_rows", [scope, task]), fn [
-                                                                         question,
-                                                                         status,
-                                                                         id
-                                                                       ] ->
-      case visible(p, scope, id, grants) do
-        nil -> []
-        value -> [%{question: question, status: status, artifact: id, value: value}]
-      end
-    end)
+  defp open_questions(p, scope, task, grants, cut, until_us) do
+    rows = query(p.db, "task_question_rows", [scope, task, cut, until_us])
+
+    for [question, status, id, time] <- rows,
+        value = visible(p, scope, id, grants),
+        not is_nil(value),
+        do: %{question: question, status: status, artifact: id, effective_us: time, value: value}
   end
 
   defp record_disposition(field, correction, claim_id, p, scope, task) do
@@ -342,27 +341,33 @@ defmodule Jarvis.Journal.Tasks do
         if not visible?(p, scope, revision, grants), do: fail(:denied)
 
         claims =
-          for [field, artifact] <-
-                query(p.db, "task_claims_at_cut", [scope, task, cut, until_us]),
-              value = visible(p, scope, artifact, grants),
-              not is_nil(value),
-              do: %{field: field, artifact: artifact, value: value}
+          visible_claims(
+            p,
+            scope,
+            grants,
+            query(p.db, "task_claims_at_cut", [scope, task, cut, until_us])
+          )
+
+        questions = open_questions(p, scope, task, grants, cut, until_us)
 
         originals =
-          [revision | Enum.map(claims, & &1.artifact)]
+          [revision | Enum.map(claims ++ questions, & &1.artifact)]
           |> Enum.flat_map(&query(p.db, "lineage_originals", [scope, &1, scope, scope]))
           |> Enum.uniq_by(&Enum.at(&1, 1))
-          |> Enum.take(32)
-          |> Enum.flat_map(&resume_original(p, scope, grants, cut, &1))
+          |> Enum.map(&resume_original(&1, cut, until_us))
+          |> Enum.sort_by(&{&1.occurred_us, &1.ordinal}, :desc)
 
         %{
           task: task,
           revision: revision,
           cut: cut,
           effective_us: effective,
+          until_us: until_us,
           claims: claims,
-          originals: originals,
-          basis: "eligible effective-time claims; owner declarations distinguished"
+          questions: questions,
+          originals: Enum.take(originals, 32),
+          more_originals: length(originals) > 32,
+          basis: "Dated evidence and owner declarations"
         }
 
       _ ->
@@ -400,8 +405,8 @@ defmodule Jarvis.Journal.Tasks do
     end
   end
 
-  defp visible_claims(p, scope, task, grants) do
-    Enum.flat_map(query(p.db, "task_claim_rows", [scope, task]), fn [field, id] ->
+  defp visible_claims(p, scope, grants, rows) do
+    Enum.flat_map(rows, fn [field, id] ->
       case visible(p, scope, id, grants) do
         nil -> []
         value -> [%{field: field, artifact: id, value: value}]
@@ -452,14 +457,16 @@ defmodule Jarvis.Journal.Tasks do
             ])
 
       write(db, "task_claim_event", [scope, task, claim["field"], artifact])
-      write(db, "task_claim_refresh", [scope, task, claim["field"]])
+      if is_integer(occurred), do: write(db, "task_claim_refresh", [scope, task, claim["field"]])
       withdraw_changed_selection(db, scope, task, claim["field"])
     end
   end
 
-  defp resume_original(p, scope, grants, cut, [ord, id, kind, _, _, time, _, _] = row) do
-    if ord <= cut and descriptor(p, scope, row, grants, "owner_display"),
-      do: [%{id: id, kind: kind, occurred_us: time}],
-      else: []
-  end
+  # All inputs have already passed visibility checks in this snapshot. An
+  # interpretation involving later or undated inputs cannot establish a dated fact.
+  defp resume_original([ord, id, kind, _, _, time, _, _], cut, until_us)
+       when ord <= cut and is_integer(time) and time <= until_us,
+       do: %{id: id, kind: kind, occurred_us: time, ordinal: ord}
+
+  defp resume_original(_, _, _), do: fail(:unresolved_chronology)
 end
