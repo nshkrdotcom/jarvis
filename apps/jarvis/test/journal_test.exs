@@ -895,6 +895,86 @@ defmodule Jarvis.JournalTest do
       assert {:ok, :idle} = Memory.prepare(p, "A", grants, config)
     end
 
+    @tag extra_purposes: ["answer", "interpret"]
+    test "a corrected resource cannot nominate a task through its historical lineage", %{
+      journal: p,
+      generation: generation
+    } do
+      alias Jarvis.Journal.Tasks
+      route = %{id: "local"}
+
+      grants = %{
+        p.stream => %{retain: true, owner_display: true, answer: true, interpret: %{route: route}}
+      }
+
+      items = [
+        edit("r1", 1, "exporting"),
+        edit("r2", 2, "unrelated"),
+        edit("r3", 60, "next edit")
+      ]
+
+      assert {:ok, %{dispositions: [%{artifact: first}, %{artifact: second}, %{artifact: third}]}} =
+               admit(p, generation, 1, nil, "three", items, 61)
+
+      {task, initial, _} = interpret(p, first, nil, 20, "export")
+
+      rev =
+        Enum.reduce(~w(activity blocker), initial, fn field, revision ->
+          assert {:ok, %{revision: next}} =
+                   Tasks.correct_task(
+                     p,
+                     "A",
+                     grants,
+                     task,
+                     revision,
+                     %{field: field, value: "pending"},
+                     26
+                   )
+
+          next
+        end)
+
+      passage = %{id: second, part: "text", extent: [0, 9]}
+      link = %{field: "resource", value: "export notes", evidence: passage}
+      assert {:ok, %{revision: linked}} = Tasks.correct_task(p, "A", grants, task, rev, link, 30)
+
+      candidates = fn ->
+        Journal.SQL.snapshot(p.db, fn ->
+          [row] = Journal.SQL.query(p.db, "original_info", ["A", third])
+          Tasks.candidates(p, "A", row, grants, route)
+        end)
+      end
+
+      assert {:ok, [%{task: ^task, original: ^second, summary: summary}]} = candidates.()
+      assert [%{"field" => "resource", "value" => "export notes"}, _, _] = summary
+
+      assert {:ok, %{revision: corrected}} =
+               Tasks.correct_task(
+                 p,
+                 "A",
+                 grants,
+                 task,
+                 linked,
+                 %{field: "resource", value: "wrong file"},
+                 40
+               )
+
+      assert {:ok, [%{task: ^task, original: ^first}]} = candidates.()
+
+      assert {:ok, _} =
+               Tasks.correct_task(
+                 p,
+                 "A",
+                 grants,
+                 task,
+                 corrected,
+                 %{field: "objective", value: "unrelated work"},
+                 50
+               )
+
+      assert {:ok, []} = candidates.()
+    end
+
     @tag extra_purposes: ["answer", "project"]
     test "owner resource links bind an authorized excerpt at the exact revision", %{
       journal: p,

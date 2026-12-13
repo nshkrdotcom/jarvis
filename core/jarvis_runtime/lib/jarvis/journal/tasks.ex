@@ -7,34 +7,27 @@ defmodule Jarvis.Journal.Tasks do
       when is_integer(time) do
     [[cut]] = query(p.db, "scope_cut", [scope])
 
-    Enum.flat_map(query(p.db, "task_candidates", [scope, resource, time]), fn [
-                                                                                task,
-                                                                                revision,
-                                                                                artifact,
-                                                                                _,
-                                                                                current_revision,
-                                                                                current_artifact
-                                                                              ] ->
+    rows = query(p.db, "task_candidates", [scope, resource, time])
+
+    Enum.flat_map(rows, fn [task, revision, artifact, _, current_revision, current_artifact] ->
       # Only disclose eligible individual claims, not the entire revision and
       # its transitive history. The current revision is a settlement fence.
       selected = query(p.db, "task_claims_at_cut", [scope, task, cut, time])
 
-      claims =
-        selected_claims(selected, p, scope, route, grants)
-        |> Enum.take(3)
+      claims = selected_claims(selected, p, scope, route, grants)
 
       prior =
         claims
-        |> Enum.flat_map(& &1.lineage)
-        |> Enum.uniq_by(&Enum.at(&1, 1))
+        |> Enum.flat_map(& &1.support)
         |> Enum.filter(fn [_, id, _, src, _, t, _, res] ->
           id != primary and src == source and res == resource and is_integer(t) and t <= time
         end)
-        |> Enum.sort_by(&{Enum.at(&1, 5), hd(&1)}, :desc)
-        |> List.first()
+        |> Enum.max_by(fn [ord, _, _, _, _, t, _, _] -> {t, ord} end, fn -> nil end)
 
       case prior do
         [_, id | _] ->
+          claims = candidate_summary(claims, id)
+
           [
             %{
               task: task,
@@ -58,6 +51,16 @@ defmodule Jarvis.Journal.Tasks do
   end
 
   def candidates(_, _, _, _, _), do: []
+
+  # The claim establishing the resource match must fit in the packet, even
+  # if three other fields sort before it. Preserve retry evidence next.
+  defp candidate_summary(claims, original) do
+    claims
+    |> Enum.sort_by(fn claim ->
+      {not Enum.any?(claim.support, &(Enum.at(&1, 1) == original)), is_nil(claim.retry_original)}
+    end)
+    |> Enum.take(3)
+  end
 
   def candidates_current?(p, scope, packet, grants, route) do
     [[cut]] = query(p.db, "scope_cut", [scope])
@@ -340,13 +343,20 @@ defmodule Jarvis.Journal.Tasks do
           field: field,
           artifact: claim,
           value: value,
-          lineage: lineage,
+          support: direct_support(body, lineage),
           retry_original: retry_original(body)
         }
       ]
     else
       _ -> []
     end
+  end
+
+  # Authorization follows every dependency. Affiliation requires an
+  # original expressly cited by the currently selected claim.
+  defp direct_support(%{"support" => support}, lineage) do
+    ids = MapSet.new(support, & &1["original"])
+    Enum.filter(lineage, &MapSet.member?(ids, Enum.at(&1, 1)))
   end
 
   defp retry_original(%{
