@@ -520,13 +520,16 @@ defmodule Jarvis.Journal.Tasks do
       Enum.map(Map.get(claim.value, "support", []), fn support ->
         %{"original" => id, "part" => part, "extent" => extent} = support
 
-        with %{kind: kind, occurred_us: time} <- originals[id],
-             %{bytes: bytes, fidelity: fidelity} <- verified_excerpt(db, scope, id, part, extent) do
+        with %{kind: kind, occurred_us: time, resource: resource} <- originals[id],
+             %{bytes: bytes, fidelity: fidelity, full_bytes: full_bytes} <-
+               verified_excerpt(db, scope, id, part, extent) do
           %{
             id: id,
             kind: kind,
             occurred_us: time,
             part: part,
+            resource: resource,
+            full_bytes: full_bytes,
             extent: extent,
             fidelity: fidelity,
             bytes: :binary.copy(bytes)
@@ -628,9 +631,9 @@ defmodule Jarvis.Journal.Tasks do
 
   # All inputs have already passed visibility checks in this snapshot. An
   # interpretation involving later or undated inputs cannot establish a dated fact.
-  defp resume_original([ord, id, kind, _, _, time, _, _], cut, until_us)
+  defp resume_original([ord, id, kind, _, _, time, _, resource], cut, until_us)
        when ord <= cut and is_integer(time) and time <= until_us,
-       do: %{id: id, kind: kind, occurred_us: time, ordinal: ord}
+       do: %{id: id, kind: kind, occurred_us: time, ordinal: ord, resource: resource}
 
   defp resume_original(_, _, _), do: fail(:unresolved_chronology)
 end

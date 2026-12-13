@@ -353,7 +353,10 @@ defmodule Jarvis.JournalTest do
     assert {:ok, _} = Context.discover(p, "A", grants, 3_000_000)
     assert {:ok, _} = Context.discover(p, "A", grants, 3_000_001)
     assert {:ok, [_, unit]} = Interpretation.pending_units(p, "A")
-    assert {:ok, %{packet: packet}} = Interpretation.prepare(p, "A", grants, 3_000_002, unit)
+
+    assert {:ok, %{packet: packet} = job} =
+             Interpretation.prepare(p, "A", grants, 3_000_002, unit)
+
     assert [%{"ref" => "t1", "evidence" => [prior]}] = packet.model["candidate_tasks"]
     assert packet.refs[prior].id == first
     assert [primary] = packet.primary_refs
@@ -375,7 +378,18 @@ defmodule Jarvis.JournalTest do
       "alternatives" => []
     }
 
-    assert {:ok, _} = Jarvis.Core.CognitiveProposal.validate(proposal, packet)
+    assert {:ok, :ok} = Interpretation.provider_phase(p, job, :issued)
+    assert {:ok, :ok} = Interpretation.provider_phase(p, job, :returned)
+    assert {:ok, :accepted} = Interpretation.settle(p, grants, job, {:ok, proposal}, 3_000_003)
+    assert {:ok, view} = Journal.Tasks.resume(p, "A", grants, task, 1000, 100)
+
+    assert %{
+             excerpts: [
+               %{id: ^next, resource: "file", full_bytes: 13},
+               %{id: ^first, resource: "file", full_bytes: 9}
+             ]
+           } =
+             Enum.find(view.claims, &(&1.field == "activity"))
 
     for one_sided <- [[primary], [prior]] do
       incomplete = put_in(proposal, ["changes", Access.at(0), "refs"], one_sided)
