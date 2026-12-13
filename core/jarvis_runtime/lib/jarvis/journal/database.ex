@@ -59,7 +59,10 @@ defmodule Jarvis.Journal.Database do
     with {:ok, %{type: :regular, links: 1}} <- File.lstat(path),
          {:ok, db} <- Native.open(path, mode: :readwrite),
          :ok <- bootstrap_wal(db),
-         {:ok, repo} <- start_repo(path, 4) do
+         # SQLite has one writer. Queue the short runtime transactions (Oban
+         # included) at checkout instead of competing for the WAL writer lock.
+         # Only the migrator needs a second connection.
+         {:ok, repo} <- start_repo(path, 1) do
       case verify_repo(repo) do
         :ok ->
           {:ok, repo}
@@ -189,7 +192,7 @@ defmodule Jarvis.Journal.Database do
         foreign_keys: :on,
         secure_delete: :on,
         # Reserve writes at transaction entry, including Oban transactions.
-        # Journal.SQL.snapshot explicitly selects concurrent deferred reads.
+        # Deferred snapshots leave the WAL writer free.
         default_transaction_mode: :immediate,
         busy_timeout: 2_000,
         log: false,

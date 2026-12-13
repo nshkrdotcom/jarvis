@@ -1233,6 +1233,37 @@ defmodule Jarvis.JournalTest do
       assert {:ok, [%{id: ^third}]} = Journal.history(b)
     end
 
+    test "concurrent queue and journal transactions commit exactly once per caller", %{journal: p} do
+      alias Jarvis.Journal.Repo
+
+      Repo.on(p.db, fn ->
+        Repo.query!("CREATE TABLE contention (value INTEGER NOT NULL)")
+        Repo.query!("INSERT INTO contention VALUES (0)")
+      end)
+
+      increment = fn ->
+        [[value]] = Repo.query!("SELECT value FROM contention").rows
+        Repo.query!("UPDATE contention SET value = ?", [value + 1])
+        value + 1
+      end
+
+      results =
+        1..48
+        |> Task.async_stream(
+          fn i ->
+            if rem(i, 2) == 0 do
+              Repo.on(p.db, fn -> Repo.transaction(increment) end)
+            else
+              Journal.SQL.transaction(p.db, increment)
+            end
+          end,
+          max_concurrency: 8
+        )
+        |> Enum.map(fn {:ok, {:ok, n}} -> n end)
+
+      assert Enum.sort(results) == Enum.to_list(1..48)
+    end
+
     test "implicit job transactions reserve a writer while explicit snapshots allow another writer",
          %{journal: p, db_path: file} do
       alias Jarvis.Journal.Repo
