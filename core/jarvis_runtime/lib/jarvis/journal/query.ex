@@ -53,7 +53,10 @@ defmodule Jarvis.Journal.Query do
     [[collecting]] = query(p.db, "demand_count", [scope])
 
     %{
-      units: query(p.db, "unit_counts", [scope]),
+      units:
+        Map.new(query(p.db, "unit_counts", [scope]), fn [state, groups, observations, failed] ->
+          {state, %{groups: groups, observations: observations, failed: failed}}
+        end),
       collecting: collecting,
       budget: if(whole_profile, do: Journal.Budget.usage(p)),
       retention: Journal.Retention.status(p, scope),
@@ -64,7 +67,7 @@ defmodule Jarvis.Journal.Query do
 
   defp aggregates(_, _, false, _) do
     %{
-      units: [],
+      units: %{},
       collecting: nil,
       budget: nil,
       retention: [],

@@ -260,7 +260,9 @@ DELETE FROM active_attempt;
 -- working_head
 SELECT measured,interpreted,measured_through,interpreted_through,revision FROM working_head WHERE scope=?;
 -- unit_counts
-SELECT state,count(*),sum(member_count) FROM interpretation_unit WHERE scope=? GROUP BY state;
+SELECT state,count(*),sum(member_count),
+       sum(CASE WHEN state='pending' AND reason='attempt_failed' THEN member_count ELSE 0 END)
+FROM interpretation_unit WHERE scope=? GROUP BY state;
 -- scope_frontiers
 SELECT source,id,next_seq,retired_through FROM stream WHERE scope=? ORDER BY source,id;
 -- scope_gaps

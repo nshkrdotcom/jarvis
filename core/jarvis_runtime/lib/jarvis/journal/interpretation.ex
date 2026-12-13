@@ -380,6 +380,7 @@ defmodule Jarvis.Journal.Interpretation do
           job.attempt
         ])
 
+        write(p.db, "settle_unit", ["pending", "attempt_failed", nil, scope, unit])
         write(p.db, "clear_attempt", [scope, job.work, job.attempt])
         :unavailable
     end

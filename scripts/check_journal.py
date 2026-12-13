@@ -240,6 +240,15 @@ def pipeline(path):
         run(db, "extract_advance", 1, "A", 0, 1)
         assert run(db, "pending_unit", "A", None) == [(2, 1, "m")]
         assert run(db, "prepare_work", "A", "w", "unit-1", "store", 2, 1, 1, "m") == [("w",)]
+        assert run(db, "unit_counts", "A") == [("pending", 1, 1, 0)]
+        run(db, "start_attempt", "A", "offline", "w", 12)
+        run(db, "active_attempt", "A", "w", "offline")
+        run(db, "settle_attempt", "unavailable", 13, "A", "w", "offline")
+        run(db, "settle_unit", "pending", "attempt_failed", None, "A", 2)
+        run(db, "clear_attempt", "A", "w", "offline")
+        assert run(db, "unit_counts", "A") == [("pending", 1, 1, 1)]
+        assert run(db, "pending_unit", "A", None) == [(2, 1, "m")]
+        assert run(db, "working_head", "A")[0][:4] == ("m", None, 1, 0)
         run(db, "start_attempt", "A", "a", "w", 13)
         run(db, "active_attempt", "A", "w", "a")
         assert run(db, "settle_fence", "A", "w", "a", "store", 2, 1, 1) == [("m", 2, 1)]
@@ -259,6 +268,7 @@ def pipeline(path):
         assert db.execute("SELECT changes()").fetchone() == (1,)
         run(db, "accept_work", "r", "A", "w")
         run(db, "settle_unit", "processed", "accepted", "r", "A", 2)
+        assert run(db, "unit_counts", "A") == [("processed", 1, 1, 0)]
         run(db, "accept_head", "r", 1, "A", 1, 1)
         run(db, "clear_attempt", "A", "w", "a")
         assert run(db, "working_head", "A")[0][:4] == ("m", "r", 1, 1)
