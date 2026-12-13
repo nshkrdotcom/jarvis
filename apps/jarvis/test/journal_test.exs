@@ -686,6 +686,8 @@ defmodule Jarvis.JournalTest do
     end
 
     defmodule RecallFixture do
+      def execute(%{offline: true}, _), do: :unavailable
+
       def execute(%{documents: documents}, %{
             action: :recall,
             generation: bank,
@@ -750,6 +752,15 @@ defmodule Jarvis.JournalTest do
       assert {:ok, %{entries: hits, memory: :available}} = search.(config)
       assert Enum.sort(Enum.map(hits, & &1.bytes)) == ["timeout=3", "timeout=9"]
       assert Enum.all?(hits, &(&1.discovery == :semantic_candidate))
+      offline = Map.put(config, :offline, true)
+      assert {:ok, %{entries: [], memory: :partial}} = search.(offline)
+
+      assert {:ok, %{entries: local, memory: :partial}} =
+               Memory.recall(p, "A", grants, offline, "timeout", fn -> true end)
+
+      assert length(local) == 2
+      assert Enum.all?(local, &(&1.discovery == :lexical))
+
       incomplete = %{config | documents: Map.delete(config.documents, "two")}
       assert {:ok, %{entries: [], memory: :partial}} = search.(incomplete)
 
@@ -963,7 +974,32 @@ defmodule Jarvis.JournalTest do
               %{entries: [%{id: ^second, bytes: "check queue", discovery: :semantic_candidate}]}} =
                Memory.recall(p, "A", approved, config, "pending", fn -> true end)
 
+      [seed, _] = linked.claims
+      assert {:ok, _} = Memory.select(p, "A", approved, task, next, seed.artifact, 33)
+      assert {:ok, other} = Memory.prepare(p, "A", approved, route)
+      assert {:ok, :published} = Memory.settle(p, approved, other, :verified)
+      options = %{semantic: [{other.generation, [other.document]}]}
+
+      assert {:ok,
+              %{
+                entries: [
+                  %{id: ^first, discovery: :semantic_candidate},
+                  %{id: ^second, discovery: :owner_link, bytes: "check queue"}
+                ]
+              }} = Query.answer(p, "A", approved, "pending", options)
+
+      assert {:ok, %{entries: []}} = Query.answer(p, "A", grants, "pending", options)
+      incomplete = %{semantic: [{other.generation, [other.document, "missing"]}]}
+      assert {:ok, %{entries: []}} = Query.answer(p, "A", approved, "pending", incomplete)
+      both = %{semantic: options.semantic ++ [{job.generation, [job.document]}]}
+
+      assert {:ok, %{entries: [_, %{id: ^second, discovery: :semantic_candidate}]}} =
+               Query.answer(p, "A", approved, "pending", both)
+
       {restricted, _} = restrict_and_rearm(p, generation, second)
+
+      assert {:ok, %{entries: [%{id: ^first}]}} =
+               Query.answer(restricted, "A", approved, "pending", options)
 
       assert {:ok, %{revision: ^rev, originals: [%{id: ^first}]}} =
                Tasks.resume(restricted, "A", grants, task, 999, 40)

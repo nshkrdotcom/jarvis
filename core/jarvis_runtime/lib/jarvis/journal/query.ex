@@ -135,21 +135,51 @@ defmodule Jarvis.Journal.Query do
   end
 
   defp semantic_entries(p, scope, grants, cut, terms, groups) do
-    Enum.flat_map(Enum.take(groups, 32), fn
-      {generation, documents} when is_list(documents) and length(documents) in 1..16 ->
-        selected =
-          Enum.map(Enum.uniq(documents), fn doc ->
-            semantic_candidate(p, scope, generation, doc, cut, grants)
-          end)
+    hits =
+      groups
+      |> Stream.take(32)
+      |> Stream.flat_map(&verified_group(&1, p, scope, cut, grants))
+      |> Stream.uniq()
+      |> Stream.flat_map(fn selection ->
+        for support <- query(p.db, "selection_support", [scope, selection]),
+            entry <- supported_entry(p, scope, grants, cut, terms, support, :semantic_candidate),
+            do: {selection, entry}
+      end)
+      |> Stream.uniq_by(fn {_, e} -> {e.id, e.part, e.extent} end)
+      |> Enum.take(8)
 
-        # Reject the complete group if any attribution has disappeared.
-        rank_semantic_entries(selected, p, scope, cut, grants, terms)
+    # Follow only a current owner link on a task with a verified hit. A local
+    # association is never an additional match from the remote service.
+    direct = Enum.map(hits, &elem(&1, 1))
 
-      _ ->
-        []
-    end)
-    |> Enum.uniq_by(&{&1.id, &1.part, &1.extent})
-    |> Enum.take(8)
+    linked =
+      hits
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.uniq()
+      |> Enum.take(8)
+      |> Enum.flat_map(&linked_passage(p, scope, grants, cut, terms, &1))
+
+    Enum.uniq_by(direct ++ linked, &{&1.id, &1.part, &1.extent}) |> Enum.take(8)
+  end
+
+  defp verified_group({generation, documents}, p, scope, cut, grants)
+       when is_list(documents) and length(documents) in 1..16 do
+    candidates =
+      Enum.map(Enum.uniq(documents), &semantic_candidate(p, scope, generation, &1, cut, grants))
+
+    # Reject an observation as a whole if any contributor is missing.
+    if nil in candidates, do: [], else: candidates
+  end
+
+  defp verified_group(_, _, _, _, _), do: []
+
+  defp linked_passage(p, scope, grants, cut, terms, selection) do
+    with [[claim | support]] <- query(p.db, "linked_task_passage", [scope, selection, cut]),
+         true <- authorized?(p, scope, claim, grants, "answer") do
+      supported_entry(p, scope, grants, cut, terms, support, :owner_link)
+    else
+      _ -> []
+    end
   end
 
   def timeline(p, scope, grants, %{from_us: from, until_us: until, cursor: cursor, actor: actor})
@@ -317,20 +347,6 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
-  defp rank_semantic_entries(selected, p, scope, cut, grants, terms) do
-    if Enum.any?(selected, &is_nil/1) do
-      []
-    else
-      selected
-      |> Enum.flat_map(fn selection ->
-        query(p.db, "selection_support", [scope, selection])
-      end)
-      |> Enum.uniq()
-      |> Enum.take(8)
-      |> Enum.flat_map(&semantic_entry(p, scope, grants, cut, terms, &1))
-    end
-  end
-
   defp read_timeline(p, scope, actor, from, until, cursor, grants) do
     fence!(p, scope)
     [[cut]] = query(p.db, "scope_cut", [scope])
@@ -461,7 +477,7 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
-  defp semantic_entry(p, scope, grants, cut, terms, [id, part, lo, hi]) do
+  defp supported_entry(p, scope, grants, cut, terms, [id, part, lo, hi], discovery) do
     with [[ord, ^id, kind, _, _, time, _, _] = row] <-
            query(p.db, "original_info", [scope, id]),
          true <- ord <= cut,
@@ -488,7 +504,7 @@ defmodule Jarvis.Journal.Query do
           fidelity: fidelity,
           source_extent: source_extent,
           complete: lo + a == 0 and lo + b == full_bytes,
-          discovery: :semantic_candidate
+          discovery: discovery
         }
       ]
     else

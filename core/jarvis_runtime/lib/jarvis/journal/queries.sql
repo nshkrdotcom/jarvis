@@ -433,6 +433,14 @@ SELECT artifact FROM feed WHERE scope=? AND generation=? AND state='applied' ORD
 SELECT f.artifact FROM feed f JOIN generation g ON g.scope=f.scope AND g.id=f.generation JOIN selection_state s ON s.scope=f.scope AND s.artifact=f.artifact WHERE f.scope=? AND g.id=? AND f.external_id=? AND g.cut<=? AND g.state='ready' AND g.selected=1 AND f.state='applied' AND s.state='current';
 -- selection_support
 SELECT x.original,x.part,x.lo,x.hi FROM selection_state s JOIN support x ON x.scope=s.scope AND x.consumer=s.decision_artifact WHERE s.scope=? AND s.artifact=? AND s.state='current' ORDER BY x.original,x.part,x.lo LIMIT 16;
+-- linked_task_passage
+SELECT a.id,x.original,x.part,x.lo,x.hi FROM selection_state s
+JOIN current_task_claim c ON c.scope=s.scope AND c.artifact=s.decision_artifact
+JOIN current_task_claim link ON link.scope=c.scope AND link.task=c.task AND link.claim='resource'
+JOIN artifact a ON a.scope=link.scope AND a.id=link.artifact
+JOIN support x ON x.scope=a.scope AND x.consumer=a.id AND x.claim='resource'
+WHERE s.scope=? AND s.artifact=? AND s.state='current' AND c.claim<>'resource'
+AND a.origin='declared' AND a.ord<=? LIMIT 1;
 -- memory_counts
 SELECT state,count(*) FROM generation WHERE scope=? GROUP BY state;
 -- task_revision_next
