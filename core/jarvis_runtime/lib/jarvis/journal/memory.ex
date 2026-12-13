@@ -204,21 +204,14 @@ defmodule Jarvis.Journal.Memory do
         deadline = System.monotonic_time(:millisecond) + 8_000
         allowed = fn -> System.monotonic_time(:millisecond) < deadline and permit.() end
 
-        {attributed, queried, status} =
-          Enum.reduce(generations, {[], 0, :available}, fn g, {acc, queried, state} ->
-            recall_generation(allowed, config, g, question, acc, queried, state)
-          end)
+        results = Enum.map(generations, &recall_generation(allowed, config, &1, question))
+        {status, coverage} = recall_coverage(results)
 
         Query.answer(p, scope, grants, question, %{
           cut: cut,
-          semantic: attributed,
-          memory: if(generations == [], do: :no_eligible_generation, else: status),
-          memory_coverage: %{
-            eligible: length(generations),
-            queried: queried,
-            matched: length(Enum.uniq_by(attributed, &elem(&1, 0))),
-            omitted: length(generations) - queried
-          }
+          semantic: Enum.flat_map(results, &elem(&1, 1)),
+          memory: status,
+          memory_coverage: coverage
         })
 
       _ ->
@@ -309,19 +302,42 @@ defmodule Jarvis.Journal.Memory do
     :withdrawn
   end
 
-  defp recall_generation(allowed, config, g, question, acc, queried, state) do
-    job = %{action: :recall, generation: g, question: question}
+  defp recall_generation(allowed, config, generation, question) do
+    job = %{action: :recall, generation: generation, question: question}
 
     with true <- allowed.(),
          {:ok, groups, coverage} when is_list(groups) and coverage in [:available, :partial] <-
            config.adapter.execute(Map.put(config, :permit, allowed), job) do
       groups = Enum.uniq(groups)
-      status = if coverage == :partial or length(groups) > 4, do: :partial, else: state
-      {acc ++ Enum.map(Enum.take(groups, 4), &{g, &1}), queried + 1, status}
+      status = if length(groups) > 4, do: :partial, else: coverage
+      {status, Enum.map(Enum.take(groups, 4), &{generation, &1})}
     else
-      false -> {acc, queried, :partial}
-      _ -> {acc, queried + 1, :partial}
+      false -> {:skipped, []}
+      _ -> {:unavailable, []}
     end
+  end
+
+  defp recall_coverage(results) do
+    total = length(results)
+    skipped = Enum.count(results, &match?({:skipped, _}, &1))
+    failed = Enum.count(results, &match?({:unavailable, _}, &1))
+
+    status =
+      cond do
+        total == 0 -> :no_eligible_generation
+        failed + skipped == total -> :unavailable
+        Enum.all?(results, &match?({:available, _}, &1)) -> :available
+        true -> :partial
+      end
+
+    {status,
+     %{
+       eligible: total,
+       queried: total - skipped,
+       matched: Enum.count(results, &match?({_, [_ | _]}, &1)),
+       failed: failed,
+       skipped: skipped
+     }}
   end
 
   defp withdraw_selection(old, p, scope, selection) do

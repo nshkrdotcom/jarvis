@@ -19,6 +19,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +64,7 @@ def configure(name, model):
     os.environ.update({"HINDSIGHT_API_" + k: v for k, v in settings.items()})
 
 
-def exercise(options):
+def exercise(options, outage):
     # The generated FastAPI document and the published JSON can differ in
     # serialization. This isolated process owns the server under test.
     data = local_get("http://127.0.0.1:8888/openapi.json")
@@ -81,6 +82,7 @@ def exercise(options):
     if options.desktop_stage:
         directory = options.desktop_stage
         env["MIX_TARGET"] = "host"
+        env["TRIAL_OUTAGE_FILE"] = str(outage)
         lock = Path(__file__).with_suffix(".py.lock")
         env["TRIAL_BUILD"] = hashlib.sha256(lock.read_bytes()).hexdigest()
         selection = ["test/jarvis_profile_creation_test.exs", "--only", "hindsight"]
@@ -94,11 +96,20 @@ def exercise(options):
     ).returncode
 
 
-async def serve(options):
+async def serve(options, outage):
     import uvicorn
+    from hindsight_api.server import app
+
+    async def paired_app(scope, receive, send):
+        if (scope["type"] == "http" and scope["path"].endswith("/memories/recall")
+                and outage.is_file()):
+            await send({"type": "http.response.start", "status": 503, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await app(scope, receive, send)
 
     server = uvicorn.Server(uvicorn.Config(
-        "hindsight_api.server:app", host="127.0.0.1", port=8888,
+        paired_app if options.desktop_stage else app, host="127.0.0.1", port=8888,
         access_log=False, log_config=None,
     ))
     service = asyncio.create_task(server.serve())
@@ -108,7 +119,7 @@ async def serve(options):
                 await service
                 raise SystemExit("Hindsight startup failed.")
             await asyncio.sleep(0.1)
-        return await asyncio.to_thread(exercise, options)
+        return await asyncio.to_thread(exercise, options, outage)
     finally:
         server.should_exit = True
         await service
@@ -141,7 +152,8 @@ def main():
     os.chdir(ROOT / "scripts")
     print(f"Starting disposable instance {name}", flush=True)
     try:
-        return asyncio.run(serve(options))
+        with TemporaryDirectory(prefix="jarvis-trial-") as directory:
+            return asyncio.run(serve(options, Path(directory) / "outage"))
     finally:
         Pg0(name=name).drop()
         print("Disposable database removed", flush=True)

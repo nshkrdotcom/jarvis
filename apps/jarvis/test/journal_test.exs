@@ -753,16 +753,36 @@ defmodule Jarvis.JournalTest do
       assert Enum.sort(Enum.map(hits, & &1.bytes)) == ["timeout=3", "timeout=9"]
       assert Enum.all?(hits, &(&1.discovery == :semantic_candidate))
       offline = Map.put(config, :offline, true)
-      assert {:ok, %{entries: [], memory: :partial}} = search.(offline)
 
-      assert {:ok, %{entries: local, memory: :partial}} =
+      assert {:ok,
+              %{
+                entries: [],
+                memory: :unavailable,
+                memory_coverage: %{queried: 1, failed: 1, skipped: 0}
+              }} = search.(offline)
+
+      assert {:ok,
+              %{
+                entries: [],
+                memory: :unavailable,
+                memory_coverage: %{queried: 0, failed: 0, skipped: 1}
+              }} =
+               Memory.recall(p, "A", grants, config, question, fn -> false end)
+
+      assert {:ok, %{entries: local, memory: :unavailable}} =
                Memory.recall(p, "A", grants, offline, "timeout", fn -> true end)
 
       assert length(local) == 2
       assert Enum.all?(local, &(&1.discovery == :lexical))
 
       incomplete = %{config | documents: Map.delete(config.documents, "two")}
-      assert {:ok, %{entries: [], memory: :partial}} = search.(incomplete)
+
+      assert {:ok,
+              %{
+                entries: [],
+                memory: :partial,
+                memory_coverage: %{queried: 1, failed: 0, skipped: 0}
+              }} = search.(incomplete)
 
       assert {:ok, _} =
                Tasks.correct_task(
