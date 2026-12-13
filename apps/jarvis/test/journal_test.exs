@@ -316,6 +316,75 @@ defmodule Jarvis.JournalTest do
     end
   end
 
+  @tag :tmp_dir
+  test "the same document can nominate a task across separately authorized editor bindings", %{
+    tmp_dir: dir
+  } do
+    alias Jarvis.Journal.Interpretation
+    second = {"A", "editor2", "main"}
+    params = Map.put(parameters(["interpret"]), :additional_streams, [%{stream: second}])
+    {p, _} = create_database(dir, params)
+    assert {:ok, p} = Journal.boot(p)
+    assert {:ok, _} = Journal.arm(p)
+    assert {:ok, %{generation: g1}} = Journal.handoff(p)
+    other = Journal.streams(p)[second]
+    assert {:ok, %{generation: g2}} = Journal.handoff(other)
+    route = Jarvis.TestInference.route(%{})
+    grant = %{retain: true, extract: true, owner_display: true, interpret: %{route: route}}
+    grants = %{p.stream => grant, second => grant}
+
+    assert {:ok, %{dispositions: [%{artifact: first}]}} =
+             admit(p, g1, 1, nil, "one", [edit("r1", 1, "exporting")], 10)
+
+    {task, _, _} = interpret(p, first, nil, 20, "export")
+
+    assert {:ok, %{dispositions: [%{artifact: next}]}} =
+             admit(other, g2, 1, nil, "one", [edit("r2", 30, "verify export")], 31)
+
+    candidates = fn access ->
+      Journal.SQL.snapshot(p.db, fn ->
+        [row] = Journal.SQL.query(p.db, "original_info", ["A", next])
+        Journal.Tasks.candidates(p, "A", row, access, route)
+      end)
+    end
+
+    assert {:ok, []} = candidates.(Map.delete(grants, p.stream))
+    assert {:ok, [%{task: ^task, original: ^first}]} = candidates.(grants)
+    assert {:ok, _} = Context.discover(p, "A", grants, 3_000_000)
+    assert {:ok, _} = Context.discover(p, "A", grants, 3_000_001)
+    assert {:ok, [_, unit]} = Interpretation.pending_units(p, "A")
+    assert {:ok, %{packet: packet}} = Interpretation.prepare(p, "A", grants, 3_000_002, unit)
+    assert [%{"ref" => "t1", "evidence" => [prior]}] = packet.model["candidate_tasks"]
+    assert packet.refs[prior].id == first
+    assert [primary] = packet.primary_refs
+    assert packet.refs[primary].id == next
+
+    proposal = %{
+      "changes" => [
+        %{
+          "operation" => "assert",
+          "field" => "activity",
+          "value" => "check export",
+          "subject_ref" => "t1",
+          "confidence" => "medium",
+          "refs" => [primary, prior]
+        }
+      ],
+      "questions" => [],
+      "links" => [],
+      "alternatives" => []
+    }
+
+    assert {:ok, _} = Jarvis.Core.CognitiveProposal.validate(proposal, packet)
+
+    for one_sided <- [[primary], [prior]] do
+      incomplete = put_in(proposal, ["changes", Access.at(0), "refs"], one_sided)
+
+      assert {:error, :unsupported_proposal} =
+               Jarvis.Core.CognitiveProposal.validate(incomplete, packet)
+    end
+  end
+
   describe "retained editor stream" do
     @describetag :tmp_dir
     setup %{tmp_dir: dir} = context do

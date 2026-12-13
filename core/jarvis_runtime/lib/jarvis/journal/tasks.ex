@@ -3,7 +3,7 @@ defmodule Jarvis.Journal.Tasks do
   import Jarvis.Journal.SQL
   import Jarvis.Journal.Evidence
 
-  def candidates(p, scope, [_, primary, _, source, _, time, _, resource], grants, route)
+  def candidates(p, scope, [_, primary, _, _, _, time, _, resource] = observation, grants, route)
       when is_integer(time) do
     [[cut]] = query(p.db, "scope_cut", [scope])
 
@@ -19,8 +19,8 @@ defmodule Jarvis.Journal.Tasks do
       prior =
         claims
         |> Enum.flat_map(& &1.support)
-        |> Enum.filter(fn [_, id, _, src, _, t, _, res] ->
-          id != primary and src == source and res == resource and is_integer(t) and t <= time
+        |> Enum.filter(fn [_, id, _, _, _, t, _, _] = prior ->
+          id != primary and is_integer(t) and t <= time and same_resource?(observation, prior)
         end)
         |> Enum.max_by(fn [ord, _, _, _, _, t, _, _] -> {t, ord} end, fn -> nil end)
 
@@ -51,6 +51,19 @@ defmodule Jarvis.Journal.Tasks do
   end
 
   def candidates(_, _, _, _, _), do: []
+
+  # Only editor text bindings have a host-verified common document
+  # identity across sources. Other resource names are source-local.
+  defp same_resource?([_, _, _, source, _, _, _, resource], [_, _, _, source, _, _, _, resource]),
+    do: true
+
+  defp same_resource?(
+         [_, _, "editor.change", _, "editor.text", _, _, resource],
+         [_, _, "editor.change", _, "editor.text", _, _, resource]
+       ),
+       do: true
+
+  defp same_resource?(_, _), do: false
 
   # The claim establishing the resource match must fit in the packet, even
   # if three other fields sort before it. Preserve retry evidence next.
