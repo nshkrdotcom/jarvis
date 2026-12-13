@@ -137,8 +137,15 @@ defmodule Jarvis.ProfileGateTest do
             %{
               measured: %{window: "win", observed_us: 42, role: :focus},
               relation: :unresolved,
-              model: :disabled
+              model: :not_applicable
             }} = view.()
+
+    assert {:ok, second} = Jarvis.reserve_page(gate, lease, @specification)
+    :ok = Jarvis.begin_read(gate, second)
+    action = event("a1", :invoke, "control")
+    assert {:ok, %{handle: next}} = Jarvis.observe_live(gate, second, 2, %{events: [action]})
+    :ok = Jarvis.release_page(gate, second)
+    assert {:ok, %{model: :disabled}} = as_pid(session, fn -> Jarvis.live_view(gate, next) end)
 
     assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
     assert {:error, _} = view.()

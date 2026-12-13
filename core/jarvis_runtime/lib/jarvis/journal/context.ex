@@ -42,7 +42,14 @@ defmodule Jarvis.Journal.Context do
           Jarvis.Journal.Retention.visibility(p, scope, Enum.at(row, 1)) != :clock_uncertain
         end)
 
-      fresh = Enum.reject(ready, &(query(p.db, "measured_exists", [scope, hd(&1)]) != []))
+      # Recorder boundaries advance the cursor and remain on the timeline.
+      # They cannot replace an action in current work or form an episode.
+      fresh =
+        for [ord | _] = row <- ready,
+            work_observation?(row),
+            query(p.db, "measured_exists", [scope, ord]) == [],
+            do: row
+
       compatible = fn older, newer -> compatible?(p, scope, grants, older, newer) end
 
       for group <- WorkingContext.groups(fresh, compatible),
@@ -78,6 +85,8 @@ defmodule Jarvis.Journal.Context do
       [[wanted, scanned]] -> {wanted, scanned}
     end
   end
+
+  defp work_observation?([_, _, kind | _]), do: kind != "desktop.lifecycle"
 
   defp compatible?(p, scope, grants, older, newer) do
     Enum.at(older, 3) == Enum.at(newer, 3) and Enum.at(older, 4) == Enum.at(newer, 4) and
@@ -136,10 +145,7 @@ defmodule Jarvis.Journal.Context do
           "features" => WorkingContext.features(feature_rows)
         })
 
-      # Recorder state is coverage metadata, never a task or an objective.
-      eligible =
-        Enum.at(row, 2) != "desktop.lifecycle" and
-          descriptor(p, scope, row, grants, "interpret") != nil
+      eligible = descriptor(p, scope, row, grants, "interpret") != nil
 
       manifest =
         derived(p.db, scope, "context.measured", "derived", occurred, recorded, measured, [
@@ -278,7 +284,12 @@ defmodule Jarvis.Journal.Context do
              query(p.db, "episode_candidates", [scope, resource, occurred, until - 1, ord]))
           |> Enum.uniq_by(&Enum.at(&1, 1))
 
-        eligible = Enum.filter(raw, &descriptor(p, scope, &1, grants, "extract"))
+        eligible =
+          Enum.filter(
+            raw,
+            &(work_observation?(&1) and descriptor(p, scope, &1, grants, "extract"))
+          )
+
         # A gap is a boundary between two actual source observations, not
         # an everlasting scope-wide veto. Unknown cross-source association
         # stays unresolved rather than claiming continuity.

@@ -905,7 +905,7 @@ defmodule Jarvis.ProfileGate do
       history: history,
       handle: handle,
       until: elem(hd(history), 0) + 120_000,
-      value: Map.put(result, :model, :disabled),
+      value: result,
       worker: nil,
       timeout: nil,
       wanted: segment
@@ -987,8 +987,7 @@ defmodule Jarvis.ProfileGate do
 
   defp native_transition(_, _, s, _), do: deny(close(s))
 
-  defp schedule(s, _, entry, [], _),
-    do: {s, %{entry | wanted: nil}}
+  defp schedule(s, _, entry, [], _), do: skip_model(s, entry, :not_applicable)
 
   defp schedule(s, {scope, _, _} = stream, entry, events, t) do
     case s.grants[stream] do
@@ -1020,8 +1019,12 @@ defmodule Jarvis.ProfileGate do
         end
 
       _ ->
-        {s, %{entry | wanted: nil}}
+        skip_model(s, entry, :disabled)
     end
+  end
+
+  defp skip_model(s, entry, reason) do
+    {s, %{entry | wanted: nil, value: Map.put(entry.value, :model, reason)}}
   end
 
   defp interpret(gate, stream, handle, route, events, {scope, epoch}, binding, journal) do
