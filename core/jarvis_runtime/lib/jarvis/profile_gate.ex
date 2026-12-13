@@ -278,20 +278,10 @@ defmodule Jarvis.ProfileGate do
          %{
            action: {:admit, id, pid, stream, lease, deadline},
            from: from,
-           started: t,
            pid: consumer
          },
          result
        ) do
-    Diagnostics.emit(
-      :journal_admission,
-      Map.merge(Diagnostics.outcome(result), %{
-        component: :journal,
-        duration_ms: now() - t,
-        retained: match?({:ok, _}, result)
-      })
-    )
-
     s = %{s | intake: Intake.release(s.intake, id, consumer)}
 
     if s.phase == :armed and s.leases[stream] == {pid, lease} and local?(pid) and now() < deadline do

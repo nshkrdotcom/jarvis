@@ -9,7 +9,7 @@ defmodule Jarvis.Diagnostics do
 
   @capacity 1024
   @context {__MODULE__, :context}
-  @events ~w(profile_gate journal_admission runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure store_history
+  @events ~w(profile_gate journal_admission discovery_progress work_attempt source_failure runtime_started runtime_start_phase runtime_start_failed runtime_stopped store_save store_failure store_history
     checkout_authority checkout_connection checkout_position checkout_started checkout_finished
     checkout_cancelled checkout_admission history_chain history_tip history_policy history_page
     git_command interpretation_queued interpretation_started interpretation_finished interpretation_admission
@@ -18,6 +18,8 @@ defmodule Jarvis.Diagnostics do
     last_commit base route resource worker_id)a
   @numbers ~w(duration_ms timeout_ms elapsed_ms sequence count bytes offset examined included withheld
     remaining paths revision previous_revision attempts queue_depth active_count project_count
+    first_seq end_seq next_seq fresh_count reused_count gap_count retired_count
+    wanted scanned collecting expired lifecycle eligible sealed unit cutoff task_revisions
     chain_count exit_code missing_count evidence_count excluded citation_count min_citation_count unknown_ref_count
     duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count
     work_count interpretation_count rows_written rows_deleted format_version previous_format reference_count

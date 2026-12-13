@@ -1311,6 +1311,8 @@ defmodule Jarvis.JournalTest do
         }
       }
 
+      recorder = start_supervised!({Jarvis.Diagnostics, name: nil})
+      :ok = Jarvis.Diagnostics.attach(recorder)
       assert {:ok, _} = admit(p, generation, 1, nil, "one", [edit("r1", 1, "unresolved")], 10)
       assert {:ok, %{collecting: 0}} = Context.discover(p, "A", grants, 2_000_010)
       assert {:ok, [unit]} = Interpretation.pending_units(p, "A")
@@ -1350,6 +1352,18 @@ defmodule Jarvis.JournalTest do
                Query.current(p, "A", grants)
 
       assert units == %{"processed" => %{groups: 1, observations: 1, failed: 0}}
+
+      events = Jarvis.Diagnostics.snapshot()["events"]
+      assert Enum.any?(events, &(&1["event"] == "journal_admission" and &1["fresh_count"] == 1))
+      assert Enum.any?(events, &(&1["event"] == "discovery_progress" and &1["sealed"] == 1))
+
+      assert [
+               %{"status" => "unavailable"},
+               %{"status" => "accepted", "task_revisions" => 0} = accepted
+             ] = Enum.filter(events, &(&1["event"] == "interpretation_finished"))
+
+      assert accepted["trace"] == retry.attempt
+      refute JSON.encode!(events) =~ "unresolved"
     end
 
     test "idle discovery, immediate measurement, replay and withdrawal of display", %{

@@ -52,8 +52,10 @@ defmodule Jarvis.Journal.Context do
 
       compatible = fn older, newer -> compatible?(p, scope, grants, older, newer) end
 
-      for group <- WorkingContext.groups(fresh, compatible),
-          do: measure(p, scope, group, grants, recorded, :measure)
+      eligible =
+        Enum.sum_by(WorkingContext.groups(fresh, compatible), fn group ->
+          measure(p, scope, group, grants, recorded, :measure)
+        end)
 
       through =
         scan_progress(scanned, wanted, ready, rows)
@@ -63,17 +65,31 @@ defmodule Jarvis.Journal.Context do
       pending = query(p.db, "demand_rows", [scope])
       group = WorkingContext.demand_group(pending, compatible)
 
-      if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) and
-           Enum.all?(
-             group,
-             &(Jarvis.Journal.Retention.visibility(p, scope, Enum.at(&1, 1)) != :clock_uncertain)
-           ) do
-        measure(p, scope, group, grants, recorded, :seal)
-        remove_demand(group, p, scope)
-      end
+      sealed =
+        if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) and
+             Enum.all?(
+               group,
+               &(Jarvis.Journal.Retention.visibility(p, scope, Enum.at(&1, 1)) != :clock_uncertain)
+             ) do
+          measure(p, scope, group, grants, recorded, :seal)
+          remove_demand(group, p, scope)
+          length(group)
+        else
+          0
+        end
 
       [[remaining]] = query(p.db, "demand_count", [scope])
-      %{scanned: through, wanted: wanted, count: length(ready), collecting: remaining}
+
+      %{
+        scanned: through,
+        wanted: wanted,
+        count: length(ready),
+        collecting: remaining,
+        lifecycle: Enum.count(ready, &(not work_observation?(&1))),
+        eligible: eligible,
+        excluded: length(fresh) - eligible,
+        sealed: sealed
+      }
     end)
   end
 
@@ -159,6 +175,7 @@ defmodule Jarvis.Journal.Context do
       end
 
       query(p.db, "measured_head", [scope, manifest, ord])
+      if eligible, do: length(rows), else: 0
     else
       {state, reason} =
         if Enum.any?(primary, &(Jarvis.Journal.Retention.visibility(p, scope, &1) == :expired)),
@@ -178,6 +195,7 @@ defmodule Jarvis.Journal.Context do
         )
 
       create_unit(p, scope, manifest, rows, first, ord, {state, reason})
+      0
     end
   end
 

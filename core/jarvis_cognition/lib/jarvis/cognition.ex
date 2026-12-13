@@ -182,7 +182,8 @@ defmodule Jarvis.Cognition do
 
     with :ok <- Route.validate(route),
          true <- route.mode in [:local, :test] and route.structured?,
-         true <- Jarvis.Cognition.ModelIdentity.current?(route),
+         true <-
+           Jarvis.Cognition.ModelIdentity.current?(route) || {:error, :model_identity_unavailable},
          true <- route.mode == :test or Inference.locality(route.client) == :local,
          true <-
            route.mode == :test or
@@ -200,19 +201,29 @@ defmodule Jarvis.Cognition do
            ]),
          true <- permit.(),
          {:ok, response} <-
-           observed_complete(route, messages, observe,
-             max_tokens: tokens,
-             temperature: 0,
-             require_local: route.mode == :local,
-             response_format:
-               {:json_schema, %{name: "jarvis_working_proposal", schema: schema, strict: true}}
-           ),
-         {:ok, value} <- interpretation_data(response),
-         {:ok, _} <- CognitiveProposal.validate(value, packet),
-         true <- Jarvis.Cognition.ModelIdentity.current?(route) do
+           interpret_step(:provider, fn ->
+             observed_complete(route, messages, observe,
+               max_tokens: tokens,
+               temperature: 0,
+               require_local: route.mode == :local,
+               response_format:
+                 {:json_schema, %{name: "jarvis_working_proposal", schema: schema, strict: true}}
+             )
+           end),
+         {:ok, value} <- interpret_step(:decode, fn -> interpretation_data(response) end),
+         {:ok, _} <-
+           interpret_step(:validate, fn -> CognitiveProposal.validate(value, packet) end),
+         true <-
+           Jarvis.Cognition.ModelIdentity.current?(route) || {:error, :model_identity_unavailable} do
       {:ok, value}
     else
-      _ -> {:error, :interpretation_unavailable}
+      outcome ->
+        Jarvis.Diagnostics.emit(
+          :inference_finished,
+          Map.merge(Jarvis.Diagnostics.outcome(outcome), %{component: :cognition, stage: :context})
+        )
+
+        {:error, :interpretation_unavailable}
     end
   rescue
     _ -> {:error, :interpretation_unavailable}

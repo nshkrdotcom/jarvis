@@ -173,6 +173,35 @@ defmodule Jarvis.Journal.Interpretation do
           fail(:stale_authority)
       end
     end)
+    |> case do
+      {:ok, {:accepted, revisions}} ->
+        Jarvis.Diagnostics.emit(:interpretation_finished, %{
+          component: :journal,
+          status: :accepted,
+          retained: true,
+          trace: job.attempt,
+          worker_id: job.work,
+          cutoff: job.cutoff,
+          task_revisions: revisions
+        })
+
+        {:ok, :accepted}
+
+      {:ok, :unavailable} = outcome ->
+        Jarvis.Diagnostics.emit(:interpretation_finished, %{
+          component: :journal,
+          status: :unavailable,
+          retained: false,
+          trace: job.attempt,
+          worker_id: job.work,
+          cutoff: job.cutoff
+        })
+
+        outcome
+
+      other ->
+        other
+    end
   end
 
   defp prepare_target(p, scope, work, packet, recorded, inputs, manifest) do
@@ -354,7 +383,7 @@ defmodule Jarvis.Journal.Interpretation do
           ])
         end
 
-        Tasks.reduce(p.db, scope, result_id, accepted, job.packet, time, recorded)
+        revisions = Tasks.reduce(p.db, scope, result_id, accepted, job.packet, time, recorded)
 
         states =
           settle_members(p, scope, unit, job)
@@ -367,7 +396,7 @@ defmodule Jarvis.Journal.Interpretation do
         write(p.db, "settle_unit", [state, "accepted", result_id, scope, unit])
         query(p.db, "accept_head", [result_id, cutoff, scope, cutoff, cutoff])
         write(p.db, "clear_attempt", [scope, job.work, job.attempt])
-        :accepted
+        {:accepted, length(revisions)}
 
       _ ->
         # Invalid/unavailable results do not move the head or claim coverage.

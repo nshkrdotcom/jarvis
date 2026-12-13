@@ -22,6 +22,24 @@ defmodule Jarvis.Journal.Telemetry do
     {measurements, disposition, reason} = outcome(result)
     elapsed = System.monotonic_time() - started
 
+    # Mirror transaction results into the existing host ring. Empty periodic
+    # repair scans would otherwise evict the outcomes we need to diagnose.
+    unless operation == :discovery_progress and disposition == :committed and
+             measurements[:count] == 0 and measurements[:collecting] == 0 and
+             measurements[:sealed] == 0 and measurements[:wanted] == measurements[:scanned] do
+      Diagnostics.emit(
+        if(operation == :admission, do: :journal_admission, else: :discovery_progress),
+        Map.merge(measurements, %{
+          component: :journal,
+          trace: metadata.trace_id,
+          status: disposition,
+          reason: reason,
+          retained: disposition in [:committed, :replayed],
+          duration_ms: System.convert_time_unit(elapsed, :native, :millisecond)
+        })
+      )
+    end
+
     :telemetry.execute(
       [:jarvis, operation, :stop],
       Map.put(measurements, :duration, elapsed),
@@ -48,7 +66,17 @@ defmodule Jarvis.Journal.Telemetry do
   end
 
   defp outcome({:ok, scan}) do
-    {Map.take(scan, [:wanted, :scanned, :count, :collecting, :expired]), :committed, nil}
+    {Map.take(scan, [
+       :wanted,
+       :scanned,
+       :count,
+       :collecting,
+       :expired,
+       :lifecycle,
+       :eligible,
+       :excluded,
+       :sealed
+     ]), :committed, nil}
   end
 
   defp outcome({:error, reason}) when is_atom(reason), do: {%{}, :rejected, reason}

@@ -1,5 +1,6 @@
 defmodule Jarvis.WorkQueue do
   @moduledoc "Per-profile durable execution opportunities; domain rows own settlement."
+  alias Jarvis.Diagnostics
   alias Jarvis.Journal.{Repo, Context, Interpretation, Memory}
   alias Jarvis.WorkQueue.{Discover, Interpret, Project, Repair}
 
@@ -73,16 +74,35 @@ defmodule Jarvis.WorkQueue do
         _ = GenServer.call(gate, {:work_release, cap, kind, context.binding})
         result
 
-      {:error, :busy} ->
-        {:snooze, 2}
+      {:error, reason} ->
+        Diagnostics.emit(:work_attempt, %{
+          component: :queue,
+          stage: kind,
+          unit: job.args["unit"],
+          status: :denied,
+          reason: reason
+        })
 
-      _ ->
-        :ok
+        if reason == :busy, do: {:snooze, 2}, else: :ok
     end
   rescue
-    _ -> {:error, :work_unavailable}
+    error ->
+      Diagnostics.exception(:worker_exception, error, __STACKTRACE__, %{
+        component: :queue,
+        stage: kind
+      })
+
+      {:error, :work_unavailable}
   catch
-    :exit, _ -> {:error, :work_unavailable}
+    :exit, _ ->
+      Diagnostics.emit(:work_attempt, %{
+        component: :queue,
+        stage: kind,
+        status: :error,
+        reason: :exit
+      })
+
+      {:error, :work_unavailable}
   end
 
   defp run(:discover, name, gate, cap, c, _) do
@@ -129,18 +149,47 @@ defmodule Jarvis.WorkQueue do
 
         persist = fn phase -> Interpretation.provider_phase(c.journal, job, phase) end
         observe = Jarvis.ModelExecution.observer(permit, capacity, persist)
-        result = Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
 
-        settle_interpretation(permit, c, job, result)
+        Diagnostics.with_context(
+          %{
+            trace: job.attempt,
+            worker_id: job.work,
+            unit: unit,
+            cutoff: job.cutoff,
+            purpose: :retained
+          },
+          fn ->
+            Diagnostics.emit(:interpretation_started, %{
+              component: :cognition,
+              evidence_count: map_size(job.packet.refs),
+              count: map_size(job.packet.candidates)
+            })
+
+            result = Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
+            settle_interpretation(permit, c, job, result)
+          end
+        )
 
       {:ok, :idle} ->
+        Diagnostics.emit(:work_attempt, %{
+          component: :queue,
+          stage: :prepare,
+          status: :idle,
+          unit: unit
+        })
+
         :ok
 
-      {:error, :stale_authority} ->
-        :ok
+      {:error, reason} ->
+        Diagnostics.emit(:work_attempt, %{
+          component: :queue,
+          stage: :prepare,
+          unit: unit,
+          status: :error,
+          reason: reason
+        })
 
-      _ ->
-        {:snooze, 2}
+        if reason == :stale_authority, do: :ok, else: {:snooze, 2}
     end
   end
 
@@ -210,10 +259,21 @@ defmodule Jarvis.WorkQueue do
            end,
            10
          ) do
-      {:ok, :accepted} -> :ok
-      {:ok, :unavailable} -> :interpretation_unavailable
-      {:error, :denied} -> :ok
-      _ -> {:error, :settlement_unavailable}
+      {:ok, :accepted} ->
+        :ok
+
+      {:ok, :unavailable} ->
+        :interpretation_unavailable
+
+      {:error, reason} ->
+        Diagnostics.emit(:interpretation_finished, %{
+          component: :journal,
+          status: :error,
+          reason: reason,
+          retained: false
+        })
+
+        if reason == :denied, do: :ok, else: {:error, :settlement_unavailable}
     end
   end
 
