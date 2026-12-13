@@ -12,6 +12,14 @@ defmodule Jarvis.Journal.Evidence do
       |> Enum.uniq()
       |> Enum.sort()
 
+  def selectable?(%{"field" => "resource", "basis" => "owner_declared", "support" => [_]}),
+    do: true
+
+  def selectable?(%{"field" => field, "support" => [_ | _]}),
+    do: field in ~w(objective blocker activity significance disposition)
+
+  def selectable?(_), do: false
+
   def authorized?(p, scope, id, grants, purpose) do
     originals = query(p.db, "lineage_originals", [scope, id, scope, scope])
 

@@ -143,7 +143,7 @@ defmodule Jarvis.Journal.Tasks do
 
       # Every accepted claim is an immutable effective-time event. Late
       # observations contribute history without overwriting a later event.
-      record_claims(db, scope, task, body, packet, result_id, {occurred, recorded})
+      record_claims(db, scope, {task, revision}, body, packet, result_id, {occurred, recorded})
 
       record_questions(body, task, db, scope, occurred, recorded, result_id)
 
@@ -190,6 +190,7 @@ defmodule Jarvis.Journal.Tasks do
               revision: revision,
               body: body,
               claims: claims,
+              memory_choices: memory_choices(p, scope, grants, claims),
               undated:
                 visible_claims(p, scope, grants, query(p.db, "task_undated", [scope, task])),
               questions: questions
@@ -198,6 +199,16 @@ defmodule Jarvis.Journal.Tasks do
       end
     end)
   end
+
+  defp memory_choices(%{read_mode: :saved}, _, _, _), do: []
+
+  defp memory_choices(%{memory_enabled: true} = p, scope, grants, claims) do
+    for %{artifact: id, value: value} <- claims,
+        selectable?(value) and authorized?(p, scope, id, grants, "project"),
+        do: id
+  end
+
+  defp memory_choices(_, _, _, _), do: []
 
   # An exact revision check binds an owner correction. Supersede the current
   # memory selection in the same transaction; never copy old claims as facts.
@@ -258,9 +269,16 @@ defmodule Jarvis.Journal.Tasks do
       write(p.db, "task_current_advance", [number, scope, task, rev])
 
       claim_id =
-        derived(p.db, scope, "task.claim", "declared", recorded, recorded, claim, [
-          next | originals
-        ])
+        derived(
+          p.db,
+          scope,
+          "task.claim",
+          "declared",
+          recorded,
+          recorded,
+          Map.put(claim, "revision", next),
+          [next | originals]
+        )
 
       if resource, do: query(p.db, "task_resource", [scope, resource, next])
       publish_claim(p.db, scope, task, claim_id, claim, recorded)
@@ -556,7 +574,7 @@ defmodule Jarvis.Journal.Tasks do
       do: write(db, "task_current_advance", [number, scope, task, candidate.current_revision])
   end
 
-  defp record_claims(db, scope, task, body, packet, result_id, {occurred, recorded}) do
+  defp record_claims(db, scope, {task, revision}, body, packet, result_id, {occurred, recorded}) do
     for claim <- body["changes"] do
       evidence = Enum.map(claim["refs"], &packet.refs[&1])
 
@@ -565,7 +583,7 @@ defmodule Jarvis.Journal.Tasks do
           %{"original" => e.id, "part" => e.key, "extent" => e.extent}
         end)
 
-      claim = Map.put(claim, "support", support)
+      claim = Map.merge(claim, %{"support" => support, "revision" => revision})
 
       artifact =
         derived(

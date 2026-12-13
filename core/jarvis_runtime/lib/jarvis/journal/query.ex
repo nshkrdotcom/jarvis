@@ -36,7 +36,13 @@ defmodule Jarvis.Journal.Query do
       in_scope = Enum.count(streams, fn {{s, _, _}, _} -> s == scope end)
 
       working_head(p, scope, grants)
-      |> Map.merge(%{frontiers: coverage, gaps: gaps, tasks: Tasks.list(p, scope, grants)})
+      |> Map.merge(%{
+        frontiers: coverage,
+        gaps: gaps,
+        tasks: Tasks.list(p, scope, grants),
+        editable: p[:read_mode] != :saved,
+        memory_enabled: p[:memory_enabled] == true
+      })
       |> Map.merge(
         aggregates(p, scope, length(allowed) == in_scope, in_scope == map_size(streams))
       )

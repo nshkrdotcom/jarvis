@@ -1029,12 +1029,22 @@ defmodule Jarvis.JournalTest do
                Tasks.resume(p, "A", grants, task, 999, 30)
 
       assert linked.guidance == :review_resource
+      assert hd(linked.claims).value["revision"] == rev
+      assert resource.value["revision"] == next
       assert [%{id: ^second, bytes: "check queue", extent: [0, 11]}] = resource.excerpts
       refute inspect(linked) =~ "private"
 
       alias Jarvis.Journal.Memory
       assert {:error, :denied} = Memory.select(p, "A", grants, task, next, resource.artifact, 31)
       approved = put_in(grants, [p.stream, :project], true)
+      enabled = Map.put(p, :memory_enabled, true)
+      assert {:ok, %{tasks: [%{memory_choices: []}]}} = Query.current(p, "A", approved)
+      assert {:ok, %{tasks: [%{memory_choices: []}]}} = Query.current(enabled, "A", grants)
+
+      assert {:ok, %{tasks: [%{memory_choices: available}]}} =
+               Query.current(enabled, "A", approved)
+
+      assert resource.artifact in available
       assert {:ok, _} = Memory.select(p, "A", approved, task, next, resource.artifact, 32)
       route = %{fingerprint: "local"}
       assert {:ok, %{action: :retain} = job} = Memory.prepare(p, "A", approved, route)

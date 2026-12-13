@@ -4,14 +4,6 @@ defmodule Jarvis.Journal.Memory do
   alias Jarvis.Journal.{Budget, Evidence, Query, Retention}
   @max_segments 32
 
-  def selectable?(%{"field" => "resource", "basis" => "owner_declared", "support" => [_]}),
-    do: true
-
-  def selectable?(%{"field" => field, "support" => [_ | _]}),
-    do: field in ~w(objective blocker activity significance disposition)
-
-  def selectable?(_), do: false
-
   # Select an exact supported claim, not the complete transient task body.
   # A finite input remains finite. Projection cannot extend its lifetime.
   def select(p, scope, grants, task, revision, claim, recorded) do
@@ -73,7 +65,7 @@ defmodule Jarvis.Journal.Memory do
   defp selected_content!(db, scope, id) do
     %{bytes: bytes} = Evidence.verified_part(db, scope, id, "body")
     knowledge = JSON.decode!(bytes)
-    unless selectable?(knowledge), do: fail(:ineligible_knowledge)
+    unless Evidence.selectable?(knowledge), do: fail(:ineligible_knowledge)
     projection(db, scope, knowledge)
   end
 

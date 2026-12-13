@@ -795,6 +795,7 @@ defmodule Jarvis.ProfileGate do
             nil -> p
           end
 
+        p = Map.put(p, :memory_enabled, is_map(s.memory))
         {:read, {:history, pid, key}, fn -> Query.current(p, scope, grants) end, s}
     end
   end
