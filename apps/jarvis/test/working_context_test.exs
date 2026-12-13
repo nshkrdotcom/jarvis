@@ -2,6 +2,58 @@ defmodule Jarvis.WorkingContextTest do
   use ExUnit.Case, async: true
   alias Jarvis.Core.WorkingContext
 
+  test "structured local replies preserve JSON nulls in questions and independent links" do
+    # The local inference adapter decodes structured responses with Erlang :json.
+    value = %{
+      "changes" => [],
+      "alternatives" => [],
+      "links" => [
+        %{
+          "subject_ref" => "new1",
+          "target_ref" => nil,
+          "kind" => "independent",
+          "confidence" => "low",
+          "refs" => ["e1"]
+        }
+      ],
+      "questions" => [
+        %{
+          "subject_ref" => "new1",
+          "question_ref" => nil,
+          "refs" => ["e1"],
+          "text" => "Which batch?",
+          "missing_fact" => "Batch identity"
+        }
+      ]
+    }
+
+    packet =
+      WorkingContext.packet("m", [
+        %{
+          id: "o1",
+          ord: 1,
+          kind: "editor.change",
+          representation: "editor.text",
+          occurred_us: 1,
+          bytes: "Review batch",
+          full_bytes: 12
+        }
+      ])
+      |> WorkingContext.with_tasks(["o1"], [])
+
+    interpret = fn proposal ->
+      object = proposal |> JSON.encode!() |> :json.decode()
+
+      route = Jarvis.TestInference.route(object)
+
+      Jarvis.Cognition.interpret_context(route, packet)
+    end
+
+    assert {:ok, ^value} = interpret.(value)
+    invalid = put_in(value, ["questions", Access.at(0), "question_ref"], "null")
+    assert {:error, :interpretation_unavailable} = interpret.(invalid)
+  end
+
   test "one desktop locator does not merge windows or accept conflicting window evidence" do
     alias Jarvis.Core.SourceItem
     alias Jarvis.Contracts.EvidenceIdentity

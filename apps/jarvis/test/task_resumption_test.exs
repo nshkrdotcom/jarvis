@@ -367,7 +367,6 @@ defmodule Jarvis.TaskResumptionTest do
   test "model questions require every original citation to refer to the same explicit task" do
     alias Jarvis.Core.Ledger
     alias Jarvis.Core.WorldModel.{History, Intent, Interpretation, Knowledge, TaskQuestions}
-    alias Jarvis.Cognition.Route
 
     ledger = Ledger.new() |> Ledger.enroll("work")
 
@@ -422,20 +421,7 @@ defmodule Jarvis.TaskResumptionTest do
 
     assert {:ok, result} = Interpretation.reconcile(context, response)
 
-    route = %Route{
-      id: "mock",
-      mode: :test,
-      destination: "in-process fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [response_object: response]
-        )
-    }
+    route = Jarvis.TestInference.route(response)
 
     assert {:ok, ledger} = Knowledge.start(ledger, context, route, @now + 5_000)
     ledger = Knowledge.settle(ledger, context["id"], "accepted", result, @now + 5_001)

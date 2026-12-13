@@ -118,26 +118,12 @@ defmodule Jarvis.WorkInterpretationInputTest do
       }
     }
 
-    route = %Jarvis.Cognition.Route{
-      id: "mock",
-      mode: :test,
-      destination: "fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [
-            response_object: %{
-              "summary" => %{"text" => "Observed value.", "evidence_refs" => "e1"},
-              "hypotheses" => [],
-              "questions" => []
-            }
-          ]
-        )
-    }
+    route =
+      Jarvis.TestInference.route(%{
+        "summary" => %{"text" => "Observed value.", "evidence_refs" => "e1"},
+        "hypotheses" => [],
+        "questions" => []
+      })
 
     ledger =
       Ledger.new()
@@ -219,20 +205,7 @@ defmodule Jarvis.WorkInterpretationInputTest do
           {"e1,e3", {:error, :invalid_interpretation_anchor}},
           {"e1,e2,e3", {:ok, result}}
         ] do
-      route = %Jarvis.Cognition.Route{
-        id: "mock",
-        mode: :test,
-        destination: "fixture",
-        account: "fixture",
-        qualified?: true,
-        structured?: true,
-        client:
-          Inference.Client.new!(
-            adapter: Inference.Adapters.Mock,
-            model: "fixture",
-            adapter_opts: [response_object: response.(refs)]
-          )
-      }
+      route = Jarvis.TestInference.route(response.(refs))
 
       assert Jarvis.Cognition.interpret(route, context, reason) == expected
     end

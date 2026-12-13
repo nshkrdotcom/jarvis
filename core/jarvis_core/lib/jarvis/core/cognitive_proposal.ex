@@ -14,7 +14,7 @@ defmodule Jarvis.Core.CognitiveProposal do
     citations = %{
       "type" => "array",
       "minItems" => 1,
-      "maxItems" => 8,
+      "maxItems" => min(8, length(refs)),
       "items" => %{"type" => "string", "enum" => refs}
     }
 

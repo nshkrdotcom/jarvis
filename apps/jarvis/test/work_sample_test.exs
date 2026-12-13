@@ -1,7 +1,7 @@
 defmodule Jarvis.WorkSampleTest do
   use ExUnit.Case, async: true
 
-  alias Jarvis.{Observation, Cognition.Route, Host.Stream}
+  alias Jarvis.{Observation, Host.Stream}
   alias Jarvis.Core.Ledger
   alias Jarvis.Core.WorldModel.{Knowledge, Interpretation}
   alias Jarvis.Store.SQLite
@@ -53,20 +53,7 @@ defmodule Jarvis.WorkSampleTest do
   end
 
   defp route do
-    %Route{
-      id: "mock",
-      mode: :test,
-      destination: "in-process fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [response_object: response("e1")]
-        )
-    }
+    Jarvis.TestInference.route(response("e1"))
   end
 
   defp source(server) do

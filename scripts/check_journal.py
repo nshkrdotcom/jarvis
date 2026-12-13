@@ -1,5 +1,5 @@
 """Exercise the packaged SQLite statements without the BEAM or a private profile."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 import hashlib
@@ -238,7 +238,7 @@ def pipeline(path):
         run(db, "unit_create", "A", 2, 1, 1, 1, "m", "pending", "ready")
         run(db, "measured_head", "A", "m", 1)
         run(db, "extract_advance", 1, "A", 0, 1)
-        assert run(db, "pending_unit", "A", None) == [(2, 1, "m")]
+        assert run(db, "pending_unit", "A", 2) == [(2, 1, "m")]
         assert run(db, "prepare_work", "A", "w", "unit-1", "store", 2, 1, 1, "m") == [("w",)]
         assert run(db, "unit_counts", "A") == [("pending", 1, 1, 0)]
         run(db, "start_attempt", "A", "offline", "w", 12)
@@ -247,7 +247,7 @@ def pipeline(path):
         run(db, "settle_unit", "pending", "attempt_failed", None, "A", 2)
         run(db, "clear_attempt", "A", "w", "offline")
         assert run(db, "unit_counts", "A") == [("pending", 1, 1, 1)]
-        assert run(db, "pending_unit", "A", None) == [(2, 1, "m")]
+        assert run(db, "pending_unit", "A", 2) == [(2, 1, "m")]
         assert run(db, "working_head", "A")[0][:4] == ("m", None, 1, 0)
         run(db, "start_attempt", "A", "a", "w", 13)
         run(db, "active_attempt", "A", "w", "a")
@@ -585,10 +585,30 @@ def durable_regressions(path):
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     db.close()
 
+
+def pending_discovery(path):
+    with closing(connect(path)) as db:
+        db.executescript(SCHEMA.read_text())
+        with writer(db):
+            run(db, "profile", "p", "store", "g", DIGEST)
+            run(db, "scope", "A")
+            run(db, "derived_artifact", "A", "first", "episode", "derived", 1, 1, DIGEST)
+            for unit in range(2, 19):
+                manifest = f"m{unit}"
+                run(db, "derived_artifact", "A", manifest, "context.measured", "derived", 1, unit, DIGEST)
+                run(db, "unit_create", "A", unit, 1, 1, 1, manifest, "pending", "eligible")
+                if unit < 18:
+                    run(db, "settle_unit", "pending", "attempt_failed", None, "A", unit)
+            # Sixteen failed groups must not block an untried group on every wake.
+            assert run(db, "pending_units", "A") == [(18,)] + [(u,) for u in range(2, 17)]
+            assert run(db, "pending_unit", "A", 17) == [(17, 1, "m17")]
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         check(Path(temp) / "test.db")
         pipeline(Path(temp) / "pipeline.db")
+        pending_discovery(Path(temp) / "pending.db")
         refactoring_regressions(Path(temp) / "refactor.db")
         durable_regressions(Path(temp) / "durable.db")
         print(f"SQLite {sqlite3.sqlite_version}: {len(SEEN)} distinct statements executed; "

@@ -160,7 +160,7 @@ CREATE TABLE work (
  FOREIGN KEY(scope,result) REFERENCES artifact(scope,id)
 ) STRICT;
 -- statement
-CREATE INDEX work_pending ON work(scope,state,kind);
+CREATE INDEX work_manifest ON work(scope,manifest);
 -- statement
 CREATE TABLE attempt (
  scope TEXT NOT NULL, id TEXT NOT NULL, work_id TEXT NOT NULL, job_id INTEGER,
@@ -270,7 +270,7 @@ CREATE TABLE interpretation_unit (
  CHECK(state NOT IN ('pending','processed','partial') OR manifest IS NOT NULL)
 ) STRICT;
 -- statement
-CREATE INDEX interpretation_pending ON interpretation_unit(scope,state,unit_ord);
+CREATE INDEX interpretation_pending ON interpretation_unit(scope,state,(reason='attempt_failed'),unit_ord);
 -- statement
 CREATE TRIGGER interpretation_unit_insert BEFORE INSERT ON interpretation_unit
  WHEN (NEW.manifest IS NOT NULL AND

@@ -211,7 +211,7 @@ defmodule Jarvis.WorkQueue do
            10
          ) do
       {:ok, :accepted} -> :ok
-      {:ok, :unavailable} -> {:snooze, 5}
+      {:ok, :unavailable} -> :interpretation_unavailable
       {:error, :denied} -> :ok
       _ -> {:error, :settlement_unavailable}
     end
@@ -250,7 +250,18 @@ defmodule Jarvis.WorkQueue.Interpret do
     unique: [period: :infinity, states: :incomplete]
 
   @impl true
-  def perform(job), do: Jarvis.WorkQueue.perform(job, :interpret)
+  def perform(job) do
+    case Jarvis.WorkQueue.perform(job, :interpret) do
+      :interpretation_unavailable ->
+        # Snoozes preserve Oban's attempt count. Slow repeated deferrals,
+        # leaving new observations on their own schedule.
+        deferrals = Map.get(job.meta, "snoozed", 0)
+        {:snooze, min(60, 5 * Integer.pow(2, min(deferrals, 4)))}
+
+      result ->
+        result
+    end
+  end
 end
 
 defmodule Jarvis.WorkQueue.Project do

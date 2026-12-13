@@ -327,28 +327,14 @@ defmodule Jarvis.ResourceContextTest do
   test "model questions support reviewed acquisition without granting authority" do
     {clock, opts} = fixture()
 
-    route = %Jarvis.Cognition.Route{
-      id: "mock",
-      mode: :test,
-      destination: "in-process fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [
-            response_object: %{
-              "summary" => %{"text" => "Activity interval observed.", "evidence_refs" => "e1"},
-              "hypotheses" => [],
-              "questions" => [
-                %{"text" => "Which test result is relevant?", "evidence_refs" => "e1"}
-              ]
-            }
-          ]
-        )
-    }
+    route =
+      Jarvis.TestInference.route(%{
+        "summary" => %{"text" => "Activity interval observed.", "evidence_refs" => "e1"},
+        "hypotheses" => [],
+        "questions" => [
+          %{"text" => "Which test result is relevant?", "evidence_refs" => "e1"}
+        ]
+      })
 
     server =
       start_supervised!(

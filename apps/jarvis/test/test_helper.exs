@@ -1,5 +1,26 @@
 ExUnit.start(exclude: [:live, :slow])
 
+defmodule Jarvis.TestInference do
+  @moduledoc false
+
+  def route(object, id \\ "mock") when is_map(object) do
+    %Jarvis.Cognition.Route{
+      id: id,
+      mode: :test,
+      destination: "in-process fixture",
+      account: "fixture",
+      qualified?: true,
+      structured?: true,
+      client:
+        Inference.Client.new!(
+          adapter: Inference.Adapters.Mock,
+          model: "fixture",
+          adapter_opts: [response_object: object]
+        )
+    }
+  end
+end
+
 defmodule Jarvis.TestEvents do
   @moduledoc false
   import ExUnit.Assertions

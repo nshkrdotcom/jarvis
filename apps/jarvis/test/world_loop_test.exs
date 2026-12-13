@@ -1,7 +1,7 @@
 defmodule Jarvis.WorldLoopTest do
   use ExUnit.Case, async: true
 
-  alias Jarvis.{Cognition.Route, Host.Stream}
+  alias Jarvis.Host.Stream
   alias Jarvis.Core.WorldModel
   alias Jarvis.Store.SQLite
 
@@ -51,20 +51,7 @@ defmodule Jarvis.WorldLoopTest do
   end
 
   defp route(response \\ @response) do
-    %Route{
-      id: "mock",
-      mode: :test,
-      destination: "in-process fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [response_object: response]
-        )
-    }
+    Jarvis.TestInference.route(response)
   end
 
   defp clock_opts do

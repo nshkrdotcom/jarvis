@@ -1,7 +1,6 @@
 defmodule Jarvis.HistorySummaryTest do
   use ExUnit.Case, async: true
 
-  alias Jarvis.Cognition.Route
   alias Jarvis.Core.{Ledger, WorldModel}
   alias Jarvis.Core.WorldModel.{Continuity, Evidence, History, Interpretation, Query}
   alias Jarvis.Store.SQLite
@@ -34,20 +33,7 @@ defmodule Jarvis.HistorySummaryTest do
     clock = start_supervised!({Agent, fn -> @now end})
     read = fn -> Agent.get(clock, & &1) end
 
-    route = %Route{
-      id: "mock",
-      mode: :test,
-      destination: "in-process fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [response_object: @response]
-        )
-    }
+    route = Jarvis.TestInference.route(@response)
 
     {clock,
      [

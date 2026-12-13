@@ -23,7 +23,7 @@ defmodule Jarvis.Journal.Interpretation do
     end)
   end
 
-  def prepare(p, scope, grants, recorded, requested \\ nil) do
+  def prepare(p, scope, grants, recorded, requested) when is_integer(requested) do
     p = Jarvis.Journal.Retention.sample(p, scope)
 
     Jarvis.Journal.Budget.routine(p, fn ->

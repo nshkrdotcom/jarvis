@@ -1,6 +1,6 @@
 defmodule Jarvis.CheckoutContextTest do
   use ExUnit.Case, async: true
-  alias Jarvis.{Contract, Cognition.Route}
+  alias Jarvis.Contract
   alias Jarvis.Core.Ledger
   alias Jarvis.Core.WorldModel.{Interpretation, Knowledge}
 
@@ -67,20 +67,7 @@ defmodule Jarvis.CheckoutContextTest do
   end
 
   defp route do
-    %Route{
-      id: "mock",
-      mode: :test,
-      destination: "fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [response_object: response("e1")]
-        )
-    }
+    Jarvis.TestInference.route(response("e1"))
   end
 
   defp response(refs),
@@ -323,15 +310,7 @@ defmodule Jarvis.CheckoutContextTest do
     refute Map.has_key?(result, "previous_observation")
     assert {:ok, ^result} = Interpretation.validate_result(context, result)
 
-    comparison_route = %{
-      route()
-      | client:
-          Inference.Client.new!(
-            adapter: Inference.Adapters.Mock,
-            model: "fixture",
-            adapter_opts: [response_object: candidate]
-          )
-    }
+    comparison_route = Jarvis.TestInference.route(candidate)
 
     assert Jarvis.Cognition.interpret(comparison_route, context, reason) == {:ok, result}
 

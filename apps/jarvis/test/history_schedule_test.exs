@@ -1,7 +1,6 @@
 defmodule Jarvis.HistoryScheduleTest do
   use ExUnit.Case, async: true
 
-  alias Jarvis.Cognition.Route
   alias Jarvis.Core.Ledger
   alias Jarvis.Core.WorldModel.{History, HistorySchedule, Knowledge}
   alias Jarvis.Store.SQLite
@@ -16,20 +15,7 @@ defmodule Jarvis.HistoryScheduleTest do
   }
 
   defp route(id \\ "mock") do
-    %Route{
-      id: id,
-      mode: :test,
-      destination: "in-process fixture",
-      account: "fixture",
-      qualified?: true,
-      structured?: true,
-      client:
-        Inference.Client.new!(
-          adapter: Inference.Adapters.Mock,
-          model: "fixture",
-          adapter_opts: [response_object: @response]
-        )
-    }
+    Jarvis.TestInference.route(@response, id)
   end
 
   defp fixture do

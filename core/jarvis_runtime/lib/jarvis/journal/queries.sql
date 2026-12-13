@@ -189,14 +189,14 @@ INSERT INTO episode_version(scope,episode,artifact) VALUES(?,?,?);
 INSERT INTO resource_member(scope,resource_id,artifact,relation,basis) VALUES(?,?,?,'episode',NULL);
 -- pending_unit
 SELECT u.unit_ord,u.last_ord,u.manifest FROM interpretation_unit u
-WHERE u.scope=?1 AND (?2 IS NULL OR u.unit_ord=?2) AND u.state='pending' AND NOT EXISTS
+WHERE u.scope=?1 AND u.unit_ord=?2 AND u.state='pending' AND NOT EXISTS
 (SELECT 1 FROM work w JOIN active_attempt t ON t.scope=w.scope AND t.work_id=w.id
- WHERE w.scope=u.scope AND w.manifest=u.manifest)
-ORDER BY u.unit_ord LIMIT 1;
+ WHERE w.scope=u.scope AND w.manifest=u.manifest);
 -- pending_units
 SELECT unit_ord FROM interpretation_unit u WHERE u.scope=? AND u.state='pending' AND NOT EXISTS
 (SELECT 1 FROM work w JOIN active_attempt t ON t.scope=w.scope AND t.work_id=w.id
- WHERE w.scope=u.scope AND w.manifest=u.manifest) ORDER BY unit_ord LIMIT 16;
+ WHERE w.scope=u.scope AND w.manifest=u.manifest)
+ORDER BY (u.reason='attempt_failed'),u.unit_ord LIMIT 16;
 -- unit_inputs
 SELECT original FROM input WHERE scope=? AND consumer=? ORDER BY original;
 -- prepare_work

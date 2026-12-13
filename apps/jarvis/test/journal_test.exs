@@ -1189,6 +1189,66 @@ defmodule Jarvis.JournalTest do
                Journal.Tasks.list(p, "A", grants)
     end
 
+    @tag extra_purposes: ["interpret"]
+    test "a failed attempt can recover once without losing measurements or accepting a stale result",
+         %{
+           journal: p,
+           generation: generation
+         } do
+      alias Jarvis.Journal.Interpretation
+
+      route = Jarvis.TestInference.route(%{})
+
+      grants = %{
+        p.stream => %{
+          retain: true,
+          extract: true,
+          owner_display: true,
+          interpret: %{route: route}
+        }
+      }
+
+      assert {:ok, _} = admit(p, generation, 1, nil, "one", [edit("r1", 1, "unresolved")], 10)
+      assert {:ok, %{collecting: 0}} = Context.discover(p, "A", grants, 2_000_010)
+      assert {:ok, [unit]} = Interpretation.pending_units(p, "A")
+      assert {:ok, first} = Interpretation.prepare(p, "A", grants, 2_000_011, unit)
+
+      assert {:ok, :unavailable} =
+               Interpretation.settle(
+                 p,
+                 grants,
+                 first,
+                 {:error, :interpretation_unavailable},
+                 2_000_012
+               )
+
+      assert {:ok,
+              %{measured: measured, interpreted_through: 0, units: %{"pending" => %{failed: 1}}}} =
+               Query.current(p, "A", grants)
+
+      assert {:ok, retry} = Interpretation.prepare(p, "A", grants, 2_000_013, unit)
+      assert retry.work == first.work and retry.attempt != first.attempt
+      assert {:ok, []} = Interpretation.pending_units(p, "A")
+      assert {:ok, :ok} = Interpretation.provider_phase(p, retry, :issued)
+      assert {:ok, :ok} = Interpretation.provider_phase(p, retry, :returned)
+
+      unresolved =
+        {:ok, %{"changes" => [], "links" => [], "alternatives" => [], "questions" => []}}
+
+      assert {:error, :stale_authority} =
+               Interpretation.settle(p, grants, first, unresolved, 2_000_014)
+
+      assert {:ok, :accepted} = Interpretation.settle(p, grants, retry, unresolved, 2_000_015)
+
+      assert {:error, :stale_authority} =
+               Interpretation.settle(p, grants, retry, unresolved, 2_000_016)
+
+      assert {:ok, %{measured: ^measured, interpreted_through: 1, tasks: [], units: units}} =
+               Query.current(p, "A", grants)
+
+      assert units == %{"processed" => %{groups: 1, observations: 1, failed: 0}}
+    end
+
     test "idle discovery, immediate measurement, replay and withdrawal of display", %{
       baseline: baseline,
       journal: p,
