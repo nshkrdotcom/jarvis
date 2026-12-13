@@ -1,5 +1,9 @@
 # Qualification
 
+## Locked HTTP dependency
+
+Use the checked-in Hex lockfiles. Run `mix deps.get --check-locked` in `apps/jarvis`, `scripts/live_consumer` and the paired Menu Nook desktop stage with the documented build toolchain. These populate only the project dependencies and ordinary Hex cache. The December Mint refresh uses `mix deps.update mint --no-deps` from `apps/jarvis` during maintenance. Verify the only changed package is Mint 1.12.0, then copy its entire Hex lock entry to the consumer and desktop lockfiles and verify both with the locked command. Rebuild the paired Dialyzer table after dependency changes. The older consumer lock was missing the runtime dependency closure. Regenerate it by taking all entries in the Jarvis application lock plus the consumer-only entries in package order and checking with `mix deps.get --check-locked` from the consumer directory. Normal builds never run an update.
+
 ## Python and Hindsight environment
 
 Use uv for every Python invocation. The reference tools are uv 0.13.5 and uv-managed CPython 3.12.15. If that interpreter is absent, provision it with `uv python install 3.12.15`. The SQL and historical evidence scripts require only the standard library. Run `uv run --no-project --isolated --offline --python 3.12.15 scripts/check_journal.py` from Jarvis. No system package changes or manual virtual environments are required.
