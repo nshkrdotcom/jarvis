@@ -506,24 +506,12 @@ defmodule Jarvis.ProfileGate do
          t
        ) do
     cond do
-      not local?(recipient) or not Jarvis.Core.ActivityLab.valid_packet?(packet) ->
-        deny(s)
-
-      is_nil(s.experiment_route) ->
-        {:reply, {:error, :model_unavailable}, s}
-
-      Capacity.status(s.capacity).model_quarantined ->
-        {:reply, {:error, :model_quarantined}, s}
-
-      not is_nil(s.experiment) or Capacity.status(s.capacity).model_busy ->
-        {:reply, {:error, :model_busy}, s}
-
-      not is_binary(run_id) or byte_size(run_id) != 32 or not is_binary(interval_id) or
-          byte_size(interval_id) != 32 ->
-        deny(s)
-
-      true ->
-        start_experiment(s, binding, run_id, interval_id, packet, recipient, t)
+      not valid_experiment_input?(recipient, packet) -> deny(s)
+      is_nil(s.experiment_route) -> {:reply, {:error, :model_unavailable}, s}
+      Capacity.status(s.capacity).model_quarantined -> {:reply, {:error, :model_quarantined}, s}
+      experiment_busy?(s) -> {:reply, {:error, :model_busy}, s}
+      not (experiment_id?(run_id) and experiment_id?(interval_id)) -> deny(s)
+      true -> start_experiment(s, binding, run_id, interval_id, packet, recipient, t)
     end
   end
 
@@ -540,19 +528,15 @@ defmodule Jarvis.ProfileGate do
   end
 
   defp dispatch({:experiment_permit, binding, id}, pid, s, t) do
-    if s.phase == :armed and s.binding == binding and
-         match?(%{pid: ^pid, id: ^id, deadline: d} when d > t, s.experiment) and
-         s.experiment.publishable and local?(s.experiment.recipient),
-       do: {:reply, :ok, s},
-       else: deny(s)
+    if experiment_owner?(s, pid, id) and experiment_current?(s, binding, t),
+      do: {:reply, :ok, s},
+      else: deny(s)
   end
 
   defp dispatch({:experiment_provider, binding, id, phase}, pid, s, t) do
-    if match?(%{pid: ^pid, id: ^id}, s.experiment) and
+    if experiment_owner?(s, pid, id) and
          (phase in [:returned, :uncertain] or
-            (phase == :issued and s.phase == :armed and s.binding == binding and
-               s.experiment.deadline > t and s.experiment.publishable and
-               local?(s.experiment.recipient))) do
+            (phase == :issued and experiment_current?(s, binding, t))) do
       {:reply, Capacity.phase(s.capacity, :model, pid, binding, :experiment, phase), s}
     else
       deny(s)
@@ -565,19 +549,7 @@ defmodule Jarvis.ProfileGate do
          %{experiment: %{id: id, pid: pid, settled: false} = e} = s,
          t
        ) do
-    disposition =
-      cond do
-        s.phase != :armed or s.binding != e.binding or not e.publishable or
-            not local?(e.recipient) ->
-          {:error, :stale}
-
-        t >= e.deadline ->
-          {:error, :expired}
-
-        true ->
-          result
-      end
-
+    disposition = experiment_disposition(s, e, result, t)
     send(e.recipient, {:activity_lab_result, e.run, id, disposition})
 
     Diagnostics.emit(:activity_lab, %{
@@ -587,11 +559,7 @@ defmodule Jarvis.ProfileGate do
       run: e.run,
       duration_ms: t - e.started,
       status: if(match?({:ok, _}, disposition), do: :accepted, else: :rejected),
-      reason:
-        case disposition do
-          {:error, reason} -> reason
-          _ -> nil
-        end
+      reason: experiment_reason(disposition)
     })
 
     {:reply, :ok, put_in(s.experiment.settled, true)}
@@ -1734,5 +1702,35 @@ defmodule Jarvis.ProfileGate do
       end
 
     {:read, {:semantic, pid, key, nonce}, run, s}
+  end
+
+  defp valid_experiment_input?(recipient, packet),
+    do: local?(recipient) and Jarvis.Core.ActivityLab.valid_packet?(packet)
+
+  defp experiment_busy?(s), do: not is_nil(s.experiment) or Capacity.status(s.capacity).model_busy
+
+  defp experiment_disposition(s, e, result, t) do
+    cond do
+      s.phase != :armed or s.binding != e.binding or not e.publishable or not local?(e.recipient) ->
+        {:error, :stale}
+
+      t >= e.deadline ->
+        {:error, :expired}
+
+      true ->
+        result
+    end
+  end
+
+  defp experiment_reason({:error, reason}), do: reason
+  defp experiment_reason(_), do: nil
+
+  defp experiment_id?(id), do: is_binary(id) and byte_size(id) == 32
+
+  defp experiment_owner?(s, pid, id), do: match?(%{pid: ^pid, id: ^id}, s.experiment)
+
+  defp experiment_current?(s, binding, t) do
+    s.phase == :armed and s.binding == binding and s.experiment.deadline > t and
+      s.experiment.publishable and local?(s.experiment.recipient)
   end
 end

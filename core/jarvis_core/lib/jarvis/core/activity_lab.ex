@@ -70,11 +70,7 @@ defmodule Jarvis.Core.ActivityLab do
   # Accumulator is in reverse receipt order. Never merge across intervening
   # changes, an unknown range, an absolute-axis report or a clock bucket.
   def append([last | rest] = acc, row) do
-    if movement?(row) and last.kind == :movement and
-         last.recording == row.recording and last.last_seq + 1 == row.seq and
-         last.foreground == row.foreground and last.pointer == row.pointer and
-         last.device == row.device and last.flags == row.flags and
-         last.valid == row.valid and div(last.mono_us, 50_000) == div(row.mono_us, 50_000) do
+    if mergeable_movement?(last, row) do
       {min_x, min_y, max_x, max_y} = List.to_tuple(last.bounds)
       [dx, dy] = last.displacement
 
@@ -188,19 +184,8 @@ defmodule Jarvis.Core.ActivityLab do
 
   def valid_packet?(%{rows: rows, order: refs, json: json, prior: prior})
       when is_map(rows) and is_list(refs) and is_binary(json) do
-    byte_size(json) <= @budget and length(refs) in 1..4096 and
-      length(refs) == map_size(rows) and length(Enum.uniq(refs)) == length(refs) and
-      Enum.all?(refs, fn ref ->
-        case rows[ref] do
-          %{origin: origin, kind: kind, recording: recording, seq: seq, utc_us: us, mono_us: mono}
-          when origin in [:measured, :simulated] and is_atom(kind) and is_binary(recording) and
-                 is_integer(seq) and seq > 0 and is_integer(us) and is_integer(mono) ->
-            true
-
-          _ ->
-            false
-        end
-      end) and
+    byte_size(json) <= @budget and valid_refs?(refs, rows) and
+      Enum.all?(refs, &valid_observation?(rows[&1])) and
       json ==
         JSON.encode!(%{
           observations: Enum.map(refs, &model_row(rows[&1], &1)),
@@ -287,9 +272,9 @@ defmodule Jarvis.Core.ActivityLab do
   defp shape?(
          %{
            "subject" => subject,
-           "activity" => a,
-           "stage" => s,
-           "outcome" => o,
+           "activity" => activity,
+           "stage" => stage,
+           "outcome" => outcome,
            "objective" => objective,
            "change" => change,
            "next_question" => question,
@@ -297,19 +282,10 @@ defmodule Jarvis.Core.ActivityLab do
            "uncertainty" => uncertainty
          } = value
        ) do
-    map_size(value) == 9 and subject in ~w(measured simulated) and a in @activities and
-      s in @stages and o in @outcomes and
-      Enum.all?(
-        [objective, change, question],
-        &(is_binary(&1) and String.valid?(&1) and byte_size(&1) <= 160)
-      ) and
-      is_map(support) and Enum.sort(Map.keys(support)) == Enum.sort(@claims) and
-      Enum.all?(
-        Map.values(support),
-        &(is_list(&1) and length(&1) <= 8 and Enum.all?(&1, fn ref -> is_binary(ref) end))
-      ) and
-      is_list(uncertainty) and length(uncertainty) <= 5 and Enum.uniq(uncertainty) == uncertainty and
-      Enum.all?(uncertainty, &(&1 in @uncertainty))
+    map_size(value) == 9 and subject in ~w(measured simulated) and activity in @activities and
+      stage in @stages and outcome in @outcomes and
+      Enum.all?([objective, change, question], &short_text?/1) and
+      valid_support?(support) and valid_uncertainty?(uncertainty)
   end
 
   defp shape?(_), do: false
@@ -318,37 +294,12 @@ defmodule Jarvis.Core.ActivityLab do
     subject = value["subject"]
     positions = packet.order |> Enum.with_index() |> Map.new()
     cited = Enum.flat_map(@claims, &value["support"][&1]) |> Enum.uniq()
-    all = Enum.map(cited, &packet.rows[&1])
-
-    subjects =
-      all
-      |> Enum.reject(&is_nil/1)
-      |> Enum.filter(& &1[:subject])
-      |> Enum.map(&{&1.recording, &1.subject})
-      |> Enum.uniq()
+    rows = Enum.map(cited, &packet.rows[&1])
 
     Enum.any?(packet.rows, fn {_, r} -> Atom.to_string(r.origin) == subject end) and
-      Enum.all?(all, fn
-        %{origin: origin, kind: kind} = row ->
-          Atom.to_string(origin) == subject and row[:status] != "stale_lookup" and
-            kind not in [:gap, :clock, :baseline_begin, :baseline_end, :baseline_partial]
-
-        _ ->
-          false
-      end) and length(subjects) <= 1 and
-      Enum.all?(@claims, fn field ->
-        refs = value["support"][field]
-        rows = Enum.map(refs, &packet.rows[&1])
-        ranks = Enum.map(refs, &positions[&1])
-
-        ranks == Enum.sort(Enum.uniq(ranks)) and
-          ((value[field] in ["", "unknown"] and refs == []) or
-             (refs != [] and value[field] not in ["", "unknown"] and
-                claim?(field, value[field], subject, rows)))
-      end) and chronology?(packet, value) and
-      (not Enum.any?(packet.rows, fn {_, row} -> row.kind == :gap end) or
-         "incomplete_coverage" in value["uncertainty"]) and
-      (not mixed?(packet) or "mixed_timelines" in value["uncertainty"])
+      Enum.all?(rows, &eligible_citation?(&1, subject)) and single_subject?(rows) and
+      Enum.all?(@claims, &field_supported?(&1, value, packet, positions)) and
+      chronology?(packet, value) and coverage_supported?(packet, value)
   end
 
   defp mixed?(packet),
@@ -394,27 +345,15 @@ defmodule Jarvis.Core.ActivityLab do
   defp claim?(_, _, _, _), do: false
 
   defp chronology?(packet, value) do
-    if value["outcome"] in ~w(observed_success observed_failure) or value["stage"] == "completed" do
+    if observed_outcome?(value["outcome"]) or value["stage"] == "completed" do
       refs =
         Enum.uniq(
           value["support"]["outcome"] ++ value["support"]["stage"] ++ value["support"]["activity"]
         )
 
       rows = Enum.map(refs, &packet.rows[&1]) |> Enum.sort_by(& &1.seq)
-
-      case Enum.filter(rows, &(&1.kind == :response)) |> List.last() do
-        nil ->
-          false
-
-        response ->
-          Enum.any?(
-            rows,
-            &(&1.kind == :submit and &1.recording == response.recording and
-                &1.subject == response.subject and &1.seq < response.seq)
-          ) and
-            (value["outcome"] not in ~w(observed_success observed_failure) or
-               value["outcome"] == "observed_#{response.response}")
-      end
+      response = Enum.filter(rows, &(&1.kind == :response)) |> List.last()
+      response_supported?(rows, response, value["outcome"])
     else
       true
     end
@@ -471,5 +410,100 @@ defmodule Jarvis.Core.ActivityLab do
         (byte_size(excerpt) >= 4 and String.contains?(prose, excerpt)) or
           Enum.any?(fragments, &String.contains?(prose, &1))
       end)
+  end
+
+  defp mergeable_movement?(last, row) do
+    movement?(row) and last.kind == :movement and last.recording == row.recording and
+      last.last_seq + 1 == row.seq and same_motion_target?(last, row) and
+      div(last.mono_us, 50_000) == div(row.mono_us, 50_000)
+  end
+
+  defp same_motion_target?(last, row) do
+    last.foreground == row.foreground and last.pointer == row.pointer and
+      last.device == row.device and last.flags == row.flags and last.valid == row.valid
+  end
+
+  defp valid_refs?(refs, rows) do
+    length(refs) in 1..4096 and length(refs) == map_size(rows) and
+      length(Enum.uniq(refs)) == length(refs)
+  end
+
+  defp valid_observation?(%{
+         origin: origin,
+         kind: kind,
+         recording: recording,
+         seq: seq,
+         utc_us: us,
+         mono_us: mono
+       }) do
+    origin in [:measured, :simulated] and is_atom(kind) and is_binary(recording) and
+      is_integer(seq) and seq > 0 and is_integer(us) and is_integer(mono)
+  end
+
+  defp valid_observation?(_), do: false
+
+  defp short_text?(text), do: is_binary(text) and String.valid?(text) and byte_size(text) <= 160
+
+  defp valid_support?(support) when is_map(support) do
+    Enum.sort(Map.keys(support)) == Enum.sort(@claims) and
+      Enum.all?(Map.values(support), &valid_support_refs?/1)
+  end
+
+  defp valid_support?(_), do: false
+
+  defp valid_support_refs?(refs),
+    do: is_list(refs) and length(refs) <= 8 and Enum.all?(refs, &is_binary/1)
+
+  defp valid_uncertainty?(values) do
+    is_list(values) and length(values) <= 5 and Enum.uniq(values) == values and
+      Enum.all?(values, &(&1 in @uncertainty))
+  end
+
+  defp eligible_citation?(%{origin: origin, kind: kind} = row, subject) do
+    Atom.to_string(origin) == subject and row[:status] != "stale_lookup" and
+      kind not in [:gap, :clock, :baseline_begin, :baseline_end, :baseline_partial]
+  end
+
+  defp eligible_citation?(_, _), do: false
+
+  defp single_subject?(rows) do
+    subjects =
+      rows
+      |> Enum.reject(&is_nil/1)
+      |> Enum.filter(& &1[:subject])
+      |> Enum.map(&{&1.recording, &1.subject})
+      |> Enum.uniq()
+
+    length(subjects) <= 1
+  end
+
+  defp field_supported?(field, value, packet, positions) do
+    refs = value["support"][field]
+    rows = Enum.map(refs, &packet.rows[&1])
+    ranks = Enum.map(refs, &positions[&1])
+
+    ranks == Enum.sort(Enum.uniq(ranks)) and
+      ((value[field] in ["", "unknown"] and refs == []) or
+         (refs != [] and value[field] not in ["", "unknown"] and
+            claim?(field, value[field], value["subject"], rows)))
+  end
+
+  defp coverage_supported?(packet, value) do
+    (not Enum.any?(packet.rows, fn {_, row} -> row.kind == :gap end) or
+       "incomplete_coverage" in value["uncertainty"]) and
+      (not mixed?(packet) or "mixed_timelines" in value["uncertainty"])
+  end
+
+  defp observed_outcome?(outcome), do: outcome in ~w(observed_success observed_failure)
+  defp response_supported?(_, nil, _), do: false
+
+  defp response_supported?(rows, response, outcome) do
+    Enum.any?(rows, &prior_submit?(&1, response)) and
+      (not observed_outcome?(outcome) or outcome == "observed_#{response.response}")
+  end
+
+  defp prior_submit?(row, response) do
+    row.kind == :submit and row.recording == response.recording and
+      row.subject == response.subject and row.seq < response.seq
   end
 end

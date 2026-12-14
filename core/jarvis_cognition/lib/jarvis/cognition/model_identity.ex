@@ -53,40 +53,16 @@ defmodule Jarvis.Cognition.ModelIdentity do
       }) do
     body = JSON.encode!(%{model: model})
 
-    with {:ok, socket} <-
-           :gen_tcp.connect({127, 0, 0, 1}, 11_434, [:binary, active: false, packet: :raw], 500) do
-      try do
-        request = [
-          "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ",
-          Integer.to_string(byte_size(body)),
-          "\r\n\r\n",
-          body
-        ]
-
-        with :ok <- :gen_tcp.send(socket, request),
-             {:ok, reply} <-
-               receive_bytes(socket, <<>>, System.monotonic_time(:millisecond) + 2000, 2_097_152),
-             [header, data] <- :binary.split(reply, "\r\n\r\n"),
-             true <-
-               String.starts_with?(header, "HTTP/1.1 200 ") or
-                 String.starts_with?(header, "HTTP/1.0 200 "),
-             true <- length_matches?(header, data),
-             {:ok, %{"model_info" => info}} when is_map(info) <- JSON.decode(data),
-             lengths when lengths != [] <-
-               for(
-                 {key, n} <- info,
-                 String.ends_with?(key, ".context_length") and is_integer(n) and n > 0,
-                 do: n
-               ) do
-          {:ok, min(65_536, Enum.min(lengths))}
-        else
-          _ -> {:error, :context_unavailable}
+    case :gen_tcp.connect({127, 0, 0, 1}, 11_434, [:binary, active: false, packet: :raw], 500) do
+      {:ok, socket} ->
+        try do
+          read_context_limit(socket, body)
+        after
+          :gen_tcp.close(socket)
         end
-      after
-        :gen_tcp.close(socket)
-      end
-    else
-      _ -> {:error, :context_unavailable}
+
+      _ ->
+        {:error, :context_unavailable}
     end
   rescue
     _ -> {:error, :context_unavailable}
@@ -115,5 +91,35 @@ defmodule Jarvis.Cognition.ModelIdentity do
       _ ->
         false
     end
+  end
+
+  defp read_context_limit(socket, body) do
+    request = [
+      "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ",
+      Integer.to_string(byte_size(body)),
+      "\r\n\r\n",
+      body
+    ]
+
+    with :ok <- :gen_tcp.send(socket, request),
+         {:ok, reply} <-
+           receive_bytes(socket, <<>>, System.monotonic_time(:millisecond) + 2000, 2_097_152),
+         [header, data] <- :binary.split(reply, "\r\n\r\n"),
+         true <-
+           String.starts_with?(header, "HTTP/1.1 200 ") or
+             String.starts_with?(header, "HTTP/1.0 200 "),
+         true <- length_matches?(header, data),
+         {:ok, %{"model_info" => info}} when is_map(info) <- JSON.decode(data),
+         lengths when lengths != [] <- context_lengths(info) do
+      {:ok, min(65_536, Enum.min(lengths))}
+    else
+      _ -> {:error, :context_unavailable}
+    end
+  end
+
+  defp context_lengths(info) do
+    for {key, n} <- info,
+        String.ends_with?(key, ".context_length") and is_integer(n) and n > 0,
+        do: n
   end
 end
