@@ -1,0 +1,165 @@
+defmodule Jarvis.Core.ActivityLabTest do
+  use ExUnit.Case, async: true
+  alias Jarvis.Core.ActivityLab, as: Lab
+
+  defp row(seq, kind, extra \\ %{}) do
+    Map.merge(
+      %{
+        origin: :simulated,
+        recording: "fiction",
+        seq: seq,
+        last_seq: seq,
+        utc_us: seq * 1000,
+        mono_us: seq * 1000,
+        kind: kind,
+        subject: "document"
+      },
+      extra
+    )
+  end
+
+  defp mouse(seq, extra \\ %{}) do
+    row(
+      seq,
+      :mouse,
+      Map.merge(
+        %{
+          origin: :measured,
+          recording: "real",
+          subject: 1,
+          foreground: 1,
+          pointer: 1,
+          device: 1,
+          flags: 0,
+          buttons: 0,
+          wheel: 0,
+          valid: 1,
+          x: seq,
+          y: -seq,
+          dx: 1,
+          dy: -1
+        },
+        extra
+      )
+    )
+  end
+
+  defp packet(rows) do
+    {[p], []} = Lab.packets(rows)
+    assert Lab.valid_packet?(p)
+    p
+  end
+
+  defp proposal(fields, refs, subject \\ "simulated", uncertainty \\ []) do
+    claim =
+      Map.merge(
+        %{
+          "subject" => subject,
+          "activity" => "unknown",
+          "stage" => "unknown",
+          "outcome" => "unknown",
+          "objective" => "",
+          "change" => "",
+          "next_question" => "",
+          "uncertainty" => uncertainty,
+          "support" =>
+            Map.merge(
+              Map.new(~w(activity stage outcome objective change next_question), &{&1, []}),
+              refs
+            )
+        },
+        fields
+      )
+
+    %{"interpretations" => [claim]}
+  end
+
+  test "movement reduction preserves boundaries and rejects invalid positions" do
+    [span] = Lab.append(Lab.append([], mouse(1)), mouse(2))
+    assert span.count == 2 and span.seq == 1 and span.last_seq == 2
+    assert span.displacement == [2, -2] and span.bounds == [1, -2, 2, -1]
+    assert [%{kind: :mouse}, ^span] = Lab.append([span], mouse(3, %{buttons: 1}))
+    assert [%{kind: :mouse}, ^span] = Lab.append([span], mouse(3, %{valid: 0}))
+    assert [%{kind: :movement}, ^span] = Lab.append([span], mouse(3, %{mono_us: 50_001}))
+  end
+
+  test "source sequence remains authoritative across wall changes and mixed origins" do
+    r1 = row(1, :key, %{utc_us: 10})
+    r2 = row(2, :edit, %{utc_us: 1})
+    rows = Lab.order([r2, mouse(1), r1])
+    assert Enum.filter(rows, &(&1.origin == :simulated)) == [r1, r2]
+  end
+
+  test "oversized observations have explicit ranges and packets keep complete operations" do
+    oversized = row(1, :edit, %{text: String.duplicate("a", 24_001)})
+    {[], [omitted]} = Lab.packets([oversized])
+    assert omitted.first_seq == 1 and omitted.reason == :oversized_observation
+
+    rows =
+      Enum.map(2..201, fn seq ->
+        row(seq, :edit, %{operation_id: div(seq, 4), story: 1, text: String.duplicate("x", 100)})
+      end)
+
+    {packets, []} = Lab.packets(rows)
+    assert length(packets) > 1
+    assert Enum.all?(packets, &Lab.valid_packet?/1)
+
+    operations =
+      Enum.flat_map(packets, fn p ->
+        p.rows |> Map.values() |> Enum.map(& &1.operation_id) |> Enum.uniq()
+      end)
+
+    assert Enum.uniq(operations) == operations
+  end
+
+  test "submission does not prove completion; a later independent response does" do
+    p = packet([row(1, :submit), row(2, :response, %{response: :success})])
+
+    complete =
+      proposal(%{"stage" => "completed", "outcome" => "observed_success"}, %{
+        "stage" => ~w(r1 r2),
+        "outcome" => ~w(r1 r2)
+      })
+
+    assert {:ok, %{provenance: :experimental}} = Lab.validate(p, complete)
+    incomplete = packet([row(1, :submit)])
+    assert {:error, :unsupported} = Lab.validate(incomplete, complete)
+
+    refute match?(
+             {:ok, _},
+             Lab.validate(
+               p,
+               proposal(%{"outcome" => "observed_failure"}, %{"outcome" => ~w(r1 r2)})
+             )
+           )
+
+    mixed = packet([row(1, :submit), mouse(2)])
+
+    assert {:error, :unsupported} =
+             Lab.validate(
+               mixed,
+               proposal(%{"stage" => "attempted"}, %{"stage" => ~w(r1 r2)}, "simulated", [
+                 "mixed_timelines"
+               ])
+             )
+  end
+
+  test "prior is not a citation, and fictional private strings cannot pass" do
+    p = packet([row(1, :edit, %{text: "LAB_CANARY_71D7"})])
+
+    assert {:error, :disclosure} =
+             Lab.validate(
+               p,
+               proposal(%{"objective" => "LAB_CANARY_71D7"}, %{"objective" => ["r1"]})
+             )
+
+    assert {:error, :unsupported} =
+             Lab.validate(
+               p,
+               proposal(%{"objective" => "revise note"}, %{"objective" => ["prior"]})
+             )
+
+    assert {:ok, _} = Lab.validate(p, proposal(%{}, %{}))
+    refute Lab.valid_packet?(%{p | json: "[]"})
+  end
+end

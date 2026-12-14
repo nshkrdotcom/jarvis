@@ -13,9 +13,9 @@ defmodule Jarvis.Diagnostics do
     checkout_authority checkout_connection checkout_position checkout_started checkout_finished
     checkout_cancelled checkout_admission history_chain history_tip history_policy history_page
     git_command interpretation_queued interpretation_started interpretation_finished interpretation_admission
-    inference_finished citation_validation worker_started worker_finished worker_exception worker_failed history_reconciled report_failed)a
+    inference_finished citation_validation worker_started worker_finished worker_exception worker_failed history_reconciled report_failed activity_lab)a
   @ids ~w(project trace generation context anchor commit parent frontier head first_commit first_parent
-    last_commit base route resource worker_id)a
+    last_commit base route resource worker_id run recording packet)a
   @numbers ~w(duration_ms timeout_ms elapsed_ms sequence count bytes offset examined included withheld
     remaining paths revision previous_revision attempts queue_depth active_count project_count
     first_seq end_seq next_seq fresh_count reused_count gap_count retired_count
@@ -23,7 +23,7 @@ defmodule Jarvis.Diagnostics do
     chain_count exit_code missing_count evidence_count excluded citation_count min_citation_count unknown_ref_count
     duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count
     work_count interpretation_count rows_written rows_deleted format_version previous_format reference_count
-    selected_count matched_count cold_work_count cold_interpretation_count archived_count promoted_count)a
+    selected_count matched_count cold_work_count cold_interpretation_count archived_count promoted_count first_page last_page synthetic_first synthetic_last scenario_version seed drift_us view_revision queue_wait_ms model_ms epoch first_us last_us queue_ms rendered_revision subscribers attempt)a
   @codes ~w(component operation stage status kind purpose check exception citation_shape comparison_check)a
   @status_codes ~w(running accepted failed cancelled interrupted superseded interpret_work summarize_history
     interpret_episode interpret_resource interpret_scan interpret_intent)

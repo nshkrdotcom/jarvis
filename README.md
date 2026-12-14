@@ -114,6 +114,22 @@ must be established by the qualification run, not inferred from source.
 
 ---
 
+## Paired desktop interpretation experiment
+
+Source implementation for the active Activity Lab experiment is supplied in this
+working tree, not yet qualified. `Jarvis.Core.ActivityLab` reduces committed
+mouse motion, freezes bounded evidence and independently checks structured
+proposals. `Jarvis.Cognition.interpret_lab/3` uses the configured pinned local
+Ollixir route, checks its identity and advertised context ceiling, reserves the
+response budget, and rejects unsupported or disclosure-bearing results. The
+profile gate shares model capacity and the existing transient execution fence;
+experimental requests are volatile and have no durable task or Hindsight output.
+No actual keyboard feed is connected. The measured and fictional timelines have
+independent identities. See Menu Nook's paired Activity Lab and the implementation
+docset (0750–0753). Live Windows, model, privacy and quality qualification remains
+open; update the Menu Nook pair pin to this exact committed revision before the
+paired build.
+
 ## License
 
 MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).

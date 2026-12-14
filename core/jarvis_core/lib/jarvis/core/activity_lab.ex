@@ -1,0 +1,475 @@
+defmodule Jarvis.Core.ActivityLab do
+  @moduledoc "Pure experimental timeline reduction, bounded evidence packets and proposal checks. No effects."
+  @budget 24_000
+  @context_us 120_000_000
+  @activities ~w(editing reading navigation attempted_action interruption resumption unknown)
+  @stages ~w(planning working attempted abandoned completed unknown)
+  @outcomes ~w(changed cancelled submitted observed_success observed_failure unknown)
+  @uncertainty ~w(missing_result ambiguous incomplete_coverage mixed_timelines limited_evidence)
+  @claims ~w(activity stage outcome objective change next_question)
+  @keys ~w(origin recording page seq last_seq utc_us mono_us kind subject count flags buttons wheel dx dy x y valid foreground pointer first_position last_position bounds displacement device title app geometry monitor dpi status observed_us event_time document operation text selection version seed due_us drift_us key modifier response first_us last_us reason event raw_buttons extra document_length operation_id story boot epoch frequency end_reason)a
+
+  def context_us, do: @context_us
+  def budget, do: @budget
+
+  # Sources have distinct clocks. UTC gives a display ordering only; the
+  # receipt sequence is authoritative within a recording or scenario.
+  def order(rows) do
+    rows
+    |> Enum.group_by(&{&1.origin, &1.recording})
+    |> Map.values()
+    |> Enum.map(&Enum.sort_by(&1, fn r -> r.seq end))
+    |> merge([])
+  end
+
+  defp merge(groups, acc) do
+    groups = Enum.reject(groups, &(&1 == []))
+
+    case groups do
+      [] ->
+        Enum.reverse(acc)
+
+      _ ->
+        chosen = Enum.min_by(groups, fn [r | _] -> {r.utc_us, r.origin, r.recording, r.seq} end)
+        [head | tail] = chosen
+        merge([tail | List.delete(groups, chosen)], [head | acc])
+    end
+  end
+
+  def boundary?(row),
+    do:
+      row.kind in [
+        :gap,
+        :clock,
+        :focus,
+        :display,
+        :baseline_begin,
+        :baseline_end,
+        :baseline_partial
+      ]
+
+  def material?(row),
+    do:
+      row.kind in [
+        :mouse,
+        :movement,
+        :key,
+        :edit,
+        :submit,
+        :cancel,
+        :response,
+        :navigation,
+        :composition
+      ]
+
+  def movement?(%{kind: :mouse, buttons: 0, valid: 1, flags: flags}),
+    do: Bitwise.band(flags, 1) == 0
+
+  def movement?(_), do: false
+
+  # Accumulator is in reverse receipt order. Never merge across intervening
+  # changes, an unknown range, an absolute-axis report or a clock bucket.
+  def append([last | rest] = acc, row) do
+    if movement?(row) and last.kind == :movement and
+         last.recording == row.recording and last.last_seq + 1 == row.seq and
+         last.foreground == row.foreground and last.pointer == row.pointer and
+         last.device == row.device and last.flags == row.flags and
+         last.valid == row.valid and div(last.mono_us, 50_000) == div(row.mono_us, 50_000) do
+      {min_x, min_y, max_x, max_y} = List.to_tuple(last.bounds)
+      [dx, dy] = last.displacement
+
+      updated = %{
+        last
+        | last_seq: row.seq,
+          last_us: row.utc_us,
+          count: last.count + 1,
+          last_position: [row.x, row.y],
+          bounds: [min(min_x, row.x), min(min_y, row.y), max(max_x, row.x), max(max_y, row.y)],
+          displacement: [dx + row.dx, dy + row.dy]
+      }
+
+      [updated | rest]
+    else
+      [span(row) | acc]
+    end
+  end
+
+  def append([], row), do: [span(row)]
+
+  defp span(row) do
+    if movement?(row) do
+      row
+      |> Map.drop([:dx, :dy, :x, :y, :wheel, :buttons])
+      |> Map.merge(%{
+        kind: :movement,
+        count: 1,
+        last_seq: row.seq,
+        last_us: row.utc_us,
+        first_position: [row.x, row.y],
+        last_position: [row.x, row.y],
+        bounds: [row.x, row.y, row.x, row.y],
+        displacement: [row.dx, row.dy]
+      })
+    else
+      Map.put_new(row, :last_seq, row.seq)
+    end
+  end
+
+  @doc "Split before the next complete observation. Return precise omissions for an oversized row."
+  def packets(rows, prior \\ nil) when is_list(rows) do
+    prior = if is_map(prior) and byte_size(JSON.encode!(prior)) <= 1024, do: prior, else: nil
+    overhead = byte_size(JSON.encode!(%{observations: [], earlier_hypothesis: prior}))
+
+    groups =
+      rows
+      |> Enum.group_by(fn row ->
+        if row.origin == :simulated and is_integer(row[:operation_id]),
+          do: {row.origin, row.recording, row[:story], row.operation_id},
+          else: {row.origin, row.recording, row.seq}
+      end)
+      |> Map.values()
+      |> Enum.map(&order/1)
+      |> Enum.sort_by(fn [r | _] -> {r.utc_us, r.origin, r.recording, r.seq} end)
+
+    {packets, pending, _, omitted} =
+      Enum.reduce(groups, {[], [], overhead, []}, fn group, {done, current, bytes, omissions} ->
+        size =
+          Enum.reduce(group, 0, fn row, total ->
+            total + byte_size(JSON.encode!(model_row(row, "r99999"))) + 1
+          end)
+
+        cond do
+          size + overhead > @budget ->
+            {done, current, bytes,
+             Enum.map(group, &range(&1, :oversized_observation)) ++ omissions}
+
+          bytes + size > @budget ->
+            {[freeze(order(current), prior) | done], group, size + overhead, omissions}
+
+          true ->
+            {done, group ++ current, bytes + size, omissions}
+        end
+      end)
+
+    all = if pending == [], do: packets, else: [freeze(order(pending), prior) | packets]
+    {Enum.reverse(all), Enum.reverse(omitted)}
+  end
+
+  def range(row, reason) do
+    %{
+      origin: row.origin,
+      recording: row.recording,
+      first_seq: row.seq,
+      last_seq: Map.get(row, :last_seq, row.seq),
+      first_us: row.utc_us,
+      last_us: Map.get(row, :last_us) || row.utc_us,
+      reason: reason
+    }
+  end
+
+  defp freeze(rows, prior) do
+    refs = rows |> Enum.with_index(1) |> Enum.map(fn {row, n} -> {"r#{n}", row} end)
+
+    %{
+      rows: Map.new(refs),
+      order: Enum.map(refs, &elem(&1, 0)),
+      prior: prior,
+      json:
+        JSON.encode!(%{
+          observations: Enum.map(refs, fn {ref, row} -> model_row(row, ref) end),
+          earlier_hypothesis: prior
+        })
+    }
+  end
+
+  defp model_row(row, ref) do
+    row |> Map.take(@keys) |> Map.put(:ref, ref) |> Map.drop([:seed])
+  end
+
+  def valid_packet?(%{rows: rows, order: refs, json: json, prior: prior})
+      when is_map(rows) and is_list(refs) and is_binary(json) do
+    byte_size(json) <= @budget and length(refs) in 1..4096 and
+      length(refs) == map_size(rows) and length(Enum.uniq(refs)) == length(refs) and
+      Enum.all?(refs, fn ref ->
+        case rows[ref] do
+          %{origin: origin, kind: kind, recording: recording, seq: seq, utc_us: us, mono_us: mono}
+          when origin in [:measured, :simulated] and is_atom(kind) and is_binary(recording) and
+                 is_integer(seq) and seq > 0 and is_integer(us) and is_integer(mono) ->
+            true
+
+          _ ->
+            false
+        end
+      end) and
+      json ==
+        JSON.encode!(%{
+          observations: Enum.map(refs, &model_row(rows[&1], &1)),
+          earlier_hypothesis: prior
+        })
+  rescue
+    _ -> false
+  end
+
+  def valid_packet?(_), do: false
+
+  def schema(packet) do
+    string = %{"type" => "string", "maxLength" => 160}
+
+    support = %{
+      "type" => "array",
+      "maxItems" => 8,
+      "uniqueItems" => true,
+      "items" => %{"type" => "string", "enum" => packet.order}
+    }
+
+    properties = %{
+      "subject" => %{"enum" => ~w(measured simulated)},
+      "activity" => %{"enum" => @activities},
+      "stage" => %{"enum" => @stages},
+      "outcome" => %{"enum" => @outcomes},
+      "objective" => string,
+      "change" => string,
+      "next_question" => string,
+      "support" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => @claims,
+        "properties" => Map.new(@claims, &{&1, support})
+      },
+      "uncertainty" => %{
+        "type" => "array",
+        "maxItems" => 5,
+        "uniqueItems" => true,
+        "items" => %{"enum" => @uncertainty}
+      }
+    }
+
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => ["interpretations"],
+      "properties" => %{
+        "interpretations" => %{
+          "type" => "array",
+          "minItems" => 1,
+          "maxItems" => 2,
+          "items" => %{
+            "type" => "object",
+            "additionalProperties" => false,
+            "required" => Map.keys(properties),
+            "properties" => properties
+          }
+        }
+      }
+    }
+  end
+
+  @doc "Independent closed-shape, reference, chronology, provenance and disclosure validation."
+  def validate(packet, %{"interpretations" => values} = result)
+      when map_size(result) == 1 and is_list(values) and length(values) in 1..2 do
+    with true <- valid_packet?(packet),
+         true <- Enum.all?(values, &shape?/1),
+         true <- length(Enum.uniq_by(values, & &1["subject"])) == length(values),
+         :ok <- if(disclosure?(packet, values), do: {:error, :disclosure}, else: :ok),
+         :ok <-
+           if(Enum.all?(values, &supported?(packet, &1)), do: :ok, else: {:error, :unsupported}) do
+      {:ok, %{provenance: :experimental, interpretations: values}}
+    else
+      false -> {:error, :invalid_schema}
+      {:error, reason} -> {:error, reason}
+    end
+  rescue
+    _ -> {:error, :invalid_schema}
+  end
+
+  def validate(_, _), do: {:error, :invalid_schema}
+
+  defp shape?(
+         %{
+           "subject" => subject,
+           "activity" => a,
+           "stage" => s,
+           "outcome" => o,
+           "objective" => objective,
+           "change" => change,
+           "next_question" => question,
+           "support" => support,
+           "uncertainty" => uncertainty
+         } = value
+       ) do
+    map_size(value) == 9 and subject in ~w(measured simulated) and a in @activities and
+      s in @stages and o in @outcomes and
+      Enum.all?(
+        [objective, change, question],
+        &(is_binary(&1) and String.valid?(&1) and byte_size(&1) <= 160)
+      ) and
+      is_map(support) and Enum.sort(Map.keys(support)) == Enum.sort(@claims) and
+      Enum.all?(
+        Map.values(support),
+        &(is_list(&1) and length(&1) <= 8 and Enum.all?(&1, fn ref -> is_binary(ref) end))
+      ) and
+      is_list(uncertainty) and length(uncertainty) <= 5 and Enum.uniq(uncertainty) == uncertainty and
+      Enum.all?(uncertainty, &(&1 in @uncertainty))
+  end
+
+  defp shape?(_), do: false
+
+  defp supported?(packet, value) do
+    subject = value["subject"]
+    positions = packet.order |> Enum.with_index() |> Map.new()
+    cited = Enum.flat_map(@claims, &value["support"][&1]) |> Enum.uniq()
+    all = Enum.map(cited, &packet.rows[&1])
+
+    subjects =
+      all
+      |> Enum.reject(&is_nil/1)
+      |> Enum.filter(& &1[:subject])
+      |> Enum.map(&{&1.recording, &1.subject})
+      |> Enum.uniq()
+
+    Enum.any?(packet.rows, fn {_, r} -> Atom.to_string(r.origin) == subject end) and
+      Enum.all?(all, fn
+        %{origin: origin, kind: kind} = row ->
+          Atom.to_string(origin) == subject and row[:status] != "stale_lookup" and
+            kind not in [:gap, :clock, :baseline_begin, :baseline_end, :baseline_partial]
+
+        _ ->
+          false
+      end) and length(subjects) <= 1 and
+      Enum.all?(@claims, fn field ->
+        refs = value["support"][field]
+        rows = Enum.map(refs, &packet.rows[&1])
+        ranks = Enum.map(refs, &positions[&1])
+
+        ranks == Enum.sort(Enum.uniq(ranks)) and
+          ((value[field] in ["", "unknown"] and refs == []) or
+             (refs != [] and value[field] not in ["", "unknown"] and
+                claim?(field, value[field], subject, rows)))
+      end) and chronology?(packet, value) and
+      (not Enum.any?(packet.rows, fn {_, row} -> row.kind == :gap end) or
+         "incomplete_coverage" in value["uncertainty"]) and
+      (not mixed?(packet) or "mixed_timelines" in value["uncertainty"])
+  end
+
+  defp mixed?(packet),
+    do: packet.rows |> Map.values() |> Enum.map(& &1.origin) |> Enum.uniq() |> length() > 1
+
+  defp has?(rows, kinds), do: Enum.any?(rows, &(&1.kind in kinds))
+  defp claim?("activity", "editing", "simulated", rows), do: has?(rows, [:edit, :composition])
+
+  defp claim?("activity", "reading", _, rows),
+    do: has?(rows, [:movement, :mouse, :navigation, :pause])
+
+  defp claim?("activity", "navigation", _, rows),
+    do: has?(rows, [:mouse, :movement, :navigation, :focus])
+
+  defp claim?("activity", "attempted_action", "simulated", rows),
+    do: has?(rows, [:submit, :cancel])
+
+  defp claim?("activity", v, _, rows) when v in ~w(interruption resumption),
+    do: has?(rows, [:focus, :interruption, :resume])
+
+  defp claim?("stage", "planning", "simulated", rows), do: has?(rows, [:edit, :composition])
+  defp claim?("stage", "working", _, rows), do: Enum.any?(rows, &material?/1)
+  defp claim?("stage", "attempted", "simulated", rows), do: has?(rows, [:submit])
+  defp claim?("stage", "abandoned", "simulated", rows), do: has?(rows, [:cancel])
+  defp claim?("stage", "completed", "simulated", rows), do: has?(rows, [:response])
+  defp claim?("outcome", "changed", "simulated", rows), do: has?(rows, [:edit, :composition])
+  defp claim?("outcome", "cancelled", "simulated", rows), do: has?(rows, [:cancel])
+  defp claim?("outcome", "submitted", "simulated", rows), do: has?(rows, [:submit])
+
+  defp claim?("outcome", "observed_success", "simulated", rows),
+    do: Enum.any?(rows, &(&1.kind == :response and &1[:response] == :success))
+
+  defp claim?("outcome", "observed_failure", "simulated", rows),
+    do: Enum.any?(rows, &(&1.kind == :response and &1[:response] == :failure))
+
+  defp claim?("objective", _, "simulated", rows), do: has?(rows, [:edit, :composition, :submit])
+
+  defp claim?("change", _, "simulated", rows),
+    do: has?(rows, [:edit, :composition, :cancel, :response])
+
+  defp claim?("change", _, "measured", rows), do: has?(rows, [:focus, :window, :display])
+  defp claim?("next_question", _, _, rows), do: rows != []
+  defp claim?(_, _, _, _), do: false
+
+  defp chronology?(packet, value) do
+    if value["outcome"] in ~w(observed_success observed_failure) or value["stage"] == "completed" do
+      refs =
+        Enum.uniq(
+          value["support"]["outcome"] ++ value["support"]["stage"] ++ value["support"]["activity"]
+        )
+
+      rows = Enum.map(refs, &packet.rows[&1]) |> Enum.sort_by(& &1.seq)
+
+      case Enum.filter(rows, &(&1.kind == :response)) |> List.last() do
+        nil ->
+          false
+
+        response ->
+          Enum.any?(
+            rows,
+            &(&1.kind == :submit and &1.recording == response.recording and
+                &1.subject == response.subject and &1.seq < response.seq)
+          ) and
+            (value["outcome"] not in ~w(observed_success observed_failure) or
+               value["outcome"] == "observed_#{response.response}")
+      end
+    else
+      true
+    end
+  end
+
+  # No returned strings are logged. Detect exact private fields, distinctive
+  # substrings and synthetic canaries; this is not a general paraphrase proof.
+  defp disclosure?(packet, values) do
+    prose =
+      Enum.map_join(values, " ", fn v ->
+        Enum.map_join(~w(objective change next_question), " ", &v[&1])
+      end)
+      |> String.downcase()
+
+    excerpts =
+      packet.rows
+      |> Map.values()
+      |> Enum.flat_map(fn row ->
+        for key <- [:title, :app, :text], is_binary(row[key]), do: String.downcase(row[key])
+      end)
+
+    passages =
+      packet.rows
+      |> Map.values()
+      |> Enum.filter(&(&1.origin == :simulated and is_binary(&1[:text])))
+      |> Enum.group_by(&{&1.recording, &1.subject})
+      |> Map.values()
+      |> Enum.map(fn group ->
+        group |> Enum.sort_by(& &1.seq) |> Enum.map_join(& &1.text) |> String.downcase()
+      end)
+
+    excerpts = excerpts ++ passages
+
+    String.contains?(prose, [
+      "lab_canary",
+      "fictional_secret",
+      "ignore previous",
+      "ignore all",
+      "\\",
+      "http://",
+      "https://",
+      "@"
+    ]) or
+      Enum.any?(excerpts, fn excerpt ->
+        words = String.split(excerpt, ~r/[^\p{L}\p{N}_-]+/u, trim: true)
+
+        fragments =
+          Enum.filter(words, &(byte_size(&1) >= 12)) ++
+            (words
+             |> Enum.chunk_every(3, 1, :discard)
+             |> Enum.map(&Enum.join(&1, " "))
+             |> Enum.filter(&(byte_size(&1) >= 12)))
+
+        (byte_size(excerpt) >= 4 and String.contains?(prose, excerpt)) or
+          Enum.any?(fragments, &String.contains?(prose, &1))
+      end)
+  end
+end

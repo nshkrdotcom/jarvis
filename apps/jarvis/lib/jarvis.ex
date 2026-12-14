@@ -8,6 +8,9 @@ defmodule Jarvis do
   def native_state(i, frame), do: GenServer.call(i, {:native, frame})
   def gate_health(i), do: GenServer.call(i, :health)
 
+  def interpret_activity_lab(i, binding, run, interval, packet, recipient),
+    do: GenServer.call(i, {:experiment_start, binding, run, interval, packet, recipient})
+
   def delegate_source(i, pid, scope, source, stream),
     do: GenServer.call(i, {:delegate, pid, {scope, source, stream}})
 
