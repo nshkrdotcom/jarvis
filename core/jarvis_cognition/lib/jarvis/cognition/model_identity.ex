@@ -1,6 +1,7 @@
 defmodule Jarvis.Cognition.ModelIdentity do
   @moduledoc "Bounded, fixed loopback Ollama identity check; never follows redirects."
   @limit 65_536
+  @context_reply_limit 2_097_152
 
   def current?(%{mode: :test}), do: true
 
@@ -50,9 +51,17 @@ defmodule Jarvis.Cognition.ModelIdentity do
         mode: :local,
         destination: "http://127.0.0.1:11434",
         client: %{model: model, adapter: Inference.Adapters.Ollixir}
-      }) do
-    body = JSON.encode!(%{model: model})
+      })
+      when is_binary(model) do
+    body = JSON.encode!(%{model: model, verbose: false})
+    report_context_limit(fetch_context_limit(body))
+  rescue
+    _ -> report_context_limit({:error, :context_exception})
+  end
 
+  def context_limit(_), do: {:error, :context_unavailable}
+
+  defp fetch_context_limit(body) do
     case :gen_tcp.connect({127, 0, 0, 1}, 11_434, [:binary, active: false, packet: :raw], 500) do
       {:ok, socket} ->
         try do
@@ -62,13 +71,31 @@ defmodule Jarvis.Cognition.ModelIdentity do
         end
 
       _ ->
-        {:error, :context_unavailable}
+        {:error, :context_connect_failed}
     end
-  rescue
-    _ -> {:error, :context_unavailable}
   end
 
-  def context_limit(_), do: {:error, :context_unavailable}
+  defp report_context_limit({:ok, limit} = result) do
+    Jarvis.Diagnostics.emit(:activity_lab, %{
+      component: :cognition,
+      stage: :context_metadata,
+      status: :accepted,
+      count: limit
+    })
+
+    result
+  end
+
+  defp report_context_limit({:error, reason}) do
+    Jarvis.Diagnostics.emit(:activity_lab, %{
+      component: :cognition,
+      stage: :context_metadata,
+      status: :failed,
+      reason: reason
+    })
+
+    {:error, :context_unavailable}
+  end
 
   defp receive_bytes(socket, acc, deadline, limit \\ @limit) do
     if byte_size(acc) > limit do
@@ -94,8 +121,11 @@ defmodule Jarvis.Cognition.ModelIdentity do
   end
 
   defp read_context_limit(socket, body) do
+    # HTTP/1.0 deliberately requests EOF framing. Ollama's larger /api/show
+    # replies may have no Content-Length. Read only to a bounded, clean EOF.
+    # Never follow redirects, accept compressed/chunked bytes as JSON, or guess.
     request = [
-      "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ",
+      "POST /api/show HTTP/1.0\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ",
       Integer.to_string(byte_size(body)),
       "\r\n\r\n",
       body
@@ -103,17 +133,75 @@ defmodule Jarvis.Cognition.ModelIdentity do
 
     with :ok <- :gen_tcp.send(socket, request),
          {:ok, reply} <-
-           receive_bytes(socket, <<>>, System.monotonic_time(:millisecond) + 2000, 2_097_152),
-         [header, data] <- :binary.split(reply, "\r\n\r\n"),
-         true <-
-           String.starts_with?(header, "HTTP/1.1 200 ") or
-             String.starts_with?(header, "HTTP/1.0 200 "),
-         true <- length_matches?(header, data),
-         {:ok, %{"model_info" => info}} when is_map(info) <- JSON.decode(data),
-         lengths when lengths != [] <- context_lengths(info) do
-      {:ok, min(65_536, Enum.min(lengths))}
+           receive_bytes(
+             socket,
+             <<>>,
+             System.monotonic_time(:millisecond) + 5000,
+             @context_reply_limit
+           ) do
+      decode_context_reply(reply)
     else
-      _ -> {:error, :context_unavailable}
+      {:error, :limit} -> {:error, :context_reply_limit}
+      {:error, :timeout} -> {:error, :context_reply_timeout}
+      _ -> {:error, :context_transport_failed}
+    end
+  end
+
+  @doc false
+  def decode_context_reply(reply)
+      when is_binary(reply) and byte_size(reply) <= @context_reply_limit do
+    with [header, data] <- :binary.split(reply, "\r\n\r\n"),
+         :ok <- context_framing(header, data),
+         {:ok, decoded} <- decode_metadata(data) do
+      metadata_limit(decoded)
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :context_framing_invalid}
+    end
+  end
+
+  def decode_context_reply(_), do: {:error, :context_reply_limit}
+
+  defp context_framing(header, data) do
+    if success_status?(header) and
+         not Regex.match?(~r/^transfer-encoding:|^content-encoding:/im, header) and
+         eof_length_matches?(header, data),
+       do: :ok,
+       else: {:error, :context_framing_invalid}
+  end
+
+  defp success_status?(header),
+    do: String.starts_with?(header, ["HTTP/1.1 200 ", "HTTP/1.0 200 "])
+
+  defp eof_length_matches?(header, data) do
+    case Regex.scan(~r/^content-length:[^\r\n]*/im, header) do
+      [] -> true
+      [_] -> length_matches?(header, data)
+      _ -> false
+    end
+  end
+
+  defp decode_metadata(data) do
+    case JSON.decode(data) do
+      {:ok, decoded} when is_map(decoded) -> {:ok, decoded}
+      _ -> {:error, :context_json_invalid}
+    end
+  end
+
+  defp metadata_limit(%{"model_info" => info} = decoded) when is_map(info) do
+    if Enum.all?([decoded["remote_host"], decoded["remote_model"]], &(&1 in [nil, ""])) do
+      advertised_limit(info)
+    else
+      {:error, :context_remote_model}
+    end
+  end
+
+  defp metadata_limit(_), do: {:error, :context_length_missing}
+
+  defp advertised_limit(info) do
+    case context_lengths(info) do
+      [] -> {:error, :context_length_missing}
+      lengths -> {:ok, min(65_536, Enum.min(lengths))}
     end
   end
 
