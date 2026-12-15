@@ -857,11 +857,13 @@ defmodule Jarvis.Cognition do
             "For objective, change and next_question give concise prose and its own supporting refs in the support object. " <>
             "Each nonempty prose field MUST have 1 to 8 refs in its own support array. Empty prose MUST have []. " <>
             "If no evidence-backed unresolved question exists, set next_question to an empty string and its support to []. " <>
-            "Do not infer measured editing, objective, or success from mouse/window activity. Reading or navigation is uncertain when only motion is present. " <>
+            "Measured motion alone establishes neither reading nor work. A measured button, wheel or focus event may support navigation, not intent or success. " <>
             "Measured title and app strings are intentionally withheld; do not guess them or infer an owner's task. " <>
             "For simulated edits explain the material change abstractly, not literal typed text, document names, commands or fragments. " <>
             "terminal_evidence indexes actual observed submit/response refs, with latest terminal ref and observed response status. " <>
-            "If the latest terminal event has a paired response, prefer its terminal category choices over generic editing. " <>
+            "Stage and outcome describe the latest terminal event when present. Earlier activity and changes remain separate. " <>
+            "For a paired latest response choose its exact completed and observed outcome citations, or unknown if uncertain. " <>
+            "For a latest submit choose attempted and submitted, not success; for cancellation choose abandoned and cancelled. " <>
             "Completed means that specific operation received a response; it does not establish task success. " <>
             "An observed failure may settle an attempt, and a later retry or cancellation is distinct. " <>
             "A submission alone is not success. Match completed and observed outcome to the same preceding submit and actual response. " <>

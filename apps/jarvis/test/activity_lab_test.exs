@@ -86,6 +86,26 @@ defmodule Jarvis.Core.ActivityLabTest do
     assert [%{kind: :movement}, ^span] = Lab.append([span], mouse(3, %{mono_us: 50_001}))
   end
 
+  test "measured movement alone cannot establish reading or task progress" do
+    p = packet([mouse(1)])
+    props = Lab.schema(p)["properties"]["interpretations"]["properties"]["measured"]["properties"]
+    assert props["activity"]["enum"] == ["unknown"]
+    assert props["stage"]["enum"] == ["unknown"]
+
+    assert {:error, :unsupported} =
+             Lab.validate(
+               p,
+               proposal(%{"activity" => "reading"}, %{"activity" => ["r1"]}, "measured")
+             )
+
+    click = packet([mouse(1, %{buttons: 1})])
+
+    click_props =
+      Lab.schema(click)["properties"]["interpretations"]["properties"]["measured"]["properties"]
+
+    assert "navigation:r1" in click_props["activity"]["enum"]
+  end
+
   test "source sequence remains authoritative across wall changes and mixed origins" do
     r1 = row(1, :key, %{utc_us: 10})
     r2 = row(2, :edit, %{utc_us: 1})
@@ -190,6 +210,42 @@ defmodule Jarvis.Core.ActivityLabTest do
     assert "completed:r1:r2" in properties["stage"]["enum"]
     assert "observed_success:r1:r2" in properties["outcome"]["enum"]
     refute "observed_failure:r1:r2" in properties["outcome"]["enum"]
+    assert properties["stage"]["enum"] == ["completed:r1:r2", "unknown"]
+    assert properties["outcome"]["enum"] == ["observed_success:r1:r2", "unknown"]
+
+    assert Lab.terminal_facts(Enum.map(p.order, &{&1, p.rows[&1]})) == [
+             %{submit: "r1", response: "r2", observed: :success}
+           ]
+
+    retried = packet([row(1, :submit), row(2, :response, %{response: :success}), row(3, :submit)])
+
+    retry_props =
+      Lab.schema(retried)["properties"]["interpretations"]["properties"]["simulated"][
+        "properties"
+      ]
+
+    assert retry_props["stage"]["enum"] == ["attempted:r3", "unknown"]
+    assert retry_props["outcome"]["enum"] == ["submitted:r3", "unknown"]
+
+    cancelled = packet([row(1, :submit), row(2, :cancel)])
+
+    cancel_props =
+      Lab.schema(cancelled)["properties"]["interpretations"]["properties"]["simulated"][
+        "properties"
+      ]
+
+    assert cancel_props["stage"]["enum"] == ["abandoned:r2", "unknown"]
+    assert cancel_props["outcome"]["enum"] == ["cancelled:r2", "unknown"]
+
+    unpaired = packet([row(1, :response, %{response: :failure})])
+
+    unpaired_props =
+      Lab.schema(unpaired)["properties"]["interpretations"]["properties"]["simulated"][
+        "properties"
+      ]
+
+    assert unpaired_props["stage"]["enum"] == ["unknown"]
+    assert unpaired_props["outcome"]["enum"] == ["unknown"]
 
     refute match?(
              {:ok, _},

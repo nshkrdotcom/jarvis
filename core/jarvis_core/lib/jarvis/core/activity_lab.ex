@@ -372,8 +372,7 @@ defmodule Jarvis.Core.ActivityLab do
     Map.new(scopes, fn {origin, scope} ->
       refs = scope.included
 
-      latest =
-        Enum.find(Enum.reverse(refs), &(packet.rows[&1].kind in [:submit, :cancel, :response]))
+      latest = latest_terminal(packet, refs)
 
       pairs =
         Enum.map(completion_pairs(packet, refs), fn [submit, response] ->
@@ -398,7 +397,7 @@ defmodule Jarvis.Core.ActivityLab do
         eligible
         |> Enum.group_by(fn ref ->
           row = packet.rows[ref]
-          {row.recording, row[:subject]}
+          {row.recording, row[:subject], row[:story]}
         end)
         |> Map.values()
         |> Enum.max_by(&scope_rank(packet, &1, positions), fn -> [] end)
@@ -411,7 +410,7 @@ defmodule Jarvis.Core.ActivityLab do
   # Break ties by source order, not by map iteration or identifier text.
   defp scope_rank(packet, refs, positions) do
     rank =
-      if completion_refs(packet, refs) == [] do
+      if latest_completion_refs(packet, refs) == [] do
         refs |> Enum.map(&scope_value(packet.rows[&1])) |> Enum.max()
       else
         4
@@ -539,19 +538,40 @@ defmodule Jarvis.Core.ActivityLab do
   # still checks the complete canonical interpretation, including its subject
   # consistency, chronology, disclosure and prose support.
   defp category_options(packet, origin, refs) do
-    completion = completion_refs(packet, refs)
+    latest = latest_terminal(packet, refs)
+    completion = latest_completion_refs(packet, refs)
 
     Map.new(@category_fields, fn {field, values} ->
+      # Activity can describe the earlier work. Stage and outcome describe
+      # its latest observed terminal state, never a superseded attempt.
+      candidates =
+        if field in ["stage", "outcome"] and latest, do: [latest], else: refs
+
       choices =
         for value <- values,
             value != "unknown",
-            ref <- refs,
+            ref <- candidates,
+            terminal_category?(field, value, latest, packet),
             cited <- category_refs(field, value, origin, packet, completion, ref) do
           {Enum.join([value | cited], ":"), {value, cited}}
         end
 
       {field, Map.new([{"unknown", {"unknown", []}} | choices])}
     end)
+  end
+
+  defp terminal_category?(field, _value, _latest, _packet) when field == "activity", do: true
+  defp terminal_category?(_field, _value, nil, _packet), do: true
+
+  defp terminal_category?(field, value, latest, packet) do
+    case {packet.rows[latest].kind, field} do
+      {:submit, "stage"} -> value == "attempted"
+      {:submit, "outcome"} -> value == "submitted"
+      {:cancel, "stage"} -> value == "abandoned"
+      {:cancel, "outcome"} -> value == "cancelled"
+      {:response, "stage"} -> value == "completed"
+      {:response, "outcome"} -> observed_outcome?(value)
+    end
   end
 
   defp category_refs(field, value, origin, packet, completion, ref) do
@@ -579,7 +599,23 @@ defmodule Jarvis.Core.ActivityLab do
   def completion_count(packet), do: length(completion_pairs(packet, packet.order))
   def complete_operation?(packet), do: completion_count(packet) > 0
 
-  defp completion_refs(packet, refs), do: List.last(completion_pairs(packet, refs), [])
+  defp latest_terminal(packet, refs),
+    do: Enum.find(Enum.reverse(refs), &(packet.rows[&1].kind in [:submit, :cancel, :response]))
+
+  defp latest_completion_refs(packet, refs) do
+    latest = latest_terminal(packet, refs)
+
+    Enum.find(completion_pairs(packet, refs), [], fn [_submit, response] -> response == latest end)
+  end
+
+  @doc "Observed paired response facts for private review, independent of the model's choices."
+  def terminal_facts(evidence) when is_list(evidence) do
+    packet = %{rows: Map.new(evidence), order: Enum.map(evidence, &elem(&1, 0))}
+
+    Enum.map(completion_pairs(packet, packet.order), fn [submit, response] ->
+      %{submit: submit, response: response, observed: packet.rows[response][:response]}
+    end)
+  end
 
   defp completion_pairs(packet, refs) do
     Enum.flat_map(refs, fn ref ->
@@ -920,11 +956,16 @@ defmodule Jarvis.Core.ActivityLab do
   defp has?(rows, kinds), do: Enum.any?(rows, &(&1.kind in kinds))
   defp claim?("activity", "editing", "simulated", rows), do: has?(rows, [:edit, :composition])
 
-  defp claim?("activity", "reading", _, rows),
-    do: has?(rows, [:movement, :mouse, :navigation, :pause])
+  defp claim?("activity", "reading", "simulated", rows),
+    do: has?(rows, [:navigation, :pause])
 
-  defp claim?("activity", "navigation", _, rows),
-    do: has?(rows, [:mouse, :movement, :navigation, :focus])
+  # Mouse movement does not prove reading, task progress, or intent. A
+  # button/wheel event or actual focus change can support navigation only.
+  defp claim?("activity", "navigation", "measured", rows),
+    do: Enum.any?(rows, &(&1.kind == :focus or measured_transition?(&1)))
+
+  defp claim?("activity", "navigation", "simulated", rows),
+    do: has?(rows, [:navigation, :focus])
 
   defp claim?("activity", "attempted_action", "simulated", rows),
     do: has?(rows, [:submit, :cancel])
@@ -933,7 +974,7 @@ defmodule Jarvis.Core.ActivityLab do
     do: has?(rows, [:focus, :interruption, :resume])
 
   defp claim?("stage", "planning", "simulated", rows), do: has?(rows, [:edit, :composition])
-  defp claim?("stage", "working", _, rows), do: Enum.any?(rows, &material?/1)
+  defp claim?("stage", "working", "simulated", rows), do: Enum.any?(rows, &material?/1)
   defp claim?("stage", "attempted", "simulated", rows), do: has?(rows, [:submit])
   defp claim?("stage", "abandoned", "simulated", rows), do: has?(rows, [:cancel])
   defp claim?("stage", "completed", "simulated", rows), do: has?(rows, [:response])
@@ -955,6 +996,11 @@ defmodule Jarvis.Core.ActivityLab do
   defp claim?("change", _, "measured", rows), do: has?(rows, [:focus, :window, :display])
   defp claim?("next_question", _, _, rows), do: rows != []
   defp claim?(_, _, _, _), do: false
+
+  defp measured_transition?(%{origin: :measured, kind: :mouse} = row),
+    do: (row[:buttons] || 0) != 0 or (row[:wheel] || 0) != 0
+
+  defp measured_transition?(_), do: false
 
   defp chronology?(packet, value) do
     completions =
@@ -1116,7 +1162,7 @@ defmodule Jarvis.Core.ActivityLab do
       rows
       |> Enum.reject(&is_nil/1)
       |> Enum.filter(& &1[:subject])
-      |> Enum.map(&{&1.recording, &1.subject})
+      |> Enum.map(&{&1.recording, &1.subject, &1[:story]})
       |> Enum.uniq()
 
     length(subjects) <= 1
