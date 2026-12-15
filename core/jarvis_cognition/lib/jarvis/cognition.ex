@@ -1,6 +1,7 @@
 defmodule Jarvis.Cognition do
   @moduledoc "Context compilation and bounded Inference completion binding. Models return commentary or drafts, never authority."
   alias Jarvis.{Contract, Cognition.Request, Cognition.Route}
+  alias Jarvis.Cognition.LabRequest
   alias Jarvis.Core.Workflow
   @max_context 24_000
   @max_output 16_384
@@ -60,9 +61,9 @@ defmodule Jarvis.Cognition do
          true <- lab_route?(route),
          true <- Jarvis.Cognition.ModelIdentity.current?(route),
          true <- Lab.valid_packet?(packet),
-         {:ok, context} <- Jarvis.Cognition.ModelIdentity.context_limit(route),
+         {:ok, ceiling} <- Jarvis.Cognition.ModelIdentity.context_limit(route),
          schema = Lab.schema(packet),
-         :ok <- lab_context_budget(packet, schema, context),
+         {:ok, context} <- LabRequest.context_budget(packet, schema, ceiling),
          {:ok, messages} <- lab_messages(packet) do
       complete_lab(route, packet, messages, observe, schema, context)
     else
@@ -335,7 +336,7 @@ defmodule Jarvis.Cognition do
   # A successful provider response establishes transport settlement even if
   # JSON/schema validation later fails. Transport failure does not establish
   # that a real local backend ceased executing.
-  defp observed_complete(route, messages, observe, opts) do
+  defp observed_complete(route, messages, observe, opts, kind \\ :ordinary) do
     # The structured output budget must be available for the requested JSON.
     # Inference forwards provider-specific parameters through request.options.
     opts =
@@ -348,14 +349,7 @@ defmodule Jarvis.Cognition do
       end
 
     with :ok <- observe.(:issued) do
-      result =
-        try do
-          Inference.complete(route.client, messages, opts)
-        rescue
-          _ -> {:error, :provider_exception}
-        catch
-          _, _ -> {:error, :provider_exception}
-        end
+      result = provider_complete(route.client, messages, opts, kind)
 
       phase = if match?({:ok, _}, result) or route.mode == :test, do: :returned, else: :uncertain
 
@@ -364,6 +358,17 @@ defmodule Jarvis.Cognition do
         _ -> {:error, :settlement_unavailable}
       end
     end
+  end
+
+  defp provider_complete(client, messages, opts, :lab),
+    do: LabRequest.complete(client, messages, opts)
+
+  defp provider_complete(client, messages, opts, :ordinary) do
+    Inference.complete(client, messages, opts)
+  rescue
+    _ -> {:error, :provider_exception}
+  catch
+    _, _ -> {:error, :provider_exception}
   end
 
   @doc "Interpret a frozen historical evidence context on an explicit local structured route."
@@ -824,12 +829,6 @@ defmodule Jarvis.Cognition do
       Inference.locality(route.client) == :local
   end
 
-  defp lab_context_budget(packet, schema, context) do
-    if byte_size(packet.json) + byte_size(JSON.encode!(schema)) + 4096 + 1024 <= context,
-      do: :ok,
-      else: {:error, :context_exceeded}
-  end
-
   defp lab_messages(packet) do
     normalize_messages([
       %{
@@ -842,14 +841,16 @@ defmodule Jarvis.Cognition do
   end
 
   defp complete_lab(route, packet, messages, observe, schema, context) do
-    case observed_complete(route, messages, observe,
-           max_tokens: 1024,
-           temperature: 0,
-           require_local: true,
-           options: [num_ctx: context],
-           response_format:
-             {:json_schema, %{name: "jarvis_activity_lab", schema: schema, strict: true}}
-         ) do
+    opts = [
+      max_tokens: 1024,
+      temperature: 0,
+      require_local: true,
+      options: [num_ctx: context, truncate: false, shift: false],
+      response_format:
+        {:json_schema, %{name: "jarvis_activity_lab", schema: schema, strict: true}}
+    ]
+
+    case observed_complete(route, messages, observe, opts, :lab) do
       {:ok, response} ->
         validate_lab_response(route, packet, response)
 
