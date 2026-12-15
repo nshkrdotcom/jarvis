@@ -201,9 +201,24 @@ defmodule Jarvis.Core.ActivityLab do
 
   def valid_packet?(_), do: false
 
-  @doc "Lossless model-facing projection; the frozen packet remains the citation authority."
+  @doc "Bounded subject-scoped projection; the full frozen packet remains the citation authority."
   def model_input(packet) do
-    rows = Enum.map(packet.order, &model_row(packet.rows[&1], &1))
+    scopes = generation_scopes(packet)
+    selected = scopes |> Map.values() |> Enum.flat_map(& &1.included) |> MapSet.new()
+
+    rows =
+      packet.order
+      |> Enum.filter(fn ref ->
+        MapSet.member?(selected, ref) or
+          packet.rows[ref].kind in [
+            :gap,
+            :clock,
+            :baseline_begin,
+            :baseline_end,
+            :baseline_partial
+          ]
+      end)
+      |> Enum.map(&model_row(packet.rows[&1], &1))
 
     groups =
       rows
@@ -216,7 +231,70 @@ defmodule Jarvis.Core.ActivityLab do
     shared = Map.new(groups, fn {_, {id, fields}} -> {id, fields} end)
     observations = Enum.map(rows, &compact_row(&1, groups))
 
-    JSON.encode!(%{shared: shared, observations: observations, earlier_hypothesis: packet.prior})
+    withheld = Map.new(scopes, fn {origin, scope} -> {origin, length(scope.excluded)} end)
+    prior = if Enum.any?(Map.values(withheld), &(&1 > 0)), do: nil, else: packet.prior
+
+    JSON.encode!(%{
+      shared: shared,
+      observations: observations,
+      earlier_hypothesis: prior,
+      other_subject_rows: withheld
+    })
+  end
+
+  # One interpretation per origin is the existing output contract. Enforce
+  # one actual recording/subject before generation, not just after it. Do not
+  # attach anonymous observations to a known subject. Keep original refs and
+  # all excluded evidence in the frozen packet for review and disclosure checks.
+  defp generation_scopes(packet) do
+    positions = packet.order |> Enum.with_index() |> Map.new()
+
+    Map.new(origins(packet), fn origin ->
+      eligible = Enum.filter(packet.order, &eligible_citation?(packet.rows[&1], origin))
+
+      included =
+        eligible
+        |> Enum.group_by(fn ref ->
+          row = packet.rows[ref]
+          {row.recording, row[:subject]}
+        end)
+        |> Map.values()
+        |> Enum.max_by(&scope_rank(packet, &1, positions), fn -> [] end)
+
+      {origin, %{included: included, excluded: eligible -- included}}
+    end)
+  end
+
+  # Prefer complete operations, then terminal evidence and actual transitions.
+  # Break ties by source order, not by map iteration or identifier text.
+  defp scope_rank(packet, refs, positions) do
+    rank =
+      if completion_refs(packet, refs) == [] do
+        refs |> Enum.map(&scope_value(packet.rows[&1])) |> Enum.max()
+      else
+        4
+      end
+
+    {rank, Map.fetch!(positions, List.last(refs))}
+  end
+
+  defp scope_value(%{kind: kind}) when kind in [:submit, :cancel, :response], do: 3
+  defp scope_value(%{kind: kind}) when kind in [:edit, :composition], do: 2
+
+  defp scope_value(%{kind: :mouse} = row) do
+    if (row[:buttons] || 0) != 0 or (row[:wheel] || 0) != 0, do: 2, else: 1
+  end
+
+  defp scope_value(row), do: if(material?(row), do: 1, else: 0)
+
+  @doc "Metadata-only generation coverage; no subject identifiers leave the private view."
+  def scope_counts(packet) do
+    scopes = generation_scopes(packet) |> Map.values()
+
+    %{
+      included: Enum.sum(Enum.map(scopes, &length(&1.included))),
+      withheld: Enum.sum(Enum.map(scopes, &length(&1.excluded)))
+    }
   end
 
   defp model_group_key(row), do: {row.origin, row.recording, row.kind}
@@ -236,6 +314,7 @@ defmodule Jarvis.Core.ActivityLab do
 
   def schema(packet) do
     origins = origins(packet)
+    scopes = generation_scopes(packet)
 
     %{
       "type" => "object",
@@ -246,7 +325,7 @@ defmodule Jarvis.Core.ActivityLab do
           "type" => "object",
           "additionalProperties" => false,
           "required" => origins,
-          "properties" => Map.new(origins, &{&1, origin_schema(packet, &1)})
+          "properties" => Map.new(origins, &{&1, origin_schema(packet, &1, scopes[&1].included)})
         }
       }
     }
@@ -263,13 +342,12 @@ defmodule Jarvis.Core.ActivityLab do
   # Restrict the generation grammar using actual request-local evidence.
   # This is not validation: chronology, subject consistency, support ordering,
   # uncertainty and disclosure are still independently checked on return.
-  defp origin_schema(packet, origin) do
-    refs = Enum.filter(packet.order, &eligible_citation?(packet.rows[&1], origin))
+  defp origin_schema(packet, origin, refs) do
     rows = Enum.map(refs, &packet.rows[&1])
 
     properties =
       packet
-      |> category_options(origin)
+      |> category_options(origin, refs)
       |> Map.new(fn {field, options} -> {field, string_enum(Enum.sort(Map.keys(options)))} end)
       |> Map.merge(%{
         "objective" => prose_schema("objective", origin, rows),
@@ -298,15 +376,15 @@ defmodule Jarvis.Core.ActivityLab do
   # Every choice is constructed from the frozen packet. The normal validator
   # still checks the complete canonical interpretation, including its subject
   # consistency, chronology, disclosure and prose support.
-  defp category_options(packet, origin) do
-    refs = Enum.filter(packet.order, &eligible_citation?(packet.rows[&1], origin))
+  defp category_options(packet, origin, refs) do
+    completion = completion_refs(packet, refs)
 
     Map.new(@category_fields, fn {field, values} ->
       choices =
         for value <- values,
             value != "unknown",
             ref <- refs,
-            cited <- category_refs(field, value, origin, packet, refs, ref) do
+            cited <- category_refs(field, value, origin, packet, completion, ref) do
           {Enum.join([value | cited], ":"), {value, cited}}
         end
 
@@ -314,7 +392,7 @@ defmodule Jarvis.Core.ActivityLab do
     end)
   end
 
-  defp category_refs(field, value, origin, packet, refs, ref) do
+  defp category_refs(field, value, origin, packet, completion, ref) do
     row = packet.rows[ref]
 
     cond do
@@ -323,14 +401,34 @@ defmodule Jarvis.Core.ActivityLab do
 
       (field == "stage" and value == "completed") or
           (field == "outcome" and observed_outcome?(value)) ->
-        # One actual preceding submission suffices; use the latest eligible
-        # submission of the same subject, never a different recording.
-        submit = Enum.find(Enum.reverse(refs), &prior_submit?(packet.rows[&1], row))
-        if submit, do: [[submit, ref]], else: []
+        # Both completion fields must refer to the same latest supported
+        # response, rather than independently choosing different operations.
+        case completion do
+          [_, ^ref] -> [completion]
+          _ -> []
+        end
 
       true ->
         [[ref]]
     end
+  end
+
+  defp completion_refs(packet, refs) do
+    Enum.find_value(Enum.reverse(refs), [], fn ref ->
+      response = packet.rows[ref]
+
+      if response.kind == :response do
+        # The closest preceding submit or cancellation in this subject/story
+        # determines whether the response has an eligible submission.
+        previous =
+          Enum.find(Enum.reverse(refs), fn candidate ->
+            row = packet.rows[candidate]
+            row.kind in [:submit, :cancel] and preceding_operation?(row, response)
+          end)
+
+        if previous && packet.rows[previous].kind == :submit, do: [previous, ref]
+      end
+    end)
   end
 
   defp prose_schema(field, origin, rows) do
@@ -370,21 +468,32 @@ defmodule Jarvis.Core.ActivityLab do
   def validate_generated_with_metadata(packet, %{"interpretations" => slots} = result)
       when map_size(result) == 1 and is_map(slots) do
     expected = origins(packet)
+    scopes = generation_scopes(packet)
 
     with :ok <- schema_check(valid_origin_slots?(slots, expected), :origin_slots),
          :ok <-
            schema_check(Enum.all?(Map.values(slots), &model_uncertainty?/1), :model_uncertainty),
-         options = Map.new(expected, &{&1, category_options(packet, &1)}),
-         :ok <- schema_check(valid_category_slots?(slots, options), :category_choice) do
+         options = Map.new(expected, &{&1, category_options(packet, &1, scopes[&1].included)}),
+         :ok <- schema_check(valid_category_slots?(slots, options), :category_choice),
+         :ok <- schema_check(scoped_prose?(slots, scopes), :evidence_scope) do
       flags = coverage_uncertainty(packet)
       positions = packet.order |> Enum.with_index() |> Map.new()
 
       values =
         Enum.map(expected, fn origin ->
-          canonical_origin(slots[origin], origin, flags, positions, options[origin])
+          scope_flags =
+            if scopes[origin].excluded == [], do: flags, else: flags ++ ["limited_evidence"]
+
+          canonical_origin(slots[origin], origin, scope_flags, positions, options[origin])
         end)
 
-      validate_with_metadata(packet, %{"interpretations" => values})
+      case validate_with_metadata(packet, %{"interpretations" => values}) do
+        {{:ok, accepted}, metadata} ->
+          {{:ok, Map.put(accepted, :evidence_scope, scopes)}, metadata}
+
+        rejected ->
+          rejected
+      end
     else
       {:error, reason, check} -> {{:error, reason}, %{check: check}}
     end
@@ -409,6 +518,16 @@ defmodule Jarvis.Core.ActivityLab do
   defp valid_category_slots?(slots, options) do
     Enum.all?(slots, fn {origin, slot} ->
       Enum.all?(options[origin], fn {field, choices} -> Map.has_key?(choices, slot[field]) end)
+    end)
+  end
+
+  defp scoped_prose?(slots, scopes) do
+    Enum.all?(slots, fn {origin, slot} ->
+      allowed = MapSet.new(scopes[origin].included)
+
+      Enum.all?(slot["support"], fn {_, refs} ->
+        valid_support_refs?(refs) and Enum.all?(refs, &MapSet.member?(allowed, &1))
+      end)
     end)
   end
 
@@ -808,7 +927,12 @@ defmodule Jarvis.Core.ActivityLab do
   end
 
   defp prior_submit?(row, response) do
-    row.kind == :submit and row.recording == response.recording and
-      row.subject == response.subject and row.seq < response.seq
+    row.kind == :submit and preceding_operation?(row, response)
+  end
+
+  defp preceding_operation?(row, response) do
+    row.origin == response.origin and row.recording == response.recording and
+      row[:subject] == response[:subject] and row[:story] == response[:story] and
+      row.seq < response.seq
   end
 end

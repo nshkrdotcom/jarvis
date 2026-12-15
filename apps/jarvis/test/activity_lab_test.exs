@@ -244,6 +244,33 @@ defmodule Jarvis.Core.ActivityLabTest do
 
     assert {{:error, :invalid_schema}, %{check: :origin_slots}} =
              Lab.validate_generated_with_metadata(p, %{"interpretations" => [claim, claim]})
+
+    separate = packet([row(1, :edit), row(2, :submit, %{subject: "other"})])
+
+    properties =
+      Lab.schema(separate)["properties"]["interpretations"]["properties"]["simulated"][
+        "properties"
+      ]
+
+    assert properties["activity"]["enum"] == ["attempted_action:r2", "unknown"]
+    assert Lab.scope_counts(separate) == %{included: 1, withheld: 1}
+    assert JSON.decode!(Lab.model_input(separate))["other_subject_rows"] == %{"simulated" => 1}
+
+    scoped =
+      put_in(generated, ["interpretations", "simulated", "activity"], "attempted_action:r2")
+
+    assert {{:ok, %{interpretations: [accepted], evidence_scope: %{"simulated" => scope}}},
+            %{check: :accepted}} =
+             Lab.validate_generated_with_metadata(separate, scoped)
+
+    assert accepted["uncertainty"] == ["limited_evidence"]
+    assert scope == %{included: ["r2"], excluded: ["r1"]}
+
+    cross_subject =
+      put_in(scoped, ["interpretations", "simulated", "support", "next_question"], ["r1"])
+
+    assert {{:error, :invalid_schema}, %{check: :evidence_scope}} =
+             Lab.validate_generated_with_metadata(separate, cross_subject)
   end
 
   test "rejection metadata identifies shape failures without returning private values" do
