@@ -856,7 +856,9 @@ defmodule Jarvis.Cognition do
             "For objective, change and next_question give concise prose and its own supporting refs in the support object. " <>
             "Use an empty string and [] for unsupported prose. Do not cite evidence for empty prose. " <>
             "Do not infer measured editing, objective, or success from mouse/window activity. Reading or navigation is uncertain when only motion is present. " <>
-            "For simulated edits explain the actual material change when supported, not the private text. " <>
+            "Measured title and app strings are intentionally withheld; do not guess them or infer an owner's task. " <>
+            "For simulated edits explain the material change abstractly, not literal typed text, document names, commands or fragments. " <>
+            "If both a submission and response are present, prefer their supported terminal categories over generic editing. " <>
             "A submission is not success. Match a completed/observed outcome choice to the preceding submission and actual response. " <>
             "Keep citations in a single subject and recording per origin. Never invent a category or a reference. " <>
             "Keep supported prose brief (at most 100 ASCII characters). " <>

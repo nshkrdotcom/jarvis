@@ -122,16 +122,7 @@ defmodule Jarvis.Core.ActivityLab do
     prior = if is_map(prior) and byte_size(JSON.encode!(prior)) <= 1024, do: prior, else: nil
     overhead = byte_size(JSON.encode!(%{observations: [], earlier_hypothesis: prior}))
 
-    groups =
-      rows
-      |> Enum.group_by(fn row ->
-        if row.origin == :simulated and is_integer(row[:operation_id]),
-          do: {row.origin, row.recording, row[:story], row.operation_id},
-          else: {row.origin, row.recording, row.seq}
-      end)
-      |> Map.values()
-      |> Enum.map(&order/1)
-      |> Enum.sort_by(fn [r | _] -> {r.utc_us, r.origin, r.recording, r.seq} end)
+    groups = packet_groups(rows)
 
     {packets, pending, _, omitted} =
       Enum.reduce(groups, {[], [], overhead, []}, fn group, {done, current, bytes, omissions} ->
@@ -155,6 +146,61 @@ defmodule Jarvis.Core.ActivityLab do
 
     all = if pending == [], do: packets, else: [freeze(order(pending), prior) | packets]
     {Enum.reverse(all), Enum.reverse(omitted)}
+  end
+
+  # A response is a separate scenario operation, but must not be separated
+  # from its actual preceding submit by a byte-budget split. Keep the two
+  # operation groups atomic when both are present in the same coverage slice.
+  defp packet_groups(rows) do
+    ordered = order(rows)
+
+    {aliases, _, _} =
+      Enum.reduce(ordered, {%{}, %{}, %{}}, fn row, {aliases, terminals, last_groups} ->
+        source = {row.origin, row.recording}
+        scope = {row.origin, row.recording, row[:subject], row[:story]}
+        key = operation_group(row)
+        previous_group = last_groups[source]
+        last_groups = Map.put(last_groups, source, key)
+
+        cond do
+          row.kind in [:gap, :clock] ->
+            {aliases,
+             Map.reject(terminals, fn {{origin, rec, _, _}, _} ->
+               origin == row.origin and rec == row.recording
+             end), last_groups}
+
+          row.origin == :simulated and row.kind in [:submit, :cancel, :response] ->
+            previous = terminals[scope]
+
+            aliases =
+              if row.kind == :response and not is_nil(previous) and previous.kind == :submit and
+                   previous_group == operation_group(previous) do
+                Map.put(aliases, key, operation_group(previous))
+              else
+                aliases
+              end
+
+            {aliases, Map.put(terminals, scope, row), last_groups}
+
+          true ->
+            {aliases, terminals, last_groups}
+        end
+      end)
+
+    ordered
+    |> Enum.group_by(fn row ->
+      key = operation_group(row)
+      Map.get(aliases, key, key)
+    end)
+    |> Map.values()
+    |> Enum.map(&order/1)
+    |> Enum.sort_by(fn [r | _] -> {r.utc_us, r.origin, r.recording, r.seq} end)
+  end
+
+  defp operation_group(row) do
+    if row.origin == :simulated and is_integer(row[:operation_id]),
+      do: {row.origin, row.recording, row[:story], row[:subject], row.operation_id},
+      else: {row.origin, row.recording, row.seq}
   end
 
   def range(row, reason) do
@@ -220,7 +266,7 @@ defmodule Jarvis.Core.ActivityLab do
             :baseline_partial
           ]
       end)
-      |> Enum.map(&model_row(packet.rows[&1], &1))
+      |> Enum.map(&generation_row(packet.rows[&1], &1))
 
     groups =
       rows
@@ -243,6 +289,14 @@ defmodule Jarvis.Core.ActivityLab do
       other_subject_rows: withheld
     })
   end
+
+  # Real titles and app strings are useful in the authorized private timeline,
+  # not necessary for interpreting measured interaction categories. Keep them
+  # in the full frozen authority (including disclosure checks), not the prompt.
+  defp generation_row(%{origin: :measured} = row, ref),
+    do: row |> model_row(ref) |> Map.drop([:title, :app])
+
+  defp generation_row(row, ref), do: model_row(row, ref)
 
   # One interpretation per origin is the existing output contract. Enforce
   # one actual recording/subject before generation, not just after it. Do not
@@ -431,7 +485,9 @@ defmodule Jarvis.Core.ActivityLab do
             row.kind in [:submit, :cancel, :response] and preceding_operation?(row, response)
           end)
 
-        if previous && packet.rows[previous].kind == :submit, do: [previous, ref]
+        if not is_nil(previous) and packet.rows[previous].kind == :submit and
+             uninterrupted?(packet, packet.rows[previous], response),
+           do: [previous, ref]
       end
     end)
   end
@@ -626,7 +682,10 @@ defmodule Jarvis.Core.ActivityLab do
       )
 
   defp disclosure_check(packet, values) do
-    if disclosure?(packet, values), do: {:error, :disclosure, :private_excerpt}, else: :ok
+    case disclosure_reason(packet, values) do
+      nil -> :ok
+      check -> {:error, :disclosure, check}
+    end
   end
 
   defp support_check(packet, values) do
@@ -815,6 +874,7 @@ defmodule Jarvis.Core.ActivityLab do
           |> Enum.max_by(& &1.seq, fn -> nil end)
 
         if previous && previous.kind == :submit && previous in cited &&
+             uninterrupted?(packet, previous, response) &&
              (not observed_outcome?(outcome) or outcome == "observed_#{response.response}") do
           {response.origin, response.recording, response.seq}
         end
@@ -824,25 +884,57 @@ defmodule Jarvis.Core.ActivityLab do
     end
   end
 
-  # No returned strings are logged. Detect exact private fields, distinctive
-  # substrings and synthetic canaries; this is not a general paraphrase proof.
-  defp disclosure?(packet, values) do
+  defp uninterrupted?(packet, submit, response) do
+    not Enum.any?(packet.rows, fn {_, row} ->
+      row.origin == response.origin and row.recording == response.recording and
+        row.kind in [:gap, :clock] and row.seq > submit.seq and row.seq < response.seq
+    end)
+  end
+
+  # The rejection codes distinguish broad prohibited markers, measured
+  # excerpts and fictional excerpts without exporting the matched strings.
+  # Keep the same independent conservative matching rules over ALL frozen rows.
+  defp disclosure_reason(packet, values) do
     prose =
       Enum.map_join(values, " ", fn v ->
         Enum.map_join(~w(objective change next_question), " ", &v[&1])
       end)
       |> String.downcase()
 
+    cond do
+      String.contains?(prose, [
+        "lab_canary",
+        "fictional_secret",
+        "ignore previous",
+        "ignore all",
+        "\\",
+        "http://",
+        "https://",
+        "@"
+      ]) ->
+        :protected_pattern
+
+      excerpt_match?(packet, :measured, prose) ->
+        :measured_excerpt
+
+      excerpt_match?(packet, :simulated, prose) ->
+        :simulated_excerpt
+
+      true ->
+        nil
+    end
+  end
+
+  defp excerpt_match?(packet, origin, prose) do
+    rows = packet.rows |> Map.values() |> Enum.filter(&(&1.origin == origin))
+
     excerpts =
-      packet.rows
-      |> Map.values()
-      |> Enum.flat_map(fn row ->
+      Enum.flat_map(rows, fn row ->
         for key <- [:title, :app, :text], is_binary(row[key]), do: String.downcase(row[key])
       end)
 
     passages =
-      packet.rows
-      |> Map.values()
+      rows
       |> Enum.filter(&(&1.origin == :simulated and is_binary(&1[:text])))
       |> Enum.group_by(&{&1.recording, &1.subject})
       |> Map.values()
@@ -850,31 +942,19 @@ defmodule Jarvis.Core.ActivityLab do
         group |> Enum.sort_by(& &1.seq) |> Enum.map_join(& &1.text) |> String.downcase()
       end)
 
-    excerpts = excerpts ++ passages
+    Enum.any?(excerpts ++ passages, fn excerpt ->
+      words = String.split(excerpt, ~r/[^\p{L}\p{N}_-]+/u, trim: true)
 
-    String.contains?(prose, [
-      "lab_canary",
-      "fictional_secret",
-      "ignore previous",
-      "ignore all",
-      "\\",
-      "http://",
-      "https://",
-      "@"
-    ]) or
-      Enum.any?(excerpts, fn excerpt ->
-        words = String.split(excerpt, ~r/[^\p{L}\p{N}_-]+/u, trim: true)
+      fragments =
+        Enum.filter(words, &(byte_size(&1) >= 12)) ++
+          (words
+           |> Enum.chunk_every(3, 1, :discard)
+           |> Enum.map(&Enum.join(&1, " "))
+           |> Enum.filter(&(byte_size(&1) >= 12)))
 
-        fragments =
-          Enum.filter(words, &(byte_size(&1) >= 12)) ++
-            (words
-             |> Enum.chunk_every(3, 1, :discard)
-             |> Enum.map(&Enum.join(&1, " "))
-             |> Enum.filter(&(byte_size(&1) >= 12)))
-
-        (byte_size(excerpt) >= 4 and String.contains?(prose, excerpt)) or
-          Enum.any?(fragments, &String.contains?(prose, &1))
-      end)
+      (byte_size(excerpt) >= 4 and String.contains?(prose, excerpt)) or
+        Enum.any?(fragments, &String.contains?(prose, &1))
+    end)
   end
 
   defp mergeable_movement?(last, row) do

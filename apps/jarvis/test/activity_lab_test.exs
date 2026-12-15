@@ -227,6 +227,55 @@ defmodule Jarvis.Core.ActivityLabTest do
     refute Lab.valid_packet?(%{p | json: "[]"})
   end
 
+  test "measured labels are private context but not generation input or permitted prose" do
+    p = packet([mouse(1, %{title: "private measured window", app: "private application"})])
+    assert p.rows["r1"].title == "private measured window"
+    refute Lab.model_input(p) =~ "private measured window"
+    refute Lab.model_input(p) =~ "private application"
+
+    assert {{:error, :disclosure}, %{check: :measured_excerpt}} =
+             Lab.validate_with_metadata(
+               p,
+               proposal(
+                 %{"next_question" => "private application"},
+                 %{"next_question" => ["r1"]},
+                 "measured"
+               )
+             )
+
+    secret = packet([row(1, :edit, %{text: "ordinary fictional passage"})])
+
+    assert {{:error, :disclosure}, %{check: :simulated_excerpt}} =
+             Lab.validate_with_metadata(
+               secret,
+               proposal(%{"objective" => "ordinary fictional passage"}, %{"objective" => ["r1"]})
+             )
+  end
+
+  test "a gap prevents completion and byte splitting preserves actual paired operations" do
+    gap = packet([row(1, :submit), row(2, :gap), row(3, :response, %{response: :success})])
+    refute Lab.complete_operation?(gap)
+
+    assert {{:error, :unsupported}, %{check: :evidence_chronology}} =
+             Lab.validate_with_metadata(
+               gap,
+               proposal(%{"stage" => "completed"}, %{"stage" => ~w(r1 r3)}, "simulated", [
+                 "incomplete_coverage"
+               ])
+             )
+
+    rows = [
+      row(1, :edit, %{text: String.duplicate("a", 20_000), operation_id: 1}),
+      row(2, :submit, %{operation_id: 2}),
+      row(3, :response, %{response: :success, operation_id: 3, text: String.duplicate("b", 5_000)})
+    ]
+
+    {packets, []} = Lab.packets(rows)
+    assert length(packets) == 2
+    assert Lab.complete_operation?(List.last(packets))
+    assert Enum.all?(packets, &Lab.valid_packet?/1)
+  end
+
   test "model schema fixes one slot per present origin and validates the original evidence" do
     p = packet([row(1, :edit)])
     slots = Lab.schema(p)["properties"]["interpretations"]
