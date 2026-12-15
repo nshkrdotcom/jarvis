@@ -5,7 +5,8 @@ defmodule Jarvis.Core.ActivityLab do
   @activities ~w(editing reading navigation attempted_action interruption resumption unknown)
   @stages ~w(planning working attempted abandoned completed unknown)
   @outcomes ~w(changed cancelled submitted observed_success observed_failure unknown)
-  @uncertainty ~w(missing_result ambiguous incomplete_coverage mixed_timelines limited_evidence)
+  @model_uncertainty ~w(missing_result ambiguous limited_evidence)
+  @uncertainty @model_uncertainty ++ ~w(incomplete_coverage mixed_timelines)
   @claims ~w(activity stage outcome objective change next_question)
   @interpretation_keys ~w(subject activity stage outcome objective change next_question support uncertainty)
   @keys ~w(origin recording page seq last_seq utc_us mono_us kind subject count flags buttons wheel dx dy x y valid foreground pointer first_position last_position bounds displacement device title app geometry monitor dpi status observed_us event_time document operation text selection version seed due_us drift_us key modifier response first_us last_us reason event raw_buttons extra document_length operation_id story boot epoch frequency end_reason)a
@@ -241,9 +242,9 @@ defmodule Jarvis.Core.ActivityLab do
       "uncertainty" => %{
         "type" => "array",
         "minItems" => 0,
-        "maxItems" => 5,
+        "maxItems" => length(@model_uncertainty),
         "uniqueItems" => true,
-        "items" => string_enum(@uncertainty)
+        "items" => string_enum(@model_uncertainty)
       }
     }
 
@@ -318,11 +319,14 @@ defmodule Jarvis.Core.ActivityLab do
       when map_size(result) == 1 and is_map(slots) do
     expected = origins(packet)
 
-    if Enum.sort(Map.keys(slots)) == expected and Enum.all?(Map.values(slots), &origin_slot?/1) do
-      values = Enum.map(expected, &Map.put(Map.fetch!(slots, &1), "subject", &1))
+    with :ok <- schema_check(valid_origin_slots?(slots, expected), :origin_slots),
+         :ok <-
+           schema_check(Enum.all?(Map.values(slots), &model_uncertainty?/1), :model_uncertainty) do
+      flags = coverage_uncertainty(packet)
+      values = Enum.map(expected, &canonical_origin(Map.fetch!(slots, &1), &1, flags))
       validate_with_metadata(packet, %{"interpretations" => values})
     else
-      {{:error, :invalid_schema}, %{check: :origin_slots}}
+      {:error, reason, check} -> {{:error, reason}, %{check: check}}
     end
   rescue
     _ -> {{:error, :invalid_schema}, %{check: :validation_exception}}
@@ -331,7 +335,34 @@ defmodule Jarvis.Core.ActivityLab do
   def validate_generated_with_metadata(_, _),
     do: {{:error, :invalid_schema}, %{check: :origin_slots}}
 
+  defp valid_origin_slots?(slots, expected) do
+    Enum.sort(Map.keys(slots)) == expected and Enum.all?(Map.values(slots), &origin_slot?/1)
+  end
+
   defp origin_slot?(value), do: is_map(value) and not Map.has_key?(value, "subject")
+
+  defp model_uncertainty?(%{"uncertainty" => values}) when is_list(values),
+    do: Enum.all?(values, &(&1 in @model_uncertainty))
+
+  defp model_uncertainty?(_), do: false
+
+  # Coverage and origin provenance are known to the host, not inferred by the
+  # model. Preserve semantic uncertainty and attach the required evidence labels
+  # before the independent canonical result validator checks all claims.
+  defp canonical_origin(slot, origin, flags) do
+    slot
+    |> Map.put("subject", origin)
+    |> Map.update!("uncertainty", &(&1 ++ flags))
+  end
+
+  defp coverage_uncertainty(packet) do
+    for {present, code} <- [
+          {Enum.any?(packet.rows, fn {_, row} -> row.kind == :gap end), "incomplete_coverage"},
+          {mixed?(packet), "mixed_timelines"}
+        ],
+        present,
+        do: code
+  end
 
   @doc "Independent closed-shape, reference, chronology, provenance and disclosure validation."
   def validate(packet, result), do: elem(validate_with_metadata(packet, result), 0)

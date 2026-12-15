@@ -856,9 +856,9 @@ defmodule Jarvis.Cognition do
             "Match success/failure to the actual response. A submit alone is not success. " <>
             "The reading/navigation/interruption/resumption and working rules also apply to simulated evidence. " <>
             "A next_question needs at least one eligible citation. If uncertain, omit unsupported claims rather than guessing. " <>
-            "Keep supported prose brief (at most 100 ASCII characters). Use uncertainty codes without duplicates. " <>
-            "If the packet contains both origins, every interpretation must include mixed_timelines. " <>
-            "If the packet contains any gap, every interpretation must include incomplete_coverage. " <>
+            "Keep supported prose brief (at most 100 ASCII characters). " <>
+            "Report only semantic uncertainty: missing_result, ambiguous, limited_evidence; no duplicates. " <>
+            "The application labels mixed origins and coverage gaps from the evidence. Do not generate those labels. " <>
             "Never repeat titles, paths, commands, text, credentials or identifiers. Prefer unknown over speculation."
       },
       %{role: :user, content: packet.json}

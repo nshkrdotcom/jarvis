@@ -172,7 +172,7 @@ defmodule Jarvis.Core.ActivityLabTest do
     props = slots["properties"]["simulated"]["properties"]
     refute Map.has_key?(props, "subject")
     assert props["activity"]["type"] == "string"
-    assert props["uncertainty"]["items"]["type"] == "string"
+    assert props["uncertainty"]["items"]["enum"] == ~w(missing_result ambiguous limited_evidence)
 
     %{"interpretations" => [claim]} =
       proposal(%{"activity" => "editing"}, %{"activity" => ["r1"]})
@@ -183,12 +183,40 @@ defmodule Jarvis.Core.ActivityLabTest do
     assert {{:ok, %{interpretations: [^claim]}}, %{check: :accepted}} =
              Lab.validate_generated_with_metadata(p, generated)
 
-    mixed = packet([row(1, :edit), mouse(2)])
+    mixed = packet([row(1, :edit), mouse(2), row(3, :gap)])
     mixed_slots = Lab.schema(mixed)["properties"]["interpretations"]
     assert mixed_slots["required"] == ["measured", "simulated"]
 
     assert {{:error, :invalid_schema}, %{check: :origin_slots}} =
              Lab.validate_generated_with_metadata(mixed, generated)
+
+    %{"interpretations" => [measured]} = proposal(%{}, %{}, "measured", ["limited_evidence"])
+
+    generated_mixed = %{
+      "interpretations" => %{
+        "measured" => Map.delete(measured, "subject"),
+        "simulated" => value
+      }
+    }
+
+    assert {{:ok, %{interpretations: [real, fictional]}}, %{check: :accepted}} =
+             Lab.validate_generated_with_metadata(mixed, generated_mixed)
+
+    assert real["uncertainty"] == ~w(limited_evidence incomplete_coverage mixed_timelines)
+    assert fictional["uncertainty"] == ~w(incomplete_coverage mixed_timelines)
+    assert fictional["support"] == claim["support"]
+    assert {:error, :unsupported} = Lab.validate(mixed, %{"interpretations" => [measured, claim]})
+
+    unsupported = put_in(generated_mixed, ["interpretations", "simulated", "activity"], "reading")
+
+    assert {{:error, :unsupported}, %{check: :activity_support}} =
+             Lab.validate_generated_with_metadata(mixed, unsupported)
+
+    invalid =
+      put_in(generated_mixed, ["interpretations", "measured", "uncertainty"], ["mixed_timelines"])
+
+    assert {{:error, :invalid_schema}, %{check: :model_uncertainty}} =
+             Lab.validate_generated_with_metadata(mixed, invalid)
 
     assert {{:error, :invalid_schema}, %{check: :origin_slots}} =
              Lab.validate_generated_with_metadata(p, %{"interpretations" => [claim, claim]})
