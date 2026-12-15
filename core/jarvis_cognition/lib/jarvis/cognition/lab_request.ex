@@ -23,8 +23,8 @@ defmodule Jarvis.Cognition.LabRequest do
 
   def context_size(_, _, _), do: {:error, :context_unavailable}
 
-  def context_budget(packet, schema, ceiling) do
-    packet_bytes = byte_size(packet.json)
+  def context_budget(input, schema, ceiling) when is_binary(input) do
+    packet_bytes = byte_size(input)
     schema_bytes = byte_size(JSON.encode!(schema))
     result = context_size(packet_bytes, schema_bytes, ceiling)
 

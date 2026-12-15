@@ -199,6 +199,39 @@ defmodule Jarvis.Core.ActivityLab do
 
   def valid_packet?(_), do: false
 
+  @doc "Lossless model-facing projection; the frozen packet remains the citation authority."
+  def model_input(packet) do
+    rows = Enum.map(packet.order, &model_row(packet.rows[&1], &1))
+
+    groups =
+      rows
+      |> Enum.group_by(&model_group_key/1)
+      |> Enum.reject(fn {_, members} -> length(members) == 1 end)
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.with_index(1)
+      |> Map.new(fn {{key, members}, n} -> {key, {"g#{n}", shared_fields(members)}} end)
+
+    shared = Map.new(groups, fn {_, {id, fields}} -> {id, fields} end)
+    observations = Enum.map(rows, &compact_row(&1, groups))
+
+    JSON.encode!(%{shared: shared, observations: observations, earlier_hypothesis: packet.prior})
+  end
+
+  defp model_group_key(row), do: {row.origin, row.recording, row.kind}
+
+  defp shared_fields([first | rest]) do
+    Enum.reduce(rest, Map.delete(first, :ref), fn row, fields ->
+      Map.filter(fields, fn {key, value} -> Map.fetch(row, key) == {:ok, value} end)
+    end)
+  end
+
+  defp compact_row(row, groups) do
+    case groups[model_group_key(row)] do
+      {id, fields} -> row |> Map.drop(Map.keys(fields)) |> Map.put(:group, id)
+      nil -> row
+    end
+  end
+
   def schema(packet) do
     origins = origins(packet)
 
@@ -260,8 +293,23 @@ defmodule Jarvis.Core.ActivityLab do
 
   defp category_schema(field, values, origin, rows) do
     values
-    |> Enum.filter(&(&1 == "unknown" or claim?(field, &1, origin, rows)))
+    |> Enum.filter(&(&1 == "unknown" or category_possible?(field, &1, origin, rows)))
     |> string_enum()
+  end
+
+  defp category_possible?("stage", "completed", "simulated", rows),
+    do: response_pair?(rows, "unknown")
+
+  defp category_possible?("outcome", outcome, "simulated", rows)
+       when outcome in ["observed_success", "observed_failure"],
+       do: response_pair?(rows, outcome)
+
+  defp category_possible?(field, value, origin, rows), do: claim?(field, value, origin, rows)
+
+  defp response_pair?(rows, outcome) do
+    Enum.any?(rows, fn row ->
+      row.kind == :response and response_supported?(rows, row, outcome)
+    end)
   end
 
   defp prose_schema(field, origin, rows) do
@@ -323,7 +371,8 @@ defmodule Jarvis.Core.ActivityLab do
          :ok <-
            schema_check(Enum.all?(Map.values(slots), &model_uncertainty?/1), :model_uncertainty) do
       flags = coverage_uncertainty(packet)
-      values = Enum.map(expected, &canonical_origin(Map.fetch!(slots, &1), &1, flags))
+      positions = packet.order |> Enum.with_index() |> Map.new()
+      values = Enum.map(expected, &canonical_origin(Map.fetch!(slots, &1), &1, flags, positions))
       validate_with_metadata(packet, %{"interpretations" => values})
     else
       {:error, reason, check} -> {{:error, reason}, %{check: check}}
@@ -342,17 +391,35 @@ defmodule Jarvis.Core.ActivityLab do
   defp origin_slot?(value), do: is_map(value) and not Map.has_key?(value, "subject")
 
   defp model_uncertainty?(%{"uncertainty" => values}) when is_list(values),
-    do: Enum.all?(values, &(&1 in @model_uncertainty))
+    do:
+      length(values) <= length(@model_uncertainty) and
+        Enum.all?(values, &(&1 in @model_uncertainty))
 
   defp model_uncertainty?(_), do: false
 
   # Coverage and origin provenance are known to the host, not inferred by the
   # model. Preserve semantic uncertainty and attach the required evidence labels
   # before the independent canonical result validator checks all claims.
-  defp canonical_origin(slot, origin, flags) do
+  defp canonical_origin(slot, origin, flags, positions) do
     slot
     |> Map.put("subject", origin)
-    |> Map.update!("uncertainty", &(&1 ++ flags))
+    |> Map.update!("uncertainty", &Enum.uniq(&1 ++ flags))
+    |> Map.update("support", nil, &canonical_support(&1, positions))
+  end
+
+  # A generated support array selects a set of references. Repetition or
+  # presentation order adds no evidence. Never add a reference or discard an
+  # unknown one, and preserve malformed or oversized arrays for rejection.
+  defp canonical_support(support, positions) when is_map(support) do
+    Map.new(support, fn {claim, refs} -> {claim, canonical_refs(refs, positions)} end)
+  end
+
+  defp canonical_support(support, _), do: support
+
+  defp canonical_refs(refs, positions) do
+    if valid_support_refs?(refs),
+      do: refs |> Enum.uniq() |> Enum.sort_by(&Map.get(positions, &1, -1)),
+      else: refs
   end
 
   defp coverage_uncertainty(packet) do

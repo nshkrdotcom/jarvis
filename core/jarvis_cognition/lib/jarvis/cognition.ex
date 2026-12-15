@@ -63,8 +63,9 @@ defmodule Jarvis.Cognition do
          true <- Lab.valid_packet?(packet),
          {:ok, ceiling} <- Jarvis.Cognition.ModelIdentity.context_limit(route),
          schema = Lab.schema(packet),
-         {:ok, context} <- LabRequest.context_budget(packet, schema, ceiling),
-         {:ok, messages} <- lab_messages(packet) do
+         input = Lab.model_input(packet),
+         {:ok, context} <- LabRequest.context_budget(input, schema, ceiling),
+         {:ok, messages} <- lab_messages(input) do
       complete_lab(route, packet, messages, observe, schema, context)
     else
       {:error, reason} when reason in [:context_unavailable, :context_exceeded] ->
@@ -829,7 +830,7 @@ defmodule Jarvis.Cognition do
       Inference.locality(route.client) == :local
   end
 
-  defp lab_messages(packet) do
+  defp lab_messages(input) do
     normalize_messages([
       %{
         role: :system,
@@ -841,7 +842,9 @@ defmodule Jarvis.Cognition do
             "Each key has one interpretation object; do not return an array or a subject field. " <>
             "For each origin interpret at most one recording/subject; never combine different explicit subjects. " <>
             "Use unknown or empty claims if an origin has no usable evidence. " <>
-            "Cite exact ref strings from observations, in their presented order, without duplicates. " <>
+            "Observations are in order. A row with group gN inherits the fields from shared[gN]; other fields are on the row. " <>
+            "Rows without a group contain all their fields. Source seq is authoritative within each recording. " <>
+            "Select exact refs from those rows, without repeating a ref within a claim. The host orders citations. " <>
             "Never cite earlier_hypothesis, gap, clock, baseline_begin, baseline_end, baseline_partial or stale_lookup. " <>
             "Every nonempty claim needs its own supporting refs. Use unknown and [] for unknown activity/stage/outcome; " <>
             "use an empty string and [] for unsupported prose. Do not cite evidence for unknown or empty claims. " <>
@@ -861,7 +864,7 @@ defmodule Jarvis.Cognition do
             "The application labels mixed origins and coverage gaps from the evidence. Do not generate those labels. " <>
             "Never repeat titles, paths, commands, text, credentials or identifiers. Prefer unknown over speculation."
       },
-      %{role: :user, content: packet.json}
+      %{role: :user, content: input}
     ])
   end
 
