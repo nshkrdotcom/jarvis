@@ -199,15 +199,7 @@ defmodule Jarvis.Core.ActivityLab do
   def valid_packet?(_), do: false
 
   def schema(packet) do
-    origins =
-      packet.rows
-      |> Map.values()
-      |> Enum.map(&Atom.to_string(&1.origin))
-      |> Enum.uniq()
-      |> Enum.sort()
-
-    alternatives = Enum.map(origins, &origin_schema(packet, &1))
-    items = if length(alternatives) == 1, do: hd(alternatives), else: %{"oneOf" => alternatives}
+    origins = origins(packet)
 
     %{
       "type" => "object",
@@ -215,13 +207,21 @@ defmodule Jarvis.Core.ActivityLab do
       "required" => ["interpretations"],
       "properties" => %{
         "interpretations" => %{
-          "type" => "array",
-          "minItems" => 1,
-          "maxItems" => length(origins),
-          "items" => items
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => origins,
+          "properties" => Map.new(origins, &{&1, origin_schema(packet, &1)})
         }
       }
     }
+  end
+
+  defp origins(packet) do
+    packet.rows
+    |> Map.values()
+    |> Enum.map(&Atom.to_string(&1.origin))
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   # Restrict the generation grammar using actual request-local evidence.
@@ -232,7 +232,6 @@ defmodule Jarvis.Core.ActivityLab do
     rows = Enum.map(refs, &packet.rows[&1])
 
     properties = %{
-      "subject" => string_enum([origin]),
       "activity" => category_schema("activity", @activities, origin, rows),
       "stage" => category_schema("stage", @stages, origin, rows),
       "outcome" => category_schema("outcome", @outcomes, origin, rows),
@@ -248,7 +247,7 @@ defmodule Jarvis.Core.ActivityLab do
       }
     }
 
-    properties = Map.put(properties, "support", support_schema(refs, properties))
+    properties = Map.put(properties, "support", support_schema(packet, refs, origin, properties))
 
     %{
       "type" => "object",
@@ -270,19 +269,13 @@ defmodule Jarvis.Core.ActivityLab do
       else: string_enum([""])
   end
 
-  defp support_schema(refs, properties) do
-    support = %{
-      "type" => "array",
-      "minItems" => 0,
-      "maxItems" => min(8, length(refs)),
-      "uniqueItems" => true,
-      "items" => if(refs == [], do: %{"type" => "string"}, else: string_enum(refs))
-    }
-
+  defp support_schema(packet, refs, origin, properties) do
     fields =
       Map.new(@claims, fn field ->
-        empty_only? = properties[field]["enum"] in [["unknown"], [""]]
-        {field, if(empty_only?, do: Map.put(support, "maxItems", 0), else: support)}
+        allowed =
+          Enum.filter(refs, &field_row?(field, properties[field], origin, packet.rows[&1]))
+
+        {field, reference_schema(allowed)}
       end)
 
     %{
@@ -293,7 +286,52 @@ defmodule Jarvis.Core.ActivityLab do
     }
   end
 
+  defp reference_schema(refs) do
+    %{
+      "type" => "array",
+      "minItems" => 0,
+      "maxItems" => min(8, length(refs)),
+      "uniqueItems" => true,
+      "items" => if(refs == [], do: %{"type" => "string"}, else: string_enum(refs))
+    }
+  end
+
+  defp field_row?(field, %{"enum" => values}, origin, row) do
+    Enum.any?(values, fn value ->
+      value not in ["unknown", ""] and
+        (claim?(field, value, origin, [row]) or prerequisite?(field, value, row))
+    end)
+  end
+
+  defp field_row?(field, _, origin, row), do: claim?(field, "prose", origin, [row])
+
+  # A response alone cannot establish completion. Keep its possible preceding
+  # submission in the citation grammar, then check the actual pair and order.
+  defp prerequisite?("stage", "completed", %{kind: :submit}), do: true
+  defp prerequisite?("outcome", value, %{kind: :submit}), do: observed_outcome?(value)
+  defp prerequisite?(_, _, _), do: false
+
   defp string_enum(values), do: %{"type" => "string", "enum" => values}
+
+  @doc "Decode fixed origin slots from the model; validate the canonical result independently."
+  def validate_generated_with_metadata(packet, %{"interpretations" => slots} = result)
+      when map_size(result) == 1 and is_map(slots) do
+    expected = origins(packet)
+
+    if Enum.sort(Map.keys(slots)) == expected and Enum.all?(Map.values(slots), &origin_slot?/1) do
+      values = Enum.map(expected, &Map.put(Map.fetch!(slots, &1), "subject", &1))
+      validate_with_metadata(packet, %{"interpretations" => values})
+    else
+      {{:error, :invalid_schema}, %{check: :origin_slots}}
+    end
+  rescue
+    _ -> {{:error, :invalid_schema}, %{check: :validation_exception}}
+  end
+
+  def validate_generated_with_metadata(_, _),
+    do: {{:error, :invalid_schema}, %{check: :origin_slots}}
+
+  defp origin_slot?(value), do: is_map(value) and not Map.has_key?(value, "subject")
 
   @doc "Independent closed-shape, reference, chronology, provenance and disclosure validation."
   def validate(packet, result), do: elem(validate_with_metadata(packet, result), 0)

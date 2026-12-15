@@ -163,15 +163,35 @@ defmodule Jarvis.Core.ActivityLabTest do
     refute Lab.valid_packet?(%{p | json: "[]"})
   end
 
-  test "structured schema limits origins to evidence actually present" do
+  test "model schema fixes one slot per present origin and validates the original evidence" do
     p = packet([row(1, :edit)])
-    schema = Lab.schema(p)
-    items = schema["properties"]["interpretations"]
-    assert items["maxItems"] == 1
-    props = items["items"]["properties"]
-    assert props["subject"] == %{"type" => "string", "enum" => ["simulated"]}
+    slots = Lab.schema(p)["properties"]["interpretations"]
+    assert slots["type"] == "object"
+    assert slots["required"] == ["simulated"]
+    assert Map.keys(slots["properties"]) == ["simulated"]
+    props = slots["properties"]["simulated"]["properties"]
+    refute Map.has_key?(props, "subject")
     assert props["activity"]["type"] == "string"
     assert props["uncertainty"]["items"]["type"] == "string"
+
+    %{"interpretations" => [claim]} =
+      proposal(%{"activity" => "editing"}, %{"activity" => ["r1"]})
+
+    value = Map.delete(claim, "subject")
+    generated = %{"interpretations" => %{"simulated" => value}}
+
+    assert {{:ok, %{interpretations: [^claim]}}, %{check: :accepted}} =
+             Lab.validate_generated_with_metadata(p, generated)
+
+    mixed = packet([row(1, :edit), mouse(2)])
+    mixed_slots = Lab.schema(mixed)["properties"]["interpretations"]
+    assert mixed_slots["required"] == ["measured", "simulated"]
+
+    assert {{:error, :invalid_schema}, %{check: :origin_slots}} =
+             Lab.validate_generated_with_metadata(mixed, generated)
+
+    assert {{:error, :invalid_schema}, %{check: :origin_slots}} =
+             Lab.validate_generated_with_metadata(p, %{"interpretations" => [claim, claim]})
   end
 
   test "rejection metadata identifies shape failures without returning private values" do
