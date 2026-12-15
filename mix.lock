@@ -1,3 +1,3 @@
 %{
-  "blitz": {:hex, :blitz, "0.6.0", "8630645f29d8591de18d0b0c1d26fc930102c6ca315b29fb520d053bba3510d2", [:mix], [], "hexpm", "4ac826934922ef90302d146f48020817b9a0243f39fad198c08abffd0d47186d"},
+  "blitz": {:hex, :blitz, "0.6.1", "67bda0c19dd4276a87c6ff8e306073483d32d37e461e480b2dc5102ec89bdc29", [:mix], [], "hexpm", "6f07eb06ac217546ee17b68ca6bf81d40247bb8a6f9519b7d56d730926577796"},
 }

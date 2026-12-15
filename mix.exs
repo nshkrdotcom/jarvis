@@ -8,7 +8,7 @@ defmodule Jarvis.Workspace.MixProject do
       app: :jarvis_workspace,
       version: "0.0.0",
       elixir: "~> 1.18",
-      deps: [{:blitz, "0.6.0", runtime: false}],
+      deps: [{:blitz, "0.6.1", runtime: false}],
       aliases: [
         setup: &setup/1,
         format: &format/1,

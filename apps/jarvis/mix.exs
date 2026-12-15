@@ -33,12 +33,12 @@ defmodule Jarvis.MixProject do
 
   defp deps do
     runtime = [
-      {:inference, "0.6.0"},
-      {:exqlite, "0.40.0"},
+      {:inference, "0.6.2"},
+      {:exqlite, "0.44.0"},
       {:ecto, "3.15.0"},
       {:ecto_sql, "3.15.0"},
       {:ecto_sqlite3, "0.27.0"},
-      {:oban, "2.24.2"},
+      {:oban, "2.24.3"},
       {:req, "0.7.5"},
       {:telemetry, "1.4.3"}
     ]

@@ -10,7 +10,7 @@ defmodule Jarvis.LiveConsumer.MixProject do
       elixir: "~> 1.18",
       deps: [
         {:jarvis, path: Path.join(root, "apps/jarvis")},
-        {:exqlite, "0.40.0"},
+        {:exqlite, "0.44.0"},
         {:ollixir, "0.2.1"}
       ]
     ]
