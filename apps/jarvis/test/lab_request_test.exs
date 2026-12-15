@@ -44,4 +44,23 @@ defmodule Jarvis.Cognition.LabRequestTest do
     assert %{status: :failed, reason: :unclassified} ==
              LabRequest.provider_fields({:error, secret})
   end
+
+  test "successful provider metadata records only bounded response statistics" do
+    secret = "PRIVATE_FIXTURE_CANARY"
+
+    response = %Inference.Response{
+      text: secret,
+      object: %{"private" => secret},
+      usage: %{prompt_tokens: 200, completion_tokens: 30, private: secret},
+      finish_reason: "stop"
+    }
+
+    assert %{
+             status: :ok,
+             bytes: byte_size(secret),
+             prompt_tokens: 200,
+             completion_tokens: 30,
+             finish: :stop
+           } == LabRequest.provider_fields({:ok, response})
+  end
 end

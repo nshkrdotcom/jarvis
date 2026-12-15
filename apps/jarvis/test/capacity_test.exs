@@ -41,4 +41,18 @@ defmodule Jarvis.CapacityTest do
     assert :ok = Capacity.release(capacity, :model, self(), "first", :interpret)
     assert :ok = Capacity.acquire(capacity, :model, self(), "second", :interpret)
   end
+
+  test "an experiment gives ordinary work the next acquisition opportunity" do
+    {:ok, capacity} = Capacity.start_link(self())
+    assert :ok = Capacity.acquire(capacity, :model, self(), "lab", :experiment)
+    assert :ok = Capacity.phase(capacity, :model, self(), "lab", :experiment, :issued)
+    assert :ok = Capacity.phase(capacity, :model, self(), "lab", :experiment, :returned)
+    assert :ok = Capacity.release(capacity, :model, self(), "lab", :experiment)
+
+    assert %{model_busy: false, model_quarantined: false, experiment_yield: true} =
+             Capacity.status(capacity)
+
+    assert {:error, :busy} = Capacity.acquire(capacity, :model, self(), "next", :experiment)
+    assert :ok = Capacity.acquire(capacity, :model, self(), "ordinary", :interpret)
+  end
 end

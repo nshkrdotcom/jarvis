@@ -1707,7 +1707,10 @@ defmodule Jarvis.ProfileGate do
   defp valid_experiment_input?(recipient, packet),
     do: local?(recipient) and Jarvis.Core.ActivityLab.valid_packet?(packet)
 
-  defp experiment_busy?(s), do: not is_nil(s.experiment) or Capacity.status(s.capacity).model_busy
+  defp experiment_busy?(s) do
+    health = Capacity.status(s.capacity)
+    not is_nil(s.experiment) or health.model_busy or health.experiment_yield
+  end
 
   defp experiment_disposition(s, e, result, t) do
     cond do

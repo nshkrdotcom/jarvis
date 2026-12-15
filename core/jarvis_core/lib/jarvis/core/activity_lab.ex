@@ -7,6 +7,7 @@ defmodule Jarvis.Core.ActivityLab do
   @outcomes ~w(changed cancelled submitted observed_success observed_failure unknown)
   @uncertainty ~w(missing_result ambiguous incomplete_coverage mixed_timelines limited_evidence)
   @claims ~w(activity stage outcome objective change next_question)
+  @interpretation_keys ~w(subject activity stage outcome objective change next_question support uncertainty)
   @keys ~w(origin recording page seq last_seq utc_us mono_us kind subject count flags buttons wheel dx dy x y valid foreground pointer first_position last_position bounds displacement device title app geometry monitor dpi status observed_us event_time document operation text selection version seed due_us drift_us key modifier response first_us last_us reason event raw_buttons extra document_length operation_id story boot epoch frequency end_reason)a
 
   def context_us, do: @context_us
@@ -200,18 +201,26 @@ defmodule Jarvis.Core.ActivityLab do
   def schema(packet) do
     string = %{"type" => "string", "maxLength" => 160}
 
+    origins =
+      packet.rows
+      |> Map.values()
+      |> Enum.map(&Atom.to_string(&1.origin))
+      |> Enum.uniq()
+      |> Enum.sort()
+
     support = %{
       "type" => "array",
+      "minItems" => 0,
       "maxItems" => 8,
       "uniqueItems" => true,
       "items" => %{"type" => "string", "enum" => packet.order}
     }
 
     properties = %{
-      "subject" => %{"enum" => ~w(measured simulated)},
-      "activity" => %{"enum" => @activities},
-      "stage" => %{"enum" => @stages},
-      "outcome" => %{"enum" => @outcomes},
+      "subject" => string_enum(origins),
+      "activity" => string_enum(@activities),
+      "stage" => string_enum(@stages),
+      "outcome" => string_enum(@outcomes),
       "objective" => string,
       "change" => string,
       "next_question" => string,
@@ -223,9 +232,10 @@ defmodule Jarvis.Core.ActivityLab do
       },
       "uncertainty" => %{
         "type" => "array",
+        "minItems" => 0,
         "maxItems" => 5,
         "uniqueItems" => true,
-        "items" => %{"enum" => @uncertainty}
+        "items" => string_enum(@uncertainty)
       }
     }
 
@@ -237,7 +247,7 @@ defmodule Jarvis.Core.ActivityLab do
         "interpretations" => %{
           "type" => "array",
           "minItems" => 1,
-          "maxItems" => 2,
+          "maxItems" => length(origins),
           "items" => %{
             "type" => "object",
             "additionalProperties" => false,
@@ -249,46 +259,122 @@ defmodule Jarvis.Core.ActivityLab do
     }
   end
 
+  defp string_enum(values), do: %{"type" => "string", "enum" => values}
+
   @doc "Independent closed-shape, reference, chronology, provenance and disclosure validation."
-  def validate(packet, %{"interpretations" => values} = result)
-      when map_size(result) == 1 and is_list(values) and length(values) in 1..2 do
-    with true <- valid_packet?(packet),
-         true <- Enum.all?(values, &shape?/1),
-         true <- length(Enum.uniq_by(values, & &1["subject"])) == length(values),
-         :ok <- if(disclosure?(packet, values), do: {:error, :disclosure}, else: :ok),
-         :ok <-
-           if(Enum.all?(values, &supported?(packet, &1)), do: :ok, else: {:error, :unsupported}) do
-      {:ok, %{provenance: :experimental, interpretations: values}}
-    else
-      false -> {:error, :invalid_schema}
-      {:error, reason} -> {:error, reason}
+  def validate(packet, result), do: elem(validate_with_metadata(packet, result), 0)
+
+  @doc "Return only a controlled rejection code alongside the validation result."
+  def validate_with_metadata(packet, result) do
+    case validate_result(packet, result) do
+      {:ok, _} = accepted -> {accepted, %{check: :accepted}}
+      {:error, reason, check} -> {{:error, reason}, %{check: check}}
     end
   rescue
-    _ -> {:error, :invalid_schema}
+    _ -> {{:error, :invalid_schema}, %{check: :validation_exception}}
   end
 
-  def validate(_, _), do: {:error, :invalid_schema}
-
-  defp shape?(
-         %{
-           "subject" => subject,
-           "activity" => activity,
-           "stage" => stage,
-           "outcome" => outcome,
-           "objective" => objective,
-           "change" => change,
-           "next_question" => question,
-           "support" => support,
-           "uncertainty" => uncertainty
-         } = value
-       ) do
-    map_size(value) == 9 and subject in ~w(measured simulated) and activity in @activities and
-      stage in @stages and outcome in @outcomes and
-      Enum.all?([objective, change, question], &short_text?/1) and
-      valid_support?(support) and valid_uncertainty?(uncertainty)
+  defp validate_result(packet, %{"interpretations" => values} = result)
+       when map_size(result) == 1 and is_list(values) and length(values) in 1..2 do
+    with :ok <- schema_check(valid_packet?(packet), :packet),
+         :ok <- interpretations_check(values),
+         :ok <- unique_origins_check(values),
+         :ok <- disclosure_check(packet, values),
+         :ok <- support_check(packet, values) do
+      {:ok, %{provenance: :experimental, interpretations: values}}
+    end
   end
 
-  defp shape?(_), do: false
+  defp validate_result(_, _), do: {:error, :invalid_schema, :envelope}
+
+  defp schema_check(true, _), do: :ok
+  defp schema_check(false, check), do: {:error, :invalid_schema, check}
+
+  defp interpretations_check(values) do
+    Enum.reduce_while(values, :ok, fn value, :ok ->
+      case shape_check(value) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp unique_origins_check(values),
+    do:
+      schema_check(
+        length(Enum.uniq_by(values, & &1["subject"])) == length(values),
+        :duplicate_origin
+      )
+
+  defp disclosure_check(packet, values) do
+    if disclosure?(packet, values), do: {:error, :disclosure, :private_excerpt}, else: :ok
+  end
+
+  defp support_check(packet, values) do
+    if Enum.all?(values, &supported?(packet, &1)),
+      do: :ok,
+      else: {:error, :unsupported, :evidence_support}
+  end
+
+  defp shape_check(value) when is_map(value) do
+    with :ok <-
+           schema_check(Enum.sort(Map.keys(value)) == Enum.sort(@interpretation_keys), :fields),
+         :ok <- category_check(value),
+         :ok <- prose_check(value),
+         :ok <- support_shape_check(value["support"]) do
+      uncertainty_check(value["uncertainty"])
+    end
+  end
+
+  defp shape_check(_), do: {:error, :invalid_schema, :interpretation_type}
+
+  defp category_check(value) do
+    checks = [
+      {:subject, value["subject"] in ~w(measured simulated)},
+      {:activity, value["activity"] in @activities},
+      {:stage, value["stage"] in @stages},
+      {:outcome, value["outcome"] in @outcomes}
+    ]
+
+    first_failed(checks)
+  end
+
+  defp prose_check(value) do
+    first_failed([
+      {:objective_text, short_text?(value["objective"])},
+      {:change_text, short_text?(value["change"])},
+      {:next_question_text, short_text?(value["next_question"])}
+    ])
+  end
+
+  defp first_failed(checks) do
+    Enum.find_value(checks, :ok, fn {check, valid} ->
+      if not valid, do: {:error, :invalid_schema, check}
+    end)
+  end
+
+  defp support_shape_check(support) when is_map(support) do
+    with :ok <- schema_check(Enum.sort(Map.keys(support)) == Enum.sort(@claims), :support_fields),
+         :ok <-
+           schema_check(Enum.all?(Map.values(support), &valid_support_refs?/1), :support_refs) do
+      if Enum.all?(Map.values(support), &unique?/1),
+        do: :ok,
+        else: {:error, :unsupported, :duplicate_support_ref}
+    end
+  end
+
+  defp support_shape_check(_), do: {:error, :invalid_schema, :support_type}
+
+  defp uncertainty_check(values) when is_list(values) do
+    first_failed([
+      {:uncertainty_count, length(values) <= 5},
+      {:uncertainty_value, Enum.all?(values, &(&1 in @uncertainty))},
+      {:duplicate_uncertainty, unique?(values)}
+    ])
+  end
+
+  defp uncertainty_check(_), do: {:error, :invalid_schema, :uncertainty_type}
+  defp unique?(values), do: Enum.uniq(values) == values
 
   defp supported?(packet, value) do
     subject = value["subject"]
@@ -444,20 +530,8 @@ defmodule Jarvis.Core.ActivityLab do
 
   defp short_text?(text), do: is_binary(text) and String.valid?(text) and byte_size(text) <= 160
 
-  defp valid_support?(support) when is_map(support) do
-    Enum.sort(Map.keys(support)) == Enum.sort(@claims) and
-      Enum.all?(Map.values(support), &valid_support_refs?/1)
-  end
-
-  defp valid_support?(_), do: false
-
   defp valid_support_refs?(refs),
     do: is_list(refs) and length(refs) <= 8 and Enum.all?(refs, &is_binary/1)
-
-  defp valid_uncertainty?(values) do
-    is_list(values) and length(values) <= 5 and Enum.uniq(values) == values and
-      Enum.all?(values, &(&1 in @uncertainty))
-  end
 
   defp eligible_citation?(%{origin: origin, kind: kind} = row, subject) do
     Atom.to_string(origin) == subject and row[:status] != "stale_lookup" and

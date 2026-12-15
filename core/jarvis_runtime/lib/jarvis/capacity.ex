@@ -1,6 +1,7 @@
 defmodule Jarvis.Capacity do
   @moduledoc "Profile-local ownership of physical execution, independent of publication authority."
   use GenServer
+  @ordinary_yield_ms 5_000
 
   @impl true
   defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
@@ -25,13 +26,13 @@ defmodule Jarvis.Capacity do
   def init({owner, blocked}) do
     Process.flag(:sensitive, true)
     Process.monitor(owner)
-    {:ok, %{owner: owner, slots: %{}, blocked: blocked}}
+    {:ok, %{owner: owner, slots: %{}, blocked: blocked, experiment_yield_until: nil}}
   end
 
   @impl true
   def handle_call({:acquire, lane, pid, binding, kind}, {owner, _}, %{owner: owner} = s)
       when lane in [:model, :projection] and is_pid(pid) do
-    if Map.has_key?(s.slots, lane) or (lane == :model and s.blocked) do
+    if Map.has_key?(s.slots, lane) or blocked?(s, lane, kind) do
       {:reply, {:error, :busy}, s}
     else
       slot = %{
@@ -73,7 +74,8 @@ defmodule Jarvis.Capacity do
        %{
          model_busy: Map.has_key?(s.slots, :model),
          projection_busy: Map.has_key?(s.slots, :projection),
-         model_quarantined: s.blocked
+         model_quarantined: s.blocked,
+         experiment_yield: experiment_yield?(s)
        }, s}
 
   def handle_call(_, _, s), do: {:reply, {:error, :denied}, s}
@@ -90,6 +92,15 @@ defmodule Jarvis.Capacity do
 
   def handle_info(_, s), do: {:noreply, s}
 
+  defp blocked?(s, :model, :experiment), do: s.blocked or experiment_yield?(s)
+  defp blocked?(s, :model, _), do: s.blocked
+  defp blocked?(_, _, _), do: false
+
+  defp experiment_yield?(%{experiment_yield_until: nil}), do: false
+
+  defp experiment_yield?(s),
+    do: System.monotonic_time(:millisecond) < s.experiment_yield_until
+
   defp matches?(%{pid: pid, binding: binding, kind: kind}, pid, binding, kind), do: true
   defp matches?(_, _, _, _), do: false
   defp transition?(:reserved, :issued), do: true
@@ -104,6 +115,22 @@ defmodule Jarvis.Capacity do
     # unknown settlement is not silently retried.
     blocked = s.blocked or (lane == :model and slot.phase in [:issued, :uncertain])
     send(s.owner, {:capacity_changed, self()})
-    %{s | slots: slots, blocked: blocked}
+    %{s | slots: slots, blocked: blocked} |> yield_after_experiment(lane, slot.kind)
   end
+
+  # Ordinary durable jobs snooze when capacity is busy. A brief reserved
+  # opportunity after each experiment lets them acquire the model instead of
+  # racing the lab's 200 ms dispatch loop. Do not cancel issued calls.
+  defp yield_after_experiment(s, :model, :experiment) do
+    Jarvis.Diagnostics.emit(:activity_lab, %{
+      component: :gate,
+      stage: :capacity_yield,
+      status: :ordinary_priority,
+      timeout_ms: @ordinary_yield_ms
+    })
+
+    %{s | experiment_yield_until: System.monotonic_time(:millisecond) + @ordinary_yield_ms}
+  end
+
+  defp yield_after_experiment(s, _, _), do: s
 end

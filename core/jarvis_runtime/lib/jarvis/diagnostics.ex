@@ -23,9 +23,9 @@ defmodule Jarvis.Diagnostics do
     chain_count exit_code missing_count evidence_count excluded citation_count min_citation_count unknown_ref_count
     duplicate_ref_count required_ref_mask returned_ref_mask missing_ref_mask allowed_group_count
     work_count interpretation_count rows_written rows_deleted format_version previous_format reference_count
-    context_ceiling context_tokens schema_bytes required_tokens http_status
+    context_ceiling context_tokens schema_bytes required_tokens http_status prompt_tokens completion_tokens
     selected_count matched_count cold_work_count cold_interpretation_count archived_count promoted_count first_page last_page synthetic_first synthetic_last scenario_version seed drift_us view_revision queue_wait_ms model_ms epoch first_us last_us queue_ms rendered_revision subscribers attempt)a
-  @codes ~w(component operation stage status kind purpose check exception citation_shape comparison_check)a
+  @codes ~w(component operation stage status kind purpose check exception citation_shape comparison_check finish)a
   @status_codes ~w(running accepted failed cancelled interrupted superseded interpret_work summarize_history
     interpret_episode interpret_resource interpret_scan interpret_intent)
   @bools ~w(paused configured complete partial authority retained group_allowed citation_ordered citation_retry

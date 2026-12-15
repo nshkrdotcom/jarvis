@@ -99,6 +99,18 @@ defmodule Jarvis.Cognition.LabRequest do
 
   # Never forward provider messages, response bodies or arbitrary metadata.
   # Only scalar classification and the nested error's module/code are useful.
+  def provider_fields({:ok, %Inference.Response{} = response}) do
+    usage = response.usage || %{}
+
+    %{
+      status: :ok,
+      bytes: if(is_binary(response.text), do: byte_size(response.text)),
+      prompt_tokens: token_count(usage, :prompt_tokens),
+      completion_tokens: token_count(usage, :completion_tokens),
+      finish: finish_code(response.finish_reason)
+    }
+  end
+
   def provider_fields({:ok, _}), do: %{status: :ok}
 
   def provider_fields({:error, %{category: category, reason: reason, metadata: metadata}})
@@ -131,6 +143,19 @@ defmodule Jarvis.Cognition.LabRequest do
   defp provider_code(%{reason: reason}), do: atom_code(reason)
   defp provider_code(%{type: type}), do: atom_code(type)
   defp provider_code(_), do: nil
+
+  defp token_count(usage, key) when is_map(usage) do
+    case Map.get(usage, key) do
+      count when is_integer(count) and count >= 0 -> count
+      _ -> nil
+    end
+  end
+
+  defp token_count(_, _), do: nil
+
+  defp finish_code("stop"), do: :stop
+  defp finish_code("length"), do: :length
+  defp finish_code(_), do: :unclassified
 
   defp atom_code(value) when is_atom(value), do: value
   defp atom_code(_), do: :unclassified

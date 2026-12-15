@@ -162,4 +162,34 @@ defmodule Jarvis.Core.ActivityLabTest do
     assert {:ok, _} = Lab.validate(p, proposal(%{}, %{}))
     refute Lab.valid_packet?(%{p | json: "[]"})
   end
+
+  test "structured schema limits origins to evidence actually present" do
+    p = packet([row(1, :edit)])
+    schema = Lab.schema(p)
+    items = schema["properties"]["interpretations"]
+    assert items["maxItems"] == 1
+    props = items["items"]["properties"]
+    assert props["subject"] == %{"type" => "string", "enum" => ["simulated"]}
+    assert props["activity"]["type"] == "string"
+    assert props["uncertainty"]["items"]["type"] == "string"
+  end
+
+  test "rejection metadata identifies shape failures without returning private values" do
+    p = packet([row(1, :edit)])
+    secret = String.duplicate("PRIVATE_FIXTURE_CANARY", 20)
+
+    assert {{:error, :invalid_schema}, %{check: :objective_text}} =
+             Lab.validate_with_metadata(p, proposal(%{"objective" => secret}, %{}))
+
+    duplicated = proposal(%{}, %{}, "simulated", ["ambiguous", "ambiguous"])
+
+    assert {{:error, :invalid_schema}, %{check: :duplicate_uncertainty}} =
+             Lab.validate_with_metadata(p, duplicated)
+
+    assert {{:error, :invalid_schema}, %{check: :support_type}} =
+             Lab.validate_with_metadata(p, proposal(%{"support" => nil}, %{}))
+
+    assert {{:ok, %{provenance: :experimental}}, %{check: :accepted}} =
+             Lab.validate_with_metadata(p, proposal(%{}, %{}))
+  end
 end
