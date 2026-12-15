@@ -63,10 +63,12 @@ defmodule Jarvis.Core.ActivityLab do
         :cancel,
         :response,
         :navigation,
-        :composition
+        :composition,
+        :interruption,
+        :resume
       ]
 
-  def movement?(%{kind: :mouse, buttons: 0, valid: 1, flags: flags}),
+  def movement?(%{kind: :mouse, buttons: 0, wheel: 0, valid: 1, flags: flags}),
     do: Bitwise.band(flags, 1) == 0
 
   def movement?(_), do: false
@@ -413,17 +415,20 @@ defmodule Jarvis.Core.ActivityLab do
     end
   end
 
+  @doc "Whether frozen evidence contains a supported terminal operation pair (priority only)."
+  def complete_operation?(packet), do: completion_refs(packet, packet.order) != []
+
   defp completion_refs(packet, refs) do
     Enum.find_value(Enum.reverse(refs), [], fn ref ->
       response = packet.rows[ref]
 
       if response.kind == :response do
-        # The closest preceding submit or cancellation in this subject/story
-        # determines whether the response has an eligible submission.
+        # A response cannot reuse a consumed or cancelled submission. The
+        # closest preceding terminal event must be a submit in this story.
         previous =
           Enum.find(Enum.reverse(refs), fn candidate ->
             row = packet.rows[candidate]
-            row.kind in [:submit, :cancel] and preceding_operation?(row, response)
+            row.kind in [:submit, :cancel, :response] and preceding_operation?(row, response)
           end)
 
         if previous && packet.rows[previous].kind == :submit, do: [previous, ref]
@@ -781,17 +786,41 @@ defmodule Jarvis.Core.ActivityLab do
   defp claim?(_, _, _, _), do: false
 
   defp chronology?(packet, value) do
-    if observed_outcome?(value["outcome"]) or value["stage"] == "completed" do
-      refs =
-        Enum.uniq(
-          value["support"]["outcome"] ++ value["support"]["stage"] ++ value["support"]["activity"]
-        )
+    completions =
+      for {field, required} <- [
+            {"stage", value["stage"] == "completed"},
+            {"outcome", observed_outcome?(value["outcome"])}
+          ],
+          required do
+        rows = Enum.map(value["support"][field], &packet.rows[&1])
+        outcome = if field == "outcome", do: value[field], else: "unknown"
+        completion_identity(packet, rows, outcome)
+      end
 
-      rows = Enum.map(refs, &packet.rows[&1]) |> Enum.sort_by(& &1.seq)
-      response = Enum.filter(rows, &(&1.kind == :response)) |> List.last()
-      response_supported?(rows, response, value["outcome"])
-    else
-      true
+    Enum.all?(completions, &(!is_nil(&1))) and length(Enum.uniq(completions)) <= 1
+  end
+
+  # Check each completion claim against the full frozen evidence, not merely
+  # the citations chosen by the model. In particular a cancellation, newer
+  # submission or intervening response cannot be hidden by omitting its ref.
+  defp completion_identity(packet, cited, outcome) do
+    case Enum.filter(cited, &(&1.kind == :response)) do
+      [response] ->
+        previous =
+          packet.rows
+          |> Map.values()
+          |> Enum.filter(fn row ->
+            row.kind in [:submit, :cancel, :response] and preceding_operation?(row, response)
+          end)
+          |> Enum.max_by(& &1.seq, fn -> nil end)
+
+        if previous && previous.kind == :submit && previous in cited &&
+             (not observed_outcome?(outcome) or outcome == "observed_#{response.response}") do
+          {response.origin, response.recording, response.seq}
+        end
+
+      _ ->
+        nil
     end
   end
 
@@ -919,16 +948,6 @@ defmodule Jarvis.Core.ActivityLab do
   end
 
   defp observed_outcome?(outcome), do: outcome in ~w(observed_success observed_failure)
-  defp response_supported?(_, nil, _), do: false
-
-  defp response_supported?(rows, response, outcome) do
-    Enum.any?(rows, &prior_submit?(&1, response)) and
-      (not observed_outcome?(outcome) or outcome == "observed_#{response.response}")
-  end
-
-  defp prior_submit?(row, response) do
-    row.kind == :submit and preceding_operation?(row, response)
-  end
 
   defp preceding_operation?(row, response) do
     row.origin == response.origin and row.recording == response.recording and

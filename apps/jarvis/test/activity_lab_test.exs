@@ -80,6 +80,9 @@ defmodule Jarvis.Core.ActivityLabTest do
     assert span.displacement == [2, -2] and span.bounds == [1, -2, 2, -1]
     assert [%{kind: :mouse}, ^span] = Lab.append([span], mouse(3, %{buttons: 1}))
     assert [%{kind: :mouse}, ^span] = Lab.append([span], mouse(3, %{valid: 0}))
+    assert [%{kind: :mouse}, ^span] = Lab.append([span], mouse(3, %{wheel: 120}))
+    assert Lab.material?(row(3, :interruption))
+    assert Lab.material?(row(4, :resume))
     assert [%{kind: :movement}, ^span] = Lab.append([span], mouse(3, %{mono_us: 50_001}))
   end
 
@@ -149,6 +152,60 @@ defmodule Jarvis.Core.ActivityLabTest do
                  "mixed_timelines"
                ])
              )
+  end
+
+  test "completion cannot bypass cancellation, reuse a response, or cite another operation" do
+    cancelled =
+      packet([row(1, :submit), row(2, :cancel), row(3, :response, %{response: :success})])
+
+    forged = proposal(%{"stage" => "completed"}, %{"stage" => ~w(r1 r3)})
+
+    assert {{:error, :unsupported}, %{check: :evidence_chronology}} =
+             Lab.validate_with_metadata(cancelled, forged)
+
+    refute Lab.complete_operation?(cancelled)
+
+    duplicate =
+      packet([
+        row(1, :submit),
+        row(2, :response, %{response: :success}),
+        row(3, :response, %{response: :success})
+      ])
+
+    assert Lab.complete_operation?(duplicate)
+
+    assert {{:error, :unsupported}, %{check: :evidence_chronology}} =
+             Lab.validate_with_metadata(duplicate, forged)
+
+    two =
+      packet([
+        row(1, :submit),
+        row(2, :response, %{response: :success}),
+        row(3, :submit),
+        row(4, :response, %{response: :failure})
+      ])
+
+    conflict =
+      proposal(
+        %{"stage" => "completed", "outcome" => "observed_failure"},
+        %{"stage" => ~w(r1 r2), "outcome" => ~w(r3 r4)}
+      )
+
+    assert {{:error, :unsupported}, %{check: :evidence_chronology}} =
+             Lab.validate_with_metadata(two, conflict)
+
+    old_submit = proposal(%{"stage" => "completed"}, %{"stage" => ~w(r1 r4)})
+
+    assert {{:error, :unsupported}, %{check: :evidence_chronology}} =
+             Lab.validate_with_metadata(two, old_submit)
+
+    current =
+      proposal(
+        %{"stage" => "completed", "outcome" => "observed_failure"},
+        %{"stage" => ~w(r3 r4), "outcome" => ~w(r3 r4)}
+      )
+
+    assert {:ok, _} = Lab.validate(two, current)
   end
 
   test "prior is not a citation, and fictional private strings cannot pass" do
