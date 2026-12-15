@@ -199,8 +199,6 @@ defmodule Jarvis.Core.ActivityLab do
   def valid_packet?(_), do: false
 
   def schema(packet) do
-    string = %{"type" => "string", "maxLength" => 160}
-
     origins =
       packet.rows
       |> Map.values()
@@ -208,36 +206,8 @@ defmodule Jarvis.Core.ActivityLab do
       |> Enum.uniq()
       |> Enum.sort()
 
-    support = %{
-      "type" => "array",
-      "minItems" => 0,
-      "maxItems" => 8,
-      "uniqueItems" => true,
-      "items" => %{"type" => "string", "enum" => packet.order}
-    }
-
-    properties = %{
-      "subject" => string_enum(origins),
-      "activity" => string_enum(@activities),
-      "stage" => string_enum(@stages),
-      "outcome" => string_enum(@outcomes),
-      "objective" => string,
-      "change" => string,
-      "next_question" => string,
-      "support" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => @claims,
-        "properties" => Map.new(@claims, &{&1, support})
-      },
-      "uncertainty" => %{
-        "type" => "array",
-        "minItems" => 0,
-        "maxItems" => 5,
-        "uniqueItems" => true,
-        "items" => string_enum(@uncertainty)
-      }
-    }
+    alternatives = Enum.map(origins, &origin_schema(packet, &1))
+    items = if length(alternatives) == 1, do: hd(alternatives), else: %{"oneOf" => alternatives}
 
     %{
       "type" => "object",
@@ -248,14 +218,78 @@ defmodule Jarvis.Core.ActivityLab do
           "type" => "array",
           "minItems" => 1,
           "maxItems" => length(origins),
-          "items" => %{
-            "type" => "object",
-            "additionalProperties" => false,
-            "required" => Map.keys(properties),
-            "properties" => properties
-          }
+          "items" => items
         }
       }
+    }
+  end
+
+  # Restrict the generation grammar using actual request-local evidence.
+  # This is not validation: chronology, subject consistency, support ordering,
+  # uncertainty and disclosure are still independently checked on return.
+  defp origin_schema(packet, origin) do
+    refs = Enum.filter(packet.order, &eligible_citation?(packet.rows[&1], origin))
+    rows = Enum.map(refs, &packet.rows[&1])
+
+    properties = %{
+      "subject" => string_enum([origin]),
+      "activity" => category_schema("activity", @activities, origin, rows),
+      "stage" => category_schema("stage", @stages, origin, rows),
+      "outcome" => category_schema("outcome", @outcomes, origin, rows),
+      "objective" => prose_schema("objective", origin, rows),
+      "change" => prose_schema("change", origin, rows),
+      "next_question" => prose_schema("next_question", origin, rows),
+      "uncertainty" => %{
+        "type" => "array",
+        "minItems" => 0,
+        "maxItems" => 5,
+        "uniqueItems" => true,
+        "items" => string_enum(@uncertainty)
+      }
+    }
+
+    properties = Map.put(properties, "support", support_schema(refs, properties))
+
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => Map.keys(properties),
+      "properties" => properties
+    }
+  end
+
+  defp category_schema(field, values, origin, rows) do
+    values
+    |> Enum.filter(&(&1 == "unknown" or claim?(field, &1, origin, rows)))
+    |> string_enum()
+  end
+
+  defp prose_schema(field, origin, rows) do
+    if claim?(field, "prose", origin, rows),
+      do: %{"type" => "string", "maxLength" => 160},
+      else: string_enum([""])
+  end
+
+  defp support_schema(refs, properties) do
+    support = %{
+      "type" => "array",
+      "minItems" => 0,
+      "maxItems" => min(8, length(refs)),
+      "uniqueItems" => true,
+      "items" => if(refs == [], do: %{"type" => "string"}, else: string_enum(refs))
+    }
+
+    fields =
+      Map.new(@claims, fn field ->
+        empty_only? = properties[field]["enum"] in [["unknown"], [""]]
+        {field, if(empty_only?, do: Map.put(support, "maxItems", 0), else: support)}
+      end)
+
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => @claims,
+      "properties" => fields
     }
   end
 
@@ -311,9 +345,10 @@ defmodule Jarvis.Core.ActivityLab do
   end
 
   defp support_check(packet, values) do
-    if Enum.all?(values, &supported?(packet, &1)),
-      do: :ok,
-      else: {:error, :unsupported, :evidence_support}
+    case Enum.find_value(values, &support_error(packet, &1)) do
+      nil -> :ok
+      check -> {:error, :unsupported, check}
+    end
   end
 
   defp shape_check(value) when is_map(value) do
@@ -376,16 +411,51 @@ defmodule Jarvis.Core.ActivityLab do
   defp uncertainty_check(_), do: {:error, :invalid_schema, :uncertainty_type}
   defp unique?(values), do: Enum.uniq(values) == values
 
-  defp supported?(packet, value) do
+  defp support_error(packet, value) do
     subject = value["subject"]
     positions = packet.order |> Enum.with_index() |> Map.new()
     cited = Enum.flat_map(@claims, &value["support"][&1]) |> Enum.uniq()
     rows = Enum.map(cited, &packet.rows[&1])
 
-    Enum.any?(packet.rows, fn {_, r} -> Atom.to_string(r.origin) == subject end) and
-      Enum.all?(rows, &eligible_citation?(&1, subject)) and single_subject?(rows) and
-      Enum.all?(@claims, &field_supported?(&1, value, packet, positions)) and
-      chronology?(packet, value) and coverage_supported?(packet, value)
+    cond do
+      not Enum.any?(packet.rows, fn {_, r} -> Atom.to_string(r.origin) == subject end) ->
+        :evidence_origin
+
+      Enum.any?(rows, &is_nil/1) ->
+        :evidence_reference
+
+      not Enum.all?(rows, &eligible_citation?(&1, subject)) ->
+        :evidence_ineligible_citation
+
+      not single_subject?(rows) ->
+        :evidence_subject
+
+      true ->
+        field_error(packet, value, positions) || relation_error(packet, value)
+    end
+  end
+
+  defp field_error(packet, value, positions) do
+    checks = [
+      {"activity", :activity_support},
+      {"stage", :stage_support},
+      {"outcome", :outcome_support},
+      {"objective", :objective_support},
+      {"change", :change_support},
+      {"next_question", :next_question_support}
+    ]
+
+    Enum.find_value(checks, fn {field, check} ->
+      if not field_supported?(field, value, packet, positions), do: check
+    end)
+  end
+
+  defp relation_error(packet, value) do
+    cond do
+      not chronology?(packet, value) -> :evidence_chronology
+      not coverage_supported?(packet, value) -> :evidence_uncertainty
+      true -> nil
+    end
   end
 
   defp mixed?(packet),
