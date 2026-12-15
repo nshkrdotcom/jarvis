@@ -126,10 +126,20 @@ defmodule Jarvis.Journal do
   end
 
   def execution_uncertainty(p) do
-    case snapshot(p.db, fn -> query(p.db, "unknown_attempts", []) end) do
-      {:ok, [[0]]} -> false
-      _ -> true
-    end
+    status =
+      case snapshot(p.db, fn -> query(p.db, "unknown_attempts", []) end) do
+        {:ok, [[0]]} -> :clear
+        {:ok, [[1]]} -> :pending_execution
+        _ -> :unavailable
+      end
+
+    Jarvis.Diagnostics.emit(:profile_gate, %{
+      component: :gate,
+      stage: :execution_fence,
+      status: status
+    })
+
+    status != :clear
   end
 
   def arm(p) do
