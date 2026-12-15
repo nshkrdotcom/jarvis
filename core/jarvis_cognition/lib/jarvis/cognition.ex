@@ -845,6 +845,7 @@ defmodule Jarvis.Cognition do
             "Use unknown or empty claims if an origin has no usable evidence. " <>
             "Observations are in order. A row with group gN inherits the fields from shared[gN]; other fields are on the row. " <>
             "Rows without a group contain all their fields. Source seq is authoritative within each recording. " <>
+            "time_us and source_us are relative clock offsets; first_us and last_us are relative UTC bounds. Missing last_seq means seq. " <>
             "Select exact refs from those rows, without repeating a ref within a claim. The host orders citations. " <>
             "Never cite earlier_hypothesis, gap, clock, baseline_begin, baseline_end, baseline_partial or stale_lookup. " <>
             "For activity, stage and outcome copy one exact permitted schema choice: unknown, label:ref, or label:submit_ref:response_ref. " <>
@@ -854,12 +855,16 @@ defmodule Jarvis.Cognition do
             "Outcome labels: changed, cancelled, submitted, observed_success, observed_failure. " <>
             "Do not add separate support fields for these three choices. The application decodes their embedded refs. " <>
             "For objective, change and next_question give concise prose and its own supporting refs in the support object. " <>
-            "Use an empty string and [] for unsupported prose. Do not cite evidence for empty prose. " <>
+            "Each nonempty prose field MUST have 1 to 8 refs in its own support array. Empty prose MUST have []. " <>
+            "If no evidence-backed unresolved question exists, set next_question to an empty string and its support to []. " <>
             "Do not infer measured editing, objective, or success from mouse/window activity. Reading or navigation is uncertain when only motion is present. " <>
             "Measured title and app strings are intentionally withheld; do not guess them or infer an owner's task. " <>
             "For simulated edits explain the material change abstractly, not literal typed text, document names, commands or fragments. " <>
-            "If both a submission and response are present, prefer their supported terminal categories over generic editing. " <>
-            "A submission is not success. Match a completed/observed outcome choice to the preceding submission and actual response. " <>
+            "terminal_evidence indexes actual observed submit/response refs, with latest terminal ref and observed response status. " <>
+            "If the latest terminal event has a paired response, prefer its terminal category choices over generic editing. " <>
+            "Completed means that specific operation received a response; it does not establish task success. " <>
+            "An observed failure may settle an attempt, and a later retry or cancellation is distinct. " <>
+            "A submission alone is not success. Match completed and observed outcome to the same preceding submit and actual response. " <>
             "Keep citations in a single subject and recording per origin. Never invent a category or a reference. " <>
             "Keep supported prose brief (at most 100 ASCII characters). " <>
             "Report only semantic uncertainty: missing_result, ambiguous, limited_evidence; no duplicates. " <>

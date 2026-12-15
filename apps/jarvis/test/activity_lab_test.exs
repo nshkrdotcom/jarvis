@@ -115,6 +115,49 @@ defmodule Jarvis.Core.ActivityLabTest do
     assert Enum.uniq(operations) == operations
   end
 
+  test "repeated authority metadata fits without losing rows or source clocks" do
+    rows =
+      Enum.map(1..96, fn seq ->
+        row(seq, :edit, %{
+          recording: "0123456789abcdef0123456789abcdef",
+          subject: "fictional-document-3",
+          document: "fictional-document-3",
+          story: 3,
+          version: 1,
+          operation_id: seq,
+          text: "x",
+          selection: [seq - 1, seq - 1],
+          document_length: seq,
+          due_us: seq * 100_000,
+          drift_us: 1000,
+          utc_us: 1_797_372_000_000_000 + seq * 100_000,
+          mono_us: seq * 100_000
+        })
+      end)
+
+    p = packet(rows)
+    assert byte_size(p.json) <= Lab.budget()
+    assert Enum.map(p.order, &p.rows[&1]) == rows
+    assert byte_size(JSON.encode!(rows)) > Lab.budget()
+
+    encoded = JSON.decode!(p.json)
+
+    expanded =
+      Enum.map(encoded["observations"], fn item ->
+        Map.merge(encoded["shared"][item["group"]], Map.delete(item, "group"))
+      end)
+
+    original = Enum.zip_with(rows, p.order, &Map.put(&1, :ref, &2))
+    assert expanded == JSON.decode!(JSON.encode!(original))
+
+    generation = JSON.decode!(Lab.model_input(p))
+    first = hd(generation["observations"])
+    first = Map.merge(generation["shared"][first["group"]] || %{}, first)
+    assert first["time_us"] == 0 and first["source_us"] == 0
+    refute Map.has_key?(first, "due_us")
+    refute Map.has_key?(first, "utc_us")
+  end
+
   test "submission does not prove completion; a later independent response does" do
     p = packet([row(1, :submit), row(2, :response, %{response: :success})])
 
@@ -124,7 +167,20 @@ defmodule Jarvis.Core.ActivityLabTest do
         "outcome" => ~w(r1 r2)
       })
 
-    assert {:ok, %{provenance: :experimental}} = Lab.validate(p, complete)
+    assert {:ok, %{provenance: :experimental} = accepted} = Lab.validate(p, complete)
+    assert Lab.completion_count(p) == 1
+
+    assert JSON.decode!(Lab.model_input(p))["terminal_evidence"]["simulated"] == %{
+             "latest" => "r2",
+             "pairs" => [%{"submit" => "r1", "response" => "r2", "observed" => "success"}]
+           }
+
+    answer =
+      Map.put(accepted, :evidence_scope, %{"simulated" => %{included: p.order, excluded: []}})
+
+    assert Lab.terminal_review(p, answer) == %{offered: 1, matched: 1}
+    unclaimed = put_in(answer, [:interpretations, Access.at(0), "outcome"], "unknown")
+    assert Lab.terminal_review(p, unclaimed) == %{offered: 1, matched: 0}
     incomplete = packet([row(1, :submit)])
     assert {:error, :unsupported} = Lab.validate(incomplete, complete)
 

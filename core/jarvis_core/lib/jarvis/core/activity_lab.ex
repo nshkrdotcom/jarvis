@@ -2,6 +2,10 @@ defmodule Jarvis.Core.ActivityLab do
   @moduledoc "Pure experimental timeline reduction, bounded evidence packets and proposal checks. No effects."
   @budget 24_000
   @context_us 120_000_000
+  @max_rows 4096
+  # Factoring only exact, repeated values is lossless. The complete source
+  # rows and their reference table remain the independent review authority.
+  @authority_shared ~w(origin recording kind subject document story version device boot epoch)a
   @activities ~w(editing reading navigation attempted_action interruption resumption unknown)
   @stages ~w(planning working attempted abandoned completed unknown)
   @outcomes ~w(changed cancelled submitted observed_success observed_failure unknown)
@@ -117,42 +121,56 @@ defmodule Jarvis.Core.ActivityLab do
     end
   end
 
-  @doc "Split before the next complete observation. Return precise omissions for an oversized row."
+  @doc "Split before the next complete operation using the actual compact authority byte budget."
   def packets(rows, prior \\ nil) when is_list(rows) do
     prior = if is_map(prior) and byte_size(JSON.encode!(prior)) <= 1024, do: prior, else: nil
-    overhead = byte_size(JSON.encode!(%{observations: [], earlier_hypothesis: prior}))
-
-    groups = packet_groups(rows)
-
-    {packets, pending, _, omitted} =
-      Enum.reduce(groups, {[], [], overhead, []}, fn group, {done, current, bytes, omissions} ->
-        size =
-          Enum.reduce(group, 0, fn row, total ->
-            total + byte_size(JSON.encode!(model_row(row, "r99999"))) + 1
-          end)
-
-        cond do
-          size + overhead > @budget ->
-            {done, current, bytes,
-             Enum.map(group, &range(&1, :oversized_observation)) ++ omissions}
-
-          bytes + size > @budget ->
-            {[freeze(order(current), prior) | done], group, size + overhead, omissions}
-
-          true ->
-            {done, group ++ current, bytes + size, omissions}
-        end
-      end)
-
-    all = if pending == [], do: packets, else: [freeze(order(pending), prior) | packets]
-    {Enum.reverse(all), Enum.reverse(omitted)}
+    pack_groups(packet_groups(rows), prior, [], [])
   end
+
+  defp pack_groups([], _prior, packets, omitted),
+    do: {Enum.reverse(packets), Enum.reverse(omitted)}
+
+  defp pack_groups([first | rest] = groups, prior, packets, omitted) do
+    all = freeze(groups |> List.flatten() |> order(), prior)
+
+    if fits?(all) do
+      {Enum.reverse([all | packets]), Enum.reverse(omitted)}
+    else
+      one = freeze(order(first), prior)
+
+      if fits?(one) do
+        # Fixed-width dictionary references make encoded prefix size monotone.
+        # Find the largest whole-operation prefix with logarithmic full encodes,
+        # rather than charging repeated metadata to every individual event.
+        {packet, count} = largest_prefix(groups, prior, 2, length(groups) - 1, {one, 1})
+        pack_groups(Enum.drop(groups, count), prior, [packet | packets], omitted)
+      else
+        missing = Enum.map(first, &range(&1, :oversized_observation))
+        # An oversized omission is a new evidence fence for prior context.
+        pack_groups(rest, nil, packets, Enum.reverse(missing, omitted))
+      end
+    end
+  end
+
+  defp largest_prefix(_groups, _prior, low, high, best) when low > high, do: best
+
+  defp largest_prefix(groups, prior, low, high, best) do
+    n = div(low + high, 2)
+    candidate = freeze(groups |> Enum.take(n) |> List.flatten() |> order(), prior)
+
+    if fits?(candidate),
+      do: largest_prefix(groups, prior, n + 1, high, {candidate, n}),
+      else: largest_prefix(groups, prior, low, n - 1, best)
+  end
+
+  defp fits?(packet), do: length(packet.order) <= @max_rows and byte_size(packet.json) <= @budget
 
   # A response is a separate scenario operation, but must not be separated
   # from its actual preceding submit by a byte-budget split. Keep the two
   # operation groups atomic when both are present in the same coverage slice.
   defp packet_groups(rows) do
     ordered = order(rows)
+    positions = ordered |> Enum.with_index() |> Map.new(fn {row, i} -> {row_key(row), i} end)
 
     {aliases, _, _} =
       Enum.reduce(ordered, {%{}, %{}, %{}}, fn row, {aliases, terminals, last_groups} ->
@@ -194,8 +212,10 @@ defmodule Jarvis.Core.ActivityLab do
     end)
     |> Map.values()
     |> Enum.map(&order/1)
-    |> Enum.sort_by(fn [r | _] -> {r.utc_us, r.origin, r.recording, r.seq} end)
+    |> Enum.sort_by(fn [r | _] -> Map.fetch!(positions, row_key(r)) end)
   end
+
+  defp row_key(row), do: {row.origin, row.recording, row.seq}
 
   defp operation_group(row) do
     if row.origin == :simulated and is_integer(row[:operation_id]),
@@ -217,17 +237,35 @@ defmodule Jarvis.Core.ActivityLab do
 
   defp freeze(rows, prior) do
     refs = rows |> Enum.with_index(1) |> Enum.map(fn {row, n} -> {"r#{n}", row} end)
+    authority = Map.new(refs)
+    order = Enum.map(refs, &elem(&1, 0))
 
-    %{
-      rows: Map.new(refs),
-      order: Enum.map(refs, &elem(&1, 0)),
-      prior: prior,
-      json:
-        JSON.encode!(%{
-          observations: Enum.map(refs, fn {ref, row} -> model_row(row, ref) end),
-          earlier_hypothesis: prior
-        })
-    }
+    %{rows: authority, order: order, prior: prior, json: authority_json(authority, order, prior)}
+  end
+
+  # No row is summarized or discarded to satisfy the cap. All fields present
+  # in model_row/2 remain exactly recoverable from shared[group] plus the row.
+  # The actual authority map is also retained and re-encoded on validation.
+  defp authority_json(rows, refs, prior) do
+    {observations, {_ids, shared}} =
+      Enum.map_reduce(refs, {%{}, %{}}, fn ref, {ids, shared} ->
+        row = model_row(Map.fetch!(rows, ref), ref)
+        common = Map.take(row, @authority_shared)
+
+        {id, ids, shared} =
+          case Map.fetch(ids, common) do
+            {:ok, id} ->
+              {id, ids, shared}
+
+            :error ->
+              id = "g" <> String.pad_leading(Integer.to_string(map_size(ids) + 1), 4, "0")
+              {id, Map.put(ids, common, id), Map.put(shared, id, common)}
+          end
+
+        {row |> Map.drop(@authority_shared) |> Map.put(:group, id), {ids, shared}}
+      end)
+
+    JSON.encode!(%{shared: shared, observations: observations, earlier_hypothesis: prior})
   end
 
   defp model_row(row, ref) do
@@ -238,11 +276,7 @@ defmodule Jarvis.Core.ActivityLab do
       when is_map(rows) and is_list(refs) and is_binary(json) do
     byte_size(json) <= @budget and valid_refs?(refs, rows) and
       Enum.all?(refs, &valid_observation?(rows[&1])) and
-      json ==
-        JSON.encode!(%{
-          observations: Enum.map(refs, &model_row(rows[&1], &1)),
-          earlier_hypothesis: prior
-        })
+      json == authority_json(rows, refs, prior)
   rescue
     _ -> false
   end
@@ -253,6 +287,13 @@ defmodule Jarvis.Core.ActivityLab do
   def model_input(packet) do
     scopes = generation_scopes(packet)
     selected = scopes |> Map.values() |> Enum.flat_map(& &1.included) |> MapSet.new()
+    base = packet.rows[hd(packet.order)].utc_us
+
+    source_bases =
+      Enum.reduce(packet.order, %{}, fn ref, acc ->
+        row = packet.rows[ref]
+        Map.put_new(acc, {row.origin, row.recording}, row.mono_us)
+      end)
 
     rows =
       packet.order
@@ -266,7 +307,10 @@ defmodule Jarvis.Core.ActivityLab do
             :baseline_partial
           ]
       end)
-      |> Enum.map(&generation_row(packet.rows[&1], &1))
+      |> Enum.map(fn ref ->
+        row = packet.rows[ref]
+        generation_row(row, ref, base, source_bases[{row.origin, row.recording}])
+      end)
 
     groups =
       rows
@@ -286,17 +330,59 @@ defmodule Jarvis.Core.ActivityLab do
       shared: shared,
       observations: observations,
       earlier_hypothesis: prior,
-      other_subject_rows: withheld
+      other_subject_rows: withheld,
+      terminal_evidence: terminal_evidence(packet, scopes)
     })
   end
 
-  # Real titles and app strings are useful in the authorized private timeline,
-  # not necessary for interpreting measured interaction categories. Keep them
-  # in the full frozen authority (including disclosure checks), not the prompt.
-  defp generation_row(%{origin: :measured} = row, ref),
-    do: row |> model_row(ref) |> Map.drop([:title, :app])
+  # Model input needs chronology, not repeated absolute clock values or
+  # scenario scheduling diagnostics. Keep source sequence and relative UTC /
+  # source-clock offsets, retaining every exact original value in the authority.
+  # Real labels remain private; never infer the owner's task from the alias.
+  defp generation_row(row, ref, base, source_base) do
+    projected =
+      row
+      |> model_row(ref)
+      |> Map.drop([:utc_us, :mono_us, :due_us, :drift_us, :page, :boot, :epoch, :version])
+      |> Map.put(:time_us, row.utc_us - base)
+      |> Map.put(:source_us, row.mono_us - source_base)
+      |> relative_time(:first_us, base)
+      |> relative_time(:last_us, base)
 
-  defp generation_row(row, ref), do: model_row(row, ref)
+    projected =
+      if row[:document] == row[:subject], do: Map.delete(projected, :document), else: projected
+
+    projected =
+      if row[:last_seq] == row.seq, do: Map.delete(projected, :last_seq), else: projected
+
+    if row.origin == :measured, do: Map.drop(projected, [:title, :app]), else: projected
+  end
+
+  defp relative_time(row, key, base) do
+    case row[key] do
+      value when is_integer(value) -> Map.put(row, key, value - base)
+      _ -> row
+    end
+  end
+
+  # This is evidence-derived indexing, not the planned story or an answer.
+  # Make the actual submit/response relation salient without letting the
+  # model assert an unobserved response or bypass independent chronology.
+  defp terminal_evidence(packet, scopes) do
+    Map.new(scopes, fn {origin, scope} ->
+      refs = scope.included
+
+      latest =
+        Enum.find(Enum.reverse(refs), &(packet.rows[&1].kind in [:submit, :cancel, :response]))
+
+      pairs =
+        Enum.map(completion_pairs(packet, refs), fn [submit, response] ->
+          %{submit: submit, response: response, observed: packet.rows[response][:response]}
+        end)
+
+      {origin, %{latest: latest, pairs: pairs}}
+    end)
+  end
 
   # One interpretation per origin is the existing output contract. Enforce
   # one actual recording/subject before generation, not just after it. Do not
@@ -342,6 +428,26 @@ defmodule Jarvis.Core.ActivityLab do
   end
 
   defp scope_value(row), do: if(material?(row), do: 1, else: 0)
+
+  @doc "Compare a published category to the latest paired response actually offered to the model."
+  def terminal_review(packet, answer) do
+    evidence = terminal_evidence(packet, answer.evidence_scope)
+
+    Enum.reduce(answer.interpretations, %{offered: 0, matched: 0}, fn value, counts ->
+      indexed = evidence[value["subject"]]
+      pair = Enum.find(indexed.pairs, &(&1.response == indexed.latest))
+
+      if pair && pair.observed in [:success, :failure] do
+        matched =
+          value["outcome"] == "observed_#{pair.observed}" and
+            value["support"]["outcome"] == [pair.submit, pair.response]
+
+        %{offered: counts.offered + 1, matched: counts.matched + if(matched, do: 1, else: 0)}
+      else
+        counts
+      end
+    end)
+  end
 
   @doc "Metadata-only generation coverage; no subject identifiers leave the private view."
   def scope_counts(packet) do
@@ -469,11 +575,14 @@ defmodule Jarvis.Core.ActivityLab do
     end
   end
 
-  @doc "Whether frozen evidence contains a supported terminal operation pair (priority only)."
-  def complete_operation?(packet), do: completion_refs(packet, packet.order) != []
+  @doc "Count supported terminal operation pairs in frozen evidence, not predicted successes."
+  def completion_count(packet), do: length(completion_pairs(packet, packet.order))
+  def complete_operation?(packet), do: completion_count(packet) > 0
 
-  defp completion_refs(packet, refs) do
-    Enum.find_value(Enum.reverse(refs), [], fn ref ->
+  defp completion_refs(packet, refs), do: List.last(completion_pairs(packet, refs), [])
+
+  defp completion_pairs(packet, refs) do
+    Enum.flat_map(refs, fn ref ->
       response = packet.rows[ref]
 
       if response.kind == :response do
@@ -487,7 +596,10 @@ defmodule Jarvis.Core.ActivityLab do
 
         if not is_nil(previous) and packet.rows[previous].kind == :submit and
              uninterrupted?(packet, packet.rows[previous], response),
-           do: [previous, ref]
+           do: [[previous, ref]],
+           else: []
+      else
+        []
       end
     end)
   end
@@ -969,7 +1081,7 @@ defmodule Jarvis.Core.ActivityLab do
   end
 
   defp valid_refs?(refs, rows) do
-    length(refs) in 1..4096 and length(refs) == map_size(rows) and
+    length(refs) in 1..@max_rows and length(refs) == map_size(rows) and
       length(Enum.uniq(refs)) == length(refs)
   end
 
