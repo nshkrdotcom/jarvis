@@ -846,19 +846,18 @@ defmodule Jarvis.Cognition do
             "Rows without a group contain all their fields. Source seq is authoritative within each recording. " <>
             "Select exact refs from those rows, without repeating a ref within a claim. The host orders citations. " <>
             "Never cite earlier_hypothesis, gap, clock, baseline_begin, baseline_end, baseline_partial or stale_lookup. " <>
-            "Every nonempty claim needs its own supporting refs. Use unknown and [] for unknown activity/stage/outcome; " <>
-            "use an empty string and [] for unsupported prose. Do not cite evidence for unknown or empty claims. " <>
-            "Evidence rules for measured: movement/mouse/navigation/pause can support reading; " <>
-            "mouse/movement/navigation/focus can support navigation; focus/interruption/resume can support interruption/resumption. " <>
-            "Material interactions can support working. Measured outcome and objective must be unknown and empty respectively. " <>
-            "Measured change needs focus/window/display evidence. Never infer real editing or completed actions from mouse motion. " <>
-            "Evidence rules for simulated: edit/composition support editing, planning, objective and changed; " <>
-            "submit/cancel support attempted_action; submit supports attempted and submitted; cancel supports abandoned and cancelled. " <>
-            "Edit/composition/cancel/response support change. A response can support completed or observed_success/observed_failure " <>
-            "only if the combined activity/stage/outcome citations include the preceding submit for the same subject. " <>
-            "Match success/failure to the actual response. A submit alone is not success. " <>
-            "The reading/navigation/interruption/resumption and working rules also apply to simulated evidence. " <>
-            "A next_question needs at least one eligible citation. If uncertain, omit unsupported claims rather than guessing. " <>
+            "For activity, stage and outcome copy one exact permitted schema choice: unknown, label:ref, or label:submit_ref:response_ref. " <>
+            "Choose the supported category that best describes the evidence; use unknown if the supplied rows do not establish it. " <>
+            "Activity labels: editing, reading, navigation, attempted_action, interruption, resumption. " <>
+            "Stage labels: planning, working, attempted, abandoned, completed. " <>
+            "Outcome labels: changed, cancelled, submitted, observed_success, observed_failure. " <>
+            "Do not add separate support fields for these three choices. The application decodes their embedded refs. " <>
+            "For objective, change and next_question give concise prose and its own supporting refs in the support object. " <>
+            "Use an empty string and [] for unsupported prose. Do not cite evidence for empty prose. " <>
+            "Do not infer measured editing, objective, or success from mouse/window activity. Reading or navigation is uncertain when only motion is present. " <>
+            "For simulated edits explain the actual material change when supported, not the private text. " <>
+            "A submission is not success. Match a completed/observed outcome choice to the preceding submission and actual response. " <>
+            "Keep citations in a single subject and recording per origin. Never invent a category or a reference. " <>
             "Keep supported prose brief (at most 100 ASCII characters). " <>
             "Report only semantic uncertainty: missing_result, ambiguous, limited_evidence; no duplicates. " <>
             "The application labels mixed origins and coverage gaps from the evidence. Do not generate those labels. " <>

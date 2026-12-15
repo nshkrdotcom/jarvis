@@ -125,6 +125,13 @@ defmodule Jarvis.Core.ActivityLabTest do
     incomplete = packet([row(1, :submit)])
     assert {:error, :unsupported} = Lab.validate(incomplete, complete)
 
+    properties =
+      Lab.schema(p)["properties"]["interpretations"]["properties"]["simulated"]["properties"]
+
+    assert "completed:r1:r2" in properties["stage"]["enum"]
+    assert "observed_success:r1:r2" in properties["outcome"]["enum"]
+    refute "observed_failure:r1:r2" in properties["outcome"]["enum"]
+
     refute match?(
              {:ok, _},
              Lab.validate(
@@ -172,12 +179,18 @@ defmodule Jarvis.Core.ActivityLabTest do
     props = slots["properties"]["simulated"]["properties"]
     refute Map.has_key?(props, "subject")
     assert props["activity"]["type"] == "string"
+    assert props["activity"]["enum"] == ["editing:r1", "unknown"]
     assert props["uncertainty"]["items"]["enum"] == ~w(missing_result ambiguous limited_evidence)
 
     %{"interpretations" => [claim]} =
       proposal(%{"activity" => "editing"}, %{"activity" => ["r1"]})
 
-    value = Map.delete(claim, "subject")
+    value =
+      claim
+      |> Map.delete("subject")
+      |> Map.put("activity", "editing:r1")
+      |> Map.update!("support", &Map.take(&1, ~w(objective change next_question)))
+
     generated = %{"interpretations" => %{"simulated" => value}}
 
     assert {{:ok, %{interpretations: [^claim]}}, %{check: :accepted}} =
@@ -194,7 +207,10 @@ defmodule Jarvis.Core.ActivityLabTest do
 
     generated_mixed = %{
       "interpretations" => %{
-        "measured" => Map.delete(measured, "subject"),
+        "measured" =>
+          measured
+          |> Map.delete("subject")
+          |> Map.update!("support", &Map.take(&1, ~w(objective change next_question))),
         "simulated" => value
       }
     }
@@ -207,10 +223,18 @@ defmodule Jarvis.Core.ActivityLabTest do
     assert fictional["support"] == claim["support"]
     assert {:error, :unsupported} = Lab.validate(mixed, %{"interpretations" => [measured, claim]})
 
-    unsupported = put_in(generated_mixed, ["interpretations", "simulated", "activity"], "reading")
+    unsupported =
+      put_in(generated_mixed, ["interpretations", "simulated", "activity"], "reading:r1")
+
+    assert {{:error, :invalid_schema}, %{check: :category_choice}} =
+             Lab.validate_generated_with_metadata(mixed, unsupported)
+
+    canonical_unsupported = Map.put(fictional, "activity", "reading")
 
     assert {{:error, :unsupported}, %{check: :activity_support}} =
-             Lab.validate_generated_with_metadata(mixed, unsupported)
+             Lab.validate_with_metadata(mixed, %{
+               "interpretations" => [real, canonical_unsupported]
+             })
 
     invalid =
       put_in(generated_mixed, ["interpretations", "measured", "uncertainty"], ["mixed_timelines"])

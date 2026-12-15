@@ -8,6 +8,8 @@ defmodule Jarvis.Core.ActivityLab do
   @model_uncertainty ~w(missing_result ambiguous limited_evidence)
   @uncertainty @model_uncertainty ++ ~w(incomplete_coverage mixed_timelines)
   @claims ~w(activity stage outcome objective change next_question)
+  @prose_fields ~w(objective change next_question)
+  @category_fields [{"activity", @activities}, {"stage", @stages}, {"outcome", @outcomes}]
   @interpretation_keys ~w(subject activity stage outcome objective change next_question support uncertainty)
   @keys ~w(origin recording page seq last_seq utc_us mono_us kind subject count flags buttons wheel dx dy x y valid foreground pointer first_position last_position bounds displacement device title app geometry monitor dpi status observed_us event_time document operation text selection version seed due_us drift_us key modifier response first_us last_us reason event raw_buttons extra document_length operation_id story boot epoch frequency end_reason)a
 
@@ -265,23 +267,23 @@ defmodule Jarvis.Core.ActivityLab do
     refs = Enum.filter(packet.order, &eligible_citation?(packet.rows[&1], origin))
     rows = Enum.map(refs, &packet.rows[&1])
 
-    properties = %{
-      "activity" => category_schema("activity", @activities, origin, rows),
-      "stage" => category_schema("stage", @stages, origin, rows),
-      "outcome" => category_schema("outcome", @outcomes, origin, rows),
-      "objective" => prose_schema("objective", origin, rows),
-      "change" => prose_schema("change", origin, rows),
-      "next_question" => prose_schema("next_question", origin, rows),
-      "uncertainty" => %{
-        "type" => "array",
-        "minItems" => 0,
-        "maxItems" => length(@model_uncertainty),
-        "uniqueItems" => true,
-        "items" => string_enum(@model_uncertainty)
-      }
-    }
-
-    properties = Map.put(properties, "support", support_schema(packet, refs, origin, properties))
+    properties =
+      packet
+      |> category_options(origin)
+      |> Map.new(fn {field, options} -> {field, string_enum(Enum.sort(Map.keys(options)))} end)
+      |> Map.merge(%{
+        "objective" => prose_schema("objective", origin, rows),
+        "change" => prose_schema("change", origin, rows),
+        "next_question" => prose_schema("next_question", origin, rows),
+        "uncertainty" => %{
+          "type" => "array",
+          "minItems" => 0,
+          "maxItems" => length(@model_uncertainty),
+          "uniqueItems" => true,
+          "items" => string_enum(@model_uncertainty)
+        },
+        "support" => prose_support_schema(packet, refs, origin)
+      })
 
     %{
       "type" => "object",
@@ -291,25 +293,44 @@ defmodule Jarvis.Core.ActivityLab do
     }
   end
 
-  defp category_schema(field, values, origin, rows) do
-    values
-    |> Enum.filter(&(&1 == "unknown" or category_possible?(field, &1, origin, rows)))
-    |> string_enum()
+  # Category and citation are one decision, not two independent guesses. The
+  # model copies a permitted label:ref (or label:submit:response) choice.
+  # Every choice is constructed from the frozen packet. The normal validator
+  # still checks the complete canonical interpretation, including its subject
+  # consistency, chronology, disclosure and prose support.
+  defp category_options(packet, origin) do
+    refs = Enum.filter(packet.order, &eligible_citation?(packet.rows[&1], origin))
+
+    Map.new(@category_fields, fn {field, values} ->
+      choices =
+        for value <- values,
+            value != "unknown",
+            ref <- refs,
+            cited <- category_refs(field, value, origin, packet, refs, ref) do
+          {Enum.join([value | cited], ":"), {value, cited}}
+        end
+
+      {field, Map.new([{"unknown", {"unknown", []}} | choices])}
+    end)
   end
 
-  defp category_possible?("stage", "completed", "simulated", rows),
-    do: response_pair?(rows, "unknown")
+  defp category_refs(field, value, origin, packet, refs, ref) do
+    row = packet.rows[ref]
 
-  defp category_possible?("outcome", outcome, "simulated", rows)
-       when outcome in ["observed_success", "observed_failure"],
-       do: response_pair?(rows, outcome)
+    cond do
+      not claim?(field, value, origin, [row]) ->
+        []
 
-  defp category_possible?(field, value, origin, rows), do: claim?(field, value, origin, rows)
+      (field == "stage" and value == "completed") or
+          (field == "outcome" and observed_outcome?(value)) ->
+        # One actual preceding submission suffices; use the latest eligible
+        # submission of the same subject, never a different recording.
+        submit = Enum.find(Enum.reverse(refs), &prior_submit?(packet.rows[&1], row))
+        if submit, do: [[submit, ref]], else: []
 
-  defp response_pair?(rows, outcome) do
-    Enum.any?(rows, fn row ->
-      row.kind == :response and response_supported?(rows, row, outcome)
-    end)
+      true ->
+        [[ref]]
+    end
   end
 
   defp prose_schema(field, origin, rows) do
@@ -318,19 +339,17 @@ defmodule Jarvis.Core.ActivityLab do
       else: string_enum([""])
   end
 
-  defp support_schema(packet, refs, origin, properties) do
+  defp prose_support_schema(packet, refs, origin) do
     fields =
-      Map.new(@claims, fn field ->
-        allowed =
-          Enum.filter(refs, &field_row?(field, properties[field], origin, packet.rows[&1]))
-
+      Map.new(@prose_fields, fn field ->
+        allowed = Enum.filter(refs, &claim?(field, "prose", origin, [packet.rows[&1]]))
         {field, reference_schema(allowed)}
       end)
 
     %{
       "type" => "object",
       "additionalProperties" => false,
-      "required" => @claims,
+      "required" => @prose_fields,
       "properties" => fields
     }
   end
@@ -345,21 +364,6 @@ defmodule Jarvis.Core.ActivityLab do
     }
   end
 
-  defp field_row?(field, %{"enum" => values}, origin, row) do
-    Enum.any?(values, fn value ->
-      value not in ["unknown", ""] and
-        (claim?(field, value, origin, [row]) or prerequisite?(field, value, row))
-    end)
-  end
-
-  defp field_row?(field, _, origin, row), do: claim?(field, "prose", origin, [row])
-
-  # A response alone cannot establish completion. Keep its possible preceding
-  # submission in the citation grammar, then check the actual pair and order.
-  defp prerequisite?("stage", "completed", %{kind: :submit}), do: true
-  defp prerequisite?("outcome", value, %{kind: :submit}), do: observed_outcome?(value)
-  defp prerequisite?(_, _, _), do: false
-
   defp string_enum(values), do: %{"type" => "string", "enum" => values}
 
   @doc "Decode fixed origin slots from the model; validate the canonical result independently."
@@ -369,10 +373,17 @@ defmodule Jarvis.Core.ActivityLab do
 
     with :ok <- schema_check(valid_origin_slots?(slots, expected), :origin_slots),
          :ok <-
-           schema_check(Enum.all?(Map.values(slots), &model_uncertainty?/1), :model_uncertainty) do
+           schema_check(Enum.all?(Map.values(slots), &model_uncertainty?/1), :model_uncertainty),
+         options = Map.new(expected, &{&1, category_options(packet, &1)}),
+         :ok <- schema_check(valid_category_slots?(slots, options), :category_choice) do
       flags = coverage_uncertainty(packet)
       positions = packet.order |> Enum.with_index() |> Map.new()
-      values = Enum.map(expected, &canonical_origin(Map.fetch!(slots, &1), &1, flags, positions))
+
+      values =
+        Enum.map(expected, fn origin ->
+          canonical_origin(slots[origin], origin, flags, positions, options[origin])
+        end)
+
       validate_with_metadata(packet, %{"interpretations" => values})
     else
       {:error, reason, check} -> {{:error, reason}, %{check: check}}
@@ -388,7 +399,18 @@ defmodule Jarvis.Core.ActivityLab do
     Enum.sort(Map.keys(slots)) == expected and Enum.all?(Map.values(slots), &origin_slot?/1)
   end
 
-  defp origin_slot?(value), do: is_map(value) and not Map.has_key?(value, "subject")
+  defp origin_slot?(%{"support" => support} = value) when is_map(support) do
+    Enum.sort(Map.keys(value)) == Enum.sort(@interpretation_keys -- ["subject"]) and
+      Enum.sort(Map.keys(support)) == Enum.sort(@prose_fields)
+  end
+
+  defp origin_slot?(_), do: false
+
+  defp valid_category_slots?(slots, options) do
+    Enum.all?(slots, fn {origin, slot} ->
+      Enum.all?(options[origin], fn {field, choices} -> Map.has_key?(choices, slot[field]) end)
+    end)
+  end
 
   defp model_uncertainty?(%{"uncertainty" => values}) when is_list(values),
     do:
@@ -397,14 +419,17 @@ defmodule Jarvis.Core.ActivityLab do
 
   defp model_uncertainty?(_), do: false
 
-  # Coverage and origin provenance are known to the host, not inferred by the
-  # model. Preserve semantic uncertainty and attach the required evidence labels
-  # before the independent canonical result validator checks all claims.
-  defp canonical_origin(slot, origin, flags, positions) do
-    slot
+  defp canonical_origin(slot, origin, flags, positions, options) do
+    decoded =
+      Enum.reduce(options, slot, fn {field, choices}, acc ->
+        {value, refs} = Map.fetch!(choices, acc[field])
+        acc |> Map.put(field, value) |> put_in(["support", field], refs)
+      end)
+
+    decoded
     |> Map.put("subject", origin)
     |> Map.update!("uncertainty", &Enum.uniq(&1 ++ flags))
-    |> Map.update("support", nil, &canonical_support(&1, positions))
+    |> Map.update!("support", &canonical_support(&1, positions))
   end
 
   # A generated support array selects a set of references. Repetition or
