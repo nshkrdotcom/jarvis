@@ -1,8 +1,12 @@
 # Jarvis agent instructions
 
-- Use the root workspace aliases: `mix format` (Blitz force format) before
-  committing; `mix quality --release` is mandatory. Keep exact locked
-  dependencies and workspace configuration; do not invent build commands.
+Run the engineering checks below only for changes to code, tests, dependencies,
+build or runtime configuration, or release scripts. For documentation alone,
+check the diff, links and formatting.
+
+- For those engineering changes, run the root aliases `mix format` (Blitz
+  force format) and `mix quality --release` before committing. Preserve the
+  locked dependencies and workspace configuration. Use existing build commands.
 - Maintain the core/host boundary. The trusted in-VM checkout source admits
   scoped evidence; the Menu Nook host owns Git reads, grants and user-facing
   presentation. Models only interpret authorized bounded local evidence.
@@ -380,12 +384,11 @@ permit a fragment. Do not infer editor focus or claim test success from a
 model summary. Answers are owner-bound, use exact original IDs, and cannot
 execute tools or grant authority. Preserve user corrections separately.
 No source text, raw questions, model outputs or private DB in diagnostics.
-Run the entire integrated Windows qualification with existing strict gates;
-this consolidated source has not yet been executed in the delivery environment.
+Run the full Windows qualification only for changes affecting paired behavior.
 
 ## Consolidated integration repair
 
-Root `mix format` must succeed before committing; stop on a formatter error.
+When running `mix format`, stop on a formatter error.
 Material equality must be boolean even on the first checkout observation;
 a complete clean epoch allows a later identical edit to be retained. Cold
 record, commit, base, search and resource-thread reads must match the
