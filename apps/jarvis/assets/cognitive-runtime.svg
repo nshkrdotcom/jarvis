@@ -1,35 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="388" viewBox="0 0 800 388" font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#291954">
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="388" viewBox="0 0 800 388" font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#242928">
   <title>Proposed Jarvis cognitive runtime</title>
-  <rect x="1" y="1" width="798" height="386" rx="20" fill="#f4f0ff" stroke="#8b5cf6"/>
-  <path d="M106 84v220 M302 84v220 M498 84v220 M694 84v220" stroke="#a78bfa" stroke-width="2"/>
-  <rect x="10" y="10" width="780" height="74" rx="12" fill="#412780"/>
-  <text x="400" y="41" fill="#ffffff" font-size="21" font-weight="bold">Jarvis cognitive runtime</text>
-  <text x="400" y="65" fill="#ffffff" font-size="15">OTP supervision   &#183;   Event distribution   &#183;   Authority checks</text>
-  <rect x="10" y="304" width="780" height="74" rx="12" fill="#e1d6ff"/>
-  <text x="400" y="335" fill="#291954" font-size="21" font-weight="bold">Shared evidence and knowledge</text>
-  <text x="400" y="359" fill="#291954" font-size="15">SQLite   &#183;   Semantic memory   &#183;   Inference   &#183;   Host adapters</text>
-  <rect x="16" y="106" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <rect x="1" y="1" width="798" height="386" rx="20" fill="#e5e5de" stroke="#aaa99f"/>
+  <path d="M106 84v220 M302 84v220 M498 84v220 M694 84v220" stroke="#a18d69" stroke-width="2"/>
+  <rect x="10" y="10" width="780" height="74" rx="12" fill="#252b2a"/>
+  <text x="400" y="41" fill="#f8f7f2" font-size="21" font-weight="bold">Jarvis cognitive runtime</text>
+  <text x="400" y="65" fill="#f8f7f2" font-size="15">OTP supervision   &#183;   Event distribution   &#183;   Authority checks</text>
+  <rect x="10" y="304" width="780" height="74" rx="12" fill="#d8d8cf"/>
+  <text x="400" y="335" fill="#242928" font-size="21" font-weight="bold">Shared evidence and knowledge</text>
+  <text x="400" y="359" fill="#242928" font-size="15">SQLite   &#183;   Semantic memory   &#183;   Inference   &#183;   Host adapters</text>
+  <rect x="16" y="106" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="106" y="141" font-size="17" font-weight="bold">Observation</text>
-  <text x="106" y="163" font-size="13" fill="#51446c">Watch approved sources</text>
-  <rect x="212" y="106" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="106" y="163" font-size="13" fill="#505753">Watch approved sources</text>
+  <rect x="212" y="106" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="302" y="141" font-size="17" font-weight="bold">Attention</text>
-  <text x="302" y="163" font-size="13" fill="#51446c">Flag meaningful changes</text>
-  <rect x="408" y="106" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="302" y="163" font-size="13" fill="#505753">Flag meaningful changes</text>
+  <rect x="408" y="106" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="498" y="141" font-size="17" font-weight="bold">Interpretation</text>
-  <text x="498" y="163" font-size="13" fill="#51446c">Explain what changed</text>
-  <rect x="604" y="106" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="498" y="163" font-size="13" fill="#505753">Explain what changed</text>
+  <rect x="604" y="106" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="694" y="141" font-size="17" font-weight="bold">Working memory</text>
-  <text x="694" y="163" font-size="13" fill="#51446c">Track current context</text>
-  <rect x="16" y="202" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="694" y="163" font-size="13" fill="#505753">Track current context</text>
+  <rect x="16" y="202" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="106" y="237" font-size="17" font-weight="bold">Consolidation</text>
-  <text x="106" y="259" font-size="13" fill="#51446c">Select what to retain</text>
-  <rect x="212" y="202" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="106" y="259" font-size="13" fill="#505753">Select what to retain</text>
+  <rect x="212" y="202" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="302" y="237" font-size="17" font-weight="bold">Recall</text>
-  <text x="302" y="259" font-size="13" fill="#51446c">Find relevant history</text>
-  <rect x="408" y="202" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="302" y="259" font-size="13" fill="#505753">Find relevant history</text>
+  <rect x="408" y="202" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="498" y="237" font-size="17" font-weight="bold">Reflection</text>
-  <text x="498" y="259" font-size="13" fill="#51446c">Connect discoveries</text>
-  <rect x="604" y="202" width="180" height="80" rx="10" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="498" y="259" font-size="13" fill="#505753">Connect discoveries</text>
+  <rect x="604" y="202" width="180" height="80" rx="10" fill="#f8f7f2" stroke="#aaa99f"/>
   <text x="694" y="237" font-size="17" font-weight="bold">Assistance</text>
-  <text x="694" y="259" font-size="13" fill="#51446c">Suggest next steps</text>
+  <text x="694" y="259" font-size="13" fill="#505753">Suggest next steps</text>
 </svg>
