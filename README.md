@@ -10,6 +10,34 @@
 
 A platform-independent cognitive runtime for Elixir applications. Jarvis keeps deterministic orchestration, world state and policy at its center, with local and cloud inference as optional cognitive services.
 
+## Long-term vision
+
+The goal is to help you pick up a project months later and understand what you tried, why you made a decision, and which questions remain open. Jarvis should connect new discoveries to that earlier work and let you inspect the evidence behind each connection.
+
+<p align="center">
+  <img src="apps/jarvis/assets/world-model.svg" width="480" alt="Proposed personal world model linking goals, projects, people, resources, decisions, discoveries, and open questions over time." /><br />
+  <em>Design goal for the personal world model. See <a href="docs/WORLD_MODEL_STATUS.md">current implementation status</a> for what works today.</em>
+</p>
+
+## Target cognitive architecture
+
+The proposed runtime would let cooperating Elixir processes work at different speeds. Attention could flag a meaningful change immediately, while reflection could revisit it later in light of new evidence. A single runtime would own durable state and enforce permissions across those processes.
+
+<p align="center">
+  <img src="apps/jarvis/assets/cognitive-runtime.svg" width="800" alt="Proposed OTP runtime for observation, attention, interpretation, working memory, consolidation, recall, reflection and assistance. These functions share evidence, storage and inference under common authority controls." /><br />
+  <em>Intended architecture. The division of responsibilities is a design goal still to be validated.</em>
+</p>
+
+### Design principles
+
+- **Continuity** — Preserve the reasoning behind decisions so you can resume work months later.
+- **Evidence** — Let you trace conclusions back to original observations.
+- **Selective intelligence** — Use deterministic rules where they suffice and reserve costly inference for work that benefits from it.
+- **Privacy** — Give you separate control over what Jarvis may observe, interpret, retain and disclose.
+- **Learning** — Use corrections, discoveries and failed experiments to guide future assistance.
+
+## Repository guide
+
 This repository uses a poncho layout: one public Mix library and reusable source components.
 
 - [Jarvis library](apps/jarvis/README.md) — API, quick start and architecture.
