@@ -34,7 +34,7 @@ of scope for this portable series.
 - WM-16 host gates passed; delivery environment has no BEAM.
   Preserve all four dependency locks and the existing local-only boundary.
 - User owns commits, overlays and actual host execution. Root is
-  `~/p/g/n/jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
+  `../jarvis`, private scratch `/tmp/jarvis`. Actual host is WSL2,
   Elixir 1.20.5 / OTP 29, Mix 1.20.5, Git 2.53.0. Preserve the `~> 1.18`
   package requirement, existing root Blitz tasks, poncho source layout,
   and dependency locks. No publishing or Windows changes in this pass.
