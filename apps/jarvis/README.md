@@ -380,23 +380,6 @@ edit with `prepare_edit/5`, and run a specific revision with
   records; pausing is required before clearing history or forgetting a project.
 - No model can produce a consent grant. Same-VM callers remain trusted code.
 
-## Packaging and handoff
-
-From the repository root, use `elixir scripts/stage_hex.exs` to create a fresh,
-self-contained package tree. Fetch dependencies and run tests there before
-publishing. The staged package includes all core sources and the host example;
-Weld verifies the package. Do not publish directly from the sibling-source
-checkout.
-
-The [engineering handoff](https://github.com/nshkrdotcom/jarvis/blob/main/docs/HANDOFF.md)
-contains the full host boundary, API, persistence, route qualification and
-acceptance requirements. The source tree is an implementation candidate, not a
-claim of an installed Windows desktop product or completed release verification.
-
-## License
-
-MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
-
 ### Coarse host activity stream
 
 `Jarvis.Host.Stream.open/3`, `sample/2`, and `close/1` adapt an explicitly
@@ -435,3 +418,20 @@ transport failure, local pause or revocation. Retain only the latest cache.
 and confirm that preview separately. This adapter starts no process and
 never dispatches reads or persists display data. See the host handoff for
 native lifecycle responsibilities.
+
+## Packaging and handoff
+
+From the repository root, use `elixir scripts/stage_hex.exs` to create a fresh,
+self-contained package tree. Fetch dependencies and run tests there before
+publishing. The staged package includes all core sources and the host example;
+Weld verifies the package. Do not publish directly from the sibling-source
+checkout.
+
+The [engineering handoff](https://github.com/nshkrdotcom/jarvis/blob/main/docs/HANDOFF.md)
+contains the full host boundary, API, persistence, route qualification and
+acceptance requirements. The source tree is an implementation candidate, not a
+claim of an installed Windows desktop product or completed release verification.
+
+## License
+
+MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
