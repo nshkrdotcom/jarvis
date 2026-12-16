@@ -10,85 +10,22 @@
 
 # Jarvis
 
-**A host-embedded, platform-independent cognitive runtime for Elixir.**
+Embed Jarvis in an Elixir application to track project changes, resume tasks and keep the evidence behind a briefing. Your application authenticates users, resolves paths and presents decisions for review. Jarvis checks each request against the permissions you supply. A model can suggest an action. Only the host can authorize it.
 
-Jarvis owns deterministic orchestration, structured project state, private
-memory, capability policy and durable operations. Language models are optional
-cognitive coprocessors. They return commentary and typed drafts, never authority.
+Choose the interface that matches your storage needs.
 
-The world model also maintains material project changes and optional automatic
-local interpretation. Explicit user goals, tasks and unresolved questions can
-be retained; selected task context is frozen into subsequent activity
-intervals without claiming actual work. User corrections supersede prior
-model commentary. Use `Jarvis.intent/2`, `create_goal/4`, `create_task/4,5`,
-`select_task/3`, `revise_task/5`, `create_question/4,5`, `revise_question/5`
-and `correct_interpretation/4`. The host owns authorization and presentation.
+- **Standalone runtime.** Pass a keyword list to `Jarvis.start_link/1`. [Start an instance](#embed-an-instance), connect a source, then [observe and recall](#observe-and-recall). The examples below use this interface.
+- **Paired journal.** Pass a profile map with an `:owner` to start `Jarvis.ProfileGate`. Menu Nook supplies the private profile, host identity and native session. The journal has its own database and admission protocol.
 
-Host-enrolled resource versions and reviewed excerpts can now contribute
-semantic evidence. Use `enroll_resource/6`, `observe_resource/4`, `resources/2`,
-`prepare_resource_read/4` and `confirm/3`; the trusted host implements
-`c:Jarvis.Host.Executor.read_resource/5`. Jarvis never resolves paths or chooses
-an arbitrary file. Excerpts are bounded, tied to a reviewed revision and
-interpreted on the same local route. Model questions remain tentative; use
-`revise_model_question/5` for explicit user resolution or deferral. See the
-repository world-model guide for the precise contract and qualification status.
+## Journal integration
 
-Report an enrolled current resource on an active serialized host binding
-with `Jarvis.Host.Stream.resource/3`; repeated reports refresh freshness,
-not history. Resource observations and superseded revision metadata are
-bounded and retain explicit task associations. Use `prepare_question_read/5`
-for a host-selected reviewed read bound to an exact unresolved question;
-acquired evidence is candidate support, not an answer. Omit the operation ID
-with `prepare_resource_read/3` to allocate a durable never-reused ID and
-bounded terminal read retention. Use `history/4,5` for bounded time-range
-queries and deterministic consolidation of retained evidence.
-Omit the ID with `Jarvis.prepare_world_scan/2` to share the managed read-only
-retention policy. `Jarvis.activity_coverage/4` clips retained closed intervals
-to a time range and merges overlaps, excluding interrupted boundaries from
-totals; this measures observed interval envelopes, not actual work. Older
-unpinned managed receipts expire; caller-assigned identities are preserved.
+The host registers with `register_host/5` and delegates a specific stream with `delegate_source/5`. Its reader opens the source, reserves a page and starts the read with `open_source/2`, `reserve_page/3` and `begin_read/2`. For retained evidence, `admit/6` binds the page to its sequence and cursor transition. Live observations use `observe_live/4`.
 
-Request an explicitly bounded historical synthesis with
-`Jarvis.request_history_summary/4` on the configured local structured route.
-Read its durable result with `Jarvis.history_summary/3`, or list recent
-syntheses with `Jarvis.history_summaries/2,3`. It compares at most six
-selected retained records; the summary must cite at least two distinct
-records. The latest accepted, uncorrected synthesis participates in local
-world briefing, with an optional older distinct window adding cited evidence.
-`world_model/3` exposes these in `continuity_summaries`. Each remains model
-commentary, not an assertion, complete history or authorization. Underlying
-evidence expiry or deletion invalidates dependent summaries and questions.
-`question_groups` groups identical untouched open model questions for display
-only, never for shared answers or approvals. Briefing includes a question
-only with its complete retained support within its optional context budget.
-See the world-model guide for limits.
-
-For optional periodic synthesis, configure a local background route, then use
-`Jarvis.configure_history_schedule/4` with expected revision `0` and fields
-`%{"interval_ms" => 60_000, "lookback_ms" => 600_000}`. Inspect the current
-revision, next due time and last evaluation with `Jarvis.history_schedule/2`.
-Pass the current revision and `nil` to disable. This is separately opt-in per
-project, survives restart, and only runs on the explicitly selected matching
-route/model. Missed periods coalesce; unchanged evidence does not trigger
-repeat inference. Pause or route change suspends scheduling; clearing history
-or forgetting the project removes the schedule. No automatic resource reads.
-
-A trusted host can review an explicitly selected PNG descriptor using
-`Jarvis.prepare_visual_selection/5`, `Jarvis.confirm_visual_selection/4` and
-`Jarvis.discard_visual_selection/3`. The descriptor includes a SHA-256 digest,
-bounded dimensions and byte count, not pixels or a path. Review is volatile,
-source/task/resource-bound, single-use and expiring. The receipt is inert
-(`dispatchable: false`): no capture, image transport, inference or storage.
-Inference 0.6.0 does not carry image parts. Actual visual ingestion is not
-available; the synthetic Ollixir probe in the repository is qualification only.
-
-The first vertical slice is project briefing and resumption: pin a registered
-project, observe coarse activity, retrieve branch and working-tree counts, save a
-checkpoint, schedule a reminder, and request a local-model briefing. A reviewed
-linear recipe can compose these actions. The Windows UI and native bridge belong
-to Menu Nook, not to this library.
+Use `current_work/2` and `timeline/3` to inspect a scope. `resume_task/5` accepts both an admission cut and a time limit so a later discovery need not appear in an earlier review. `correct_task/5` checks the expected revision. See the [profile tests](https://github.com/nshkrdotcom/jarvis/blob/main/apps/jarvis/test/profile_gate_test.exs) for host setup and failure cases.
 
 ## Architecture
+
+The standalone runtime has one state owner per profile.
 
 ```text
 Trusted host (e.g. NookDesktop)
@@ -117,25 +54,21 @@ Trusted host (e.g. NookDesktop)
 
 The root-level `core/` components compile into one `:jarvis` Mix application.
 They are not separately published OTP apps. No Phoenix, Windows SDK, or native
-wire protocol is part of Jarvis. `inference` is pinned to 0.6.0; the optional
-SQLite adapter uses Exqlite 0.40.0. Provider SDKs are installed by the consuming
+wire protocol is part of Jarvis. `inference` is pinned to 0.6.2. The
+SQLite adapter uses Exqlite 0.44.0. Provider SDKs are installed by the consuming
 host. There is no automatic profile, network listener, or model server startup.
 
 ## Development
 
-Target: Elixir 1.18+ / OTP 27+. From the repository root:
+Use Elixir 1.18+ and OTP 27+. From the repository root, run the workspace aliases.
 
 ```sh
-cd apps/jarvis
-mix deps.get
+mix setup --locked
 mix format
-mix compile --warnings-as-errors
-mix test
-iex -S mix
+mix quality --release
 ```
 
-Blitz and Weld remain workspace/packaging tools. The root `mix.exs` is the
-maintainer project, not the runtime. To consume a full checkout:
+For an interactive shell, run `iex -S mix` from `apps/jarvis`. Blitz runs workspace checks and Weld verifies the staged package. To use a local checkout in another application, add this dependency.
 
 ```elixir
 {:jarvis, path: "../jarvis/apps/jarvis"}
@@ -159,7 +92,7 @@ children = [
 ```
 
 `private_profile_db_path` is an absolute host-selected path outside the source
-checkout. The consuming app declares `{:exqlite, "0.40.0"}` to enable SQLite.
+checkout. Jarvis already declares Exqlite as a dependency.
 The default `Jarvis.Store.Memory` is intentionally volatile, useful for tests.
 If the selected store cannot load or commit, do not silently fall back to memory.
 
@@ -247,6 +180,77 @@ transient commentary with selected evidence references; neither text
 nor a hypothesis is authoritative. It refuses cloud routes, even for preview.
 The host must configure the route before starting Jarvis. See the repository's
 `docs/WORLD_MODEL.md` for complete schema, policy and qualification details.
+
+### Goals, tasks and corrections
+
+The runtime tracks project changes and can request local interpretations. Explicit user goals, tasks and unresolved questions can
+be retained; selected task context is frozen into subsequent activity
+intervals without claiming actual work. User corrections supersede prior
+model commentary. Use `Jarvis.intent/2`, `create_goal/4`, `create_task/4,5`,
+`select_task/3`, `revise_task/5`, `create_question/4,5`, `revise_question/5`
+and `correct_interpretation/4`. The host owns authorization and presentation.
+
+### Resource revisions and reviewed reads
+
+A host can register a resource and request an excerpt from a particular revision. Use `enroll_resource/6`, `observe_resource/4`, `resources/2`,
+`prepare_resource_read/4` and `confirm/3`; the trusted host implements
+`c:Jarvis.Host.Executor.read_resource/5`. Jarvis never resolves paths or chooses
+an arbitrary file. Excerpts are bounded, tied to a reviewed revision and
+interpreted on the same local route. Model questions remain tentative; use
+`revise_model_question/5` for explicit user resolution or deferral. See the
+repository world-model guide for the precise contract and qualification status.
+
+Report an enrolled current resource on an active serialized host binding
+with `Jarvis.Host.Stream.resource/3`; repeated reports refresh freshness,
+not history. Resource observations and superseded revision metadata are
+bounded and retain explicit task associations. Use `prepare_question_read/5`
+for a host-selected reviewed read bound to an exact unresolved question;
+acquired evidence is candidate support, not an answer. Omit the operation ID
+with `prepare_resource_read/3` to allocate a durable never-reused ID and
+bounded terminal read retention. Use `history/4,5` for bounded time-range
+queries and deterministic consolidation of retained evidence.
+Omit the ID with `Jarvis.prepare_world_scan/2` to share the managed read-only
+retention policy. `Jarvis.activity_coverage/4` clips retained closed intervals
+to a time range and merges overlaps, excluding interrupted boundaries from
+totals; this measures observed interval envelopes, not actual work. Older
+unpinned managed receipts expire; caller-assigned identities are preserved.
+
+### Historical summaries
+
+Request an explicitly bounded historical synthesis with
+`Jarvis.request_history_summary/4` on the configured local structured route.
+Read its durable result with `Jarvis.history_summary/3`, or list recent
+syntheses with `Jarvis.history_summaries/2,3`. It compares at most six
+selected retained records; the summary must cite at least two distinct
+records. The latest accepted, uncorrected synthesis participates in local
+world briefing, with an optional older distinct window adding cited evidence.
+`world_model/3` exposes these in `continuity_summaries`. Each remains model
+commentary, not an assertion, complete history or authorization. Underlying
+evidence expiry or deletion invalidates dependent summaries and questions.
+`question_groups` groups identical untouched open model questions for display
+only, never for shared answers or approvals. Briefing includes a question
+only with its complete retained support within its optional context budget.
+See the world-model guide for limits.
+
+For optional periodic synthesis, configure a local background route, then use
+`Jarvis.configure_history_schedule/4` with expected revision `0` and fields
+`%{"interval_ms" => 60_000, "lookback_ms" => 600_000}`. Inspect the current
+revision, next due time and last evaluation with `Jarvis.history_schedule/2`.
+Pass the current revision and `nil` to disable. This is separately opt-in per
+project, survives restart, and only runs on the explicitly selected matching
+route/model. Missed periods coalesce; unchanged evidence does not trigger
+repeat inference. Pause or route change suspends scheduling; clearing history
+or forgetting the project removes the schedule. No automatic resource reads.
+
+### Visual review limits
+
+A trusted host can review an explicitly selected PNG descriptor using
+`Jarvis.prepare_visual_selection/5`, `Jarvis.confirm_visual_selection/4` and
+`Jarvis.discard_visual_selection/3`. The descriptor includes a SHA-256 digest,
+bounded dimensions and byte count, not pixels or a path. Review is volatile,
+source/task/resource-bound, single-use and expiring. The receipt is inert
+(`dispatchable: false`): no capture, image transport, inference or storage.
+Jarvis does not ingest images. The synthetic Ollixir probe in the repository is qualification only.
 
 ## Task planning and purposeful acquisition
 
@@ -421,7 +425,7 @@ native lifecycle responsibilities.
 
 ## Packaging and handoff
 
-From the repository root, use `elixir scripts/stage_hex.exs` to create a fresh,
+From the repository root, use `elixir scripts/stage_hex.exs <fresh-directory>` to create a fresh,
 self-contained package tree. Fetch dependencies and run tests there before
 publishing. The staged package includes all core sources and the host example;
 Weld verifies the package. Do not publish directly from the sibling-source
@@ -434,4 +438,4 @@ claim of an installed Windows desktop product or completed release verification.
 
 ## License
 
-MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
+MIT - Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).

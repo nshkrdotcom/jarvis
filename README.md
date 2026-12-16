@@ -8,7 +8,19 @@
 
 # Jarvis
 
-A platform-independent cognitive runtime for Elixir applications. Jarvis keeps deterministic orchestration, world state and policy at its center, with local and cloud inference as optional cognitive services.
+Jarvis is an Elixir library for keeping a record of work across sessions. A host can ask what changed, which observations support a conclusion and where a task left off. The host controls access to files and devices. Jarvis records evidence, checks permissions and keeps model interpretations separate from user corrections.
+
+Start with the [library guide](apps/jarvis/README.md) to embed Jarvis or see [developer checks](#developer-checks) to work on this repository.
+
+## How hosts use Jarvis
+
+| Host | What it records | Where to start |
+| --- | --- | --- |
+| Paired Menu Nook desktop | A private journal of authorized streams, gaps, task revisions and supporting evidence | [Desktop guide](https://github.com/nshkrdotcom/menu-nook/tree/main/examples/desktop) |
+| Standalone Elixir application | Project observations, checkpoints, reminders and reviewed operations | [Embed an instance](apps/jarvis/README.md#embed-an-instance) |
+| Standalone host with checkout access | Git revisions, working changes and verification receipts | [Work memory](#longitudinal-work-memory-and-assistance) |
+
+The desktop journal and standalone checkout store use different formats. Keep their profiles separate. Loading the library starts no profile, listener or model server.
 
 ## Long-term vision
 
@@ -38,19 +50,79 @@ The proposed runtime would let cooperating Elixir processes work at different sp
 
 ## Repository guide
 
-This repository uses a poncho layout: one public Mix library and reusable source components.
+The root Mix project runs workspace checks. [apps/jarvis](apps/jarvis) compiles four source components into one package.
 
-- [Jarvis library](apps/jarvis/README.md) — API, quick start and architecture.
-- [World-model architecture and operating loop](docs/WORLD_MODEL.md) — continuous maintenance, local interpretation, explicit task context, reviewed question-driven acquisition, active resources, bounded revision history, task readiness, deliberate acquisition drafts, managed scan retention, clipped interval coverage, evidence-bound historical synthesis, opt-in periodic synthesis, distinct-window recall, presentation-only question grouping, provenance-aware task resumption, task-scoped question assistance, guarded advisory task steps and the inert selected visual boundary.
-- [Living world-model status / next handoff](docs/WORLD_MODEL_STATUS.md) — scope coverage, actual evidence, pending work and iteration protocol.
-- [Qualification and build status](docs/QUALIFICATION.md) — source verification and outstanding runtime checks.
-- [Architecture and host integration handoff](docs/HANDOFF.md) — implementation status, boundaries and the path to Menu Nook integration.
+- [Contracts](core/jarvis_contracts) define the observations and receipts a host can submit.
+- [Core](core/jarvis_core) applies policy and derives project history.
+- [Runtime](core/jarvis_runtime) manages profile ownership, storage and workers.
+- [Cognition](core/jarvis_cognition) prepares model requests and checks replies.
+
+Read the [world model guide](docs/WORLD_MODEL.md) for task planning, resource revisions, reviewed reads, coverage and historical summaries. The [implementation notes](docs/WORLD_MODEL_STATUS.md) track open work. The [host handoff](docs/HANDOFF.md) covers integration, and [qualification](docs/QUALIFICATION.md) describes separate live tests, including the local Hindsight trial.
 
 Portable hosts can poll `Jarvis.host_frame/2-3` for an atomic scoped world
 view and cache lifecycle. `Jarvis.Host.Presentation` provides a leased,
 PID-bound cache and exact-frame saved-read review. See the host handoff
-for clear-on-revocation rules;
-this does not implement the separate native application.
+for when the host must clear the cache on revocation.
+
+## Longitudinal work memory and assistance
+
+### Independent checkout source
+
+A trusted local host can configure the optional `checkout_source: "checkout"`
+binding and authorize a list of enrolled projects with `configure_checkout/2`.
+The runtime associates the binding with its configuring process. The host
+submits ordered `checkout_commit`, `project_status` and `work_sample` evidence
+without constructing synthetic desktop activity. `checkout_frontier/2` reports
+the committed revision admitted durably with its evidence. The runtime queues
+meaningful checkout evidence for its selected background route and recovers
+eligible pending evidence on subsequent authorized operation. Legacy hosts
+that do not configure this source keep their existing activity behavior.
+
+Jarvis maintains a private, evidence-linked history of authorized software
+work. One runtime owns the durable revision, checkout authority, work
+acquisition, investigation receipts, model workers and retained conclusions.
+A cooperating host can supply verified checkout identity, a changed-resource
+manifest, separate staged/unstaged observations, committed pages and executed
+verification receipts. No synthetic activity, idle interval, pin or editor
+selection is needed for checkout learning.
+
+The independent forward frontier is complemented by a restart-safe reverse
+cursor and repair of incomplete retained pages. Missing paths, withheld text,
+rewritten history and explicit forgetting are different states. A bounded
+investigation follows clipped evidence back to its exact authorized resource;
+immutable commits or digest-revalidated working evidence are required. It
+never accepts model-generated commands or paths.
+
+The standalone checkout store creates archive-v3 and requires that exact
+format on reopen. Earlier formats are refused without rewriting the file.
+The paired Desktop journal has its own schema and admission protocol.
+Retained originals are indexed independently of interpretations.
+Exact frozen references are rehydrated on read. Complete,
+settled historical groups move out of the bounded live ledger without losing
+original IDs, records or ordering. Current and unresolved work remains hot.
+Explicit forgetting removes both hot and cold records and prevents replay of
+forgotten history. Older binaries must not open an archive-v3 profile.
+
+The trusted local host API includes `Jarvis.memory_page/3`,
+`Jarvis.work_evidence/3`, `Jarvis.work_threads/2`, `Jarvis.ask_work/3`,
+`Jarvis.work_answer/3`, and `Jarvis.correct_work/4`, alongside the indexed
+`Jarvis.history/5` API. Questions use bounded retained originals and the
+configured local structured-output route. Answers cite actual originals,
+including historical observations and user corrections, and distinguish
+executed verification from inferred code behavior. A revoked scope or pause
+invalidates access and pending answers. A standalone host can present questions,
+answers, original evidence, corrections, resource timelines, and unresolved
+investigation receipts.
+
+See [Work memory](docs/WORK_MEMORY.md) for authority, storage limits and Windows qualification. A retained answer establishes what the model returned. Check the cited originals before relying on it.
+
+## Paired desktop interpretation experiment
+
+Activity Lab asks a narrower question. What can an observer conclude about a particular action from the events around it? A click may show an attempt. A matching response can provide evidence of the outcome.
+
+Menu Nook supplies the timeline. `Jarvis.Core.ActivityLab` keeps measured and fictional events distinct, selects a bounded interval and checks each proposed claim against eligible citations. Missing coverage limits what the model can conclude. `Jarvis.Cognition.interpret_lab/3` checks the configured local Ollixir model and context budget before requesting a reply.
+
+The experiment shares the profile's model capacity. It does not publish results to durable tasks or Hindsight. Menu Nook manages replay storage separately. See the [paired experiment](https://github.com/nshkrdotcom/menu-nook#paired-activity-lab-experiment) for capture and retention details. Live Windows and model checks require the exact revision in Menu Nook's `jarvis-pair.json`.
 
 ## Developer checks
 
@@ -85,79 +157,6 @@ elixir scripts/stage_hex.exs "$stage_dir"
 )
 ```
 
-### Independent checkout source
-
-A trusted local host can configure the optional `checkout_source: "checkout"`
-binding and authorize a list of enrolled projects with `configure_checkout/2`.
-The runtime associates the binding with its configuring process. The host
-submits ordered `checkout_commit`, `project_status` and `work_sample` evidence
-without constructing synthetic desktop activity. `checkout_frontier/2` reports
-the committed revision admitted durably with its evidence. The runtime queues
-meaningful checkout evidence for its selected background route and recovers
-eligible pending evidence on subsequent authorized operation. Legacy hosts
-that do not configure this source keep their existing activity behavior.
-
-## Longitudinal work memory and assistance
-
-Jarvis maintains a private, evidence-linked history of authorized software
-work. One runtime owns the durable revision, checkout authority, work
-acquisition, investigation receipts, model workers and retained conclusions.
-A cooperating host can supply verified checkout identity, a changed-resource
-manifest, separate staged/unstaged observations, committed pages and executed
-verification receipts. No synthetic activity, idle interval, pin or editor
-selection is needed for checkout learning.
-
-The independent forward frontier is complemented by a restart-safe reverse
-cursor and repair of incomplete retained pages. Missing paths, withheld text,
-rewritten history and explicit forgetting are different states. A bounded
-investigation follows clipped evidence back to its exact authorized resource;
-immutable commits or digest-revalidated working evidence are required. It
-never accepts model-generated commands or paths.
-
-The standalone checkout store creates archive-v3 and requires that exact
-format on reopen. Earlier formats are refused without rewriting the file.
-The paired Desktop journal has its own schema and admission protocol.
-Retained originals are indexed independently of interpretations.
-Exact frozen references are rehydrated on read. Complete,
-settled historical groups move out of the bounded live ledger without losing
-original IDs, records or ordering. Current and unresolved work remains hot.
-Explicit forgetting removes both hot and cold records and prevents replay of
-forgotten history. Older binaries must not open an archive-v3 profile.
-
-The trusted local host API includes `Jarvis.memory_page/3`,
-`Jarvis.work_evidence/3`, `Jarvis.work_threads/2`, `Jarvis.ask_work/3`,
-`Jarvis.work_answer/3`, and `Jarvis.correct_work/4`, alongside the indexed
-`Jarvis.history/5` API. Questions use bounded retained originals and the
-configured local structured-output route. Answers cite actual originals,
-including historical observations and user corrections, and distinguish
-executed verification from inferred code behavior. A revoked scope or pause
-invalidates access and pending answers. The product host presents questions,
-answers, original evidence, corrections, resource timelines, and unresolved
-investigation receipts.
-
-See [Work memory](docs/WORK_MEMORY.md) for authority, persistence, retrieval,
-limits and the integrated Windows qualification. This consolidated source
-adds the full connected product path; actual runtime, model and Windows gates
-must be established by the qualification run, not inferred from source.
-
----
-
-## Paired desktop interpretation experiment
-
-Source implementation for the active Activity Lab experiment is supplied in this
-working tree, not yet qualified. `Jarvis.Core.ActivityLab` reduces committed
-mouse motion, freezes bounded evidence and independently checks structured
-proposals. `Jarvis.Cognition.interpret_lab/3` uses the configured pinned local
-Ollixir route, checks its identity and advertised context ceiling, reserves the
-response budget, and rejects unsupported or disclosure-bearing results. The
-profile gate shares model capacity and the existing transient execution fence;
-experimental requests are volatile and have no durable task or Hindsight output.
-No actual keyboard feed is connected. The measured and fictional timelines have
-independent identities. See Menu Nook's paired Activity Lab and the implementation
-docset (0750–0753). Live Windows, model, privacy and quality qualification remains
-open; update the Menu Nook pair pin to this exact committed revision before the
-paired build.
-
 ## License
 
-MIT — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
+MIT - Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).

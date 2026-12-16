@@ -1,25 +1,27 @@
 # jarvis_core
 
-Deterministic, platform-neutral reducers and policies. `World` owns source
-sessions, pins and observed-focus intervals. `Ledger` owns JSON-safe durable
-records, atomic logical transitions, idempotency and restart recovery.
-`Workflow` validates bounded linear recipes and resolves stable project
-references before authorization. No clock reads, IO, provider SDKs, OS APIs,
-processes or implicit execution authority. All time and input are explicit.
+This component computes state from explicit inputs. Callers supply the clock, observations and prior state. These functions run without processes, file access, provider SDKs or operating system calls. The [Jarvis library](../../apps/jarvis) compiles them into the same application as the runtime.
 
-Compiled into `apps/jarvis`; not an independently published application.
+## Timeline evidence
+
+`SourceItem` checks source representations and rules. `ActivityLab` reduces experimental timelines into bounded evidence packets. It tracks gaps and checks whether the cited observations support each proposed claim. The [lab tests](../../apps/jarvis/test/activity_lab_test.exs) cover the distinction between an attempt and a recorded result.
+
+## Standalone projects
+
+`World` tracks source sessions, pins and observed focus. `Ledger` applies atomic changes to JSON-safe records and handles repeat submissions and restart recovery. `Workflow` validates bounded linear recipes and resolves project references before authorization.
+
+### Reading the world model
 
 `WorldModel` builds a bounded read-side graph from the committed ledger and
 live source reducer. Its `Evidence`, `Graph`, `Temporal`, `Query`, `Context`,
 `Interpretation` and `Assistance` modules own pure evidence identities, temporal
-views, local context compilation and inert candidates. No new writer or model
-fact admission path is introduced.
+views, local context compilation and inert candidates. Reading the graph leaves the ledger unchanged.
 
 `WorldModel.Knowledge` owns bounded material scan history, frozen evidence
 contexts, retained interpretation records and their recovery/retention rules.
 `WorldModel.Interpretation` validates schema and citations; model prose remains
 separate from deterministic assertions. Scan questions are derived from
-committed evidence and reviewed operation metadata. All domain logic is pure.
+committed evidence and reviewed operation metadata.
 
 `WorldModel.Intent` reduces bounded user-established goals, tasks, questions
 and corrections; selected context is frozen into observed episodes by the
@@ -32,3 +34,7 @@ user answer revisions. Neither resolves paths, calls a model, or executes IO.
 `ResourceHistory`, `Acquisition` and `History` add bounded material metadata,
 question-bound read evidence and deterministic retained-window consolidation.
 Managed read serials and retention live in the existing ledger.
+
+## License
+
+MIT - Copyright (c) 2026 nshkrdotcom. See [LICENSE](../../LICENSE).
