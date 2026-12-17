@@ -36,17 +36,12 @@ defmodule Jarvis.Journal.Retention do
     end)
   end
 
-  # Legacy classes keep their admitted holding periods. Only the old schema
-  # permits a non-null deadline. New profile classes never sample a clock.
-  def record(p, scope, id, recorded_us) do
-    {class, _, _} = policy(p.representation)
-    [[rev, ttl, cap, used]] = query(p.db, "retention_capacity", [scope, class])
+  def record(p, scope, id, _recorded_us) do
+    {class, nil, _} = policy(p.representation)
+    [[rev, nil, cap, used]] = query(p.db, "retention_capacity", [scope, class])
     [[size]] = query(p.db, "artifact_bytes", [scope, id])
     if used + size > cap, do: fail(:capacity)
-    # The admission timestamp is the first eligible recorded time. No expiry
-    # is effected until a separately validated protected clock supplies a cut.
-    expiry = if ttl, do: recorded_us + ttl
-    write(p.db, "retention_record", [scope, id, class, rev, expiry, size])
+    write(p.db, "retention_record", [scope, id, class, rev, nil, size])
   end
 
   # One protected time sample per bounded operation. A later deadline does

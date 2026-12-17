@@ -255,12 +255,8 @@ defmodule Jarvis.Journal.Database do
             # for PRAGMA busy_timeout with this handler. Test actual contention.
             {"PRAGMA integrity_check", [["ok"]]},
             {"PRAGMA foreign_key_check", []},
-            {"SELECT count(*) FROM retention_policy WHERE ttl_us IS NOT NULL AND
-              NOT ((class='editor-snapshots' AND ttl_us=2592000000000)
-              OR (class='native-events' AND ttl_us=604800000000))", [[0]]},
-            {"SELECT count(*) FROM retention_entry e JOIN retention_policy p USING(scope,class)
-              JOIN artifact a ON a.scope=e.scope AND a.id=e.artifact
-              WHERE e.expires_us IS NOT (a.recorded_us + p.ttl_us)", [[0]]},
+            {"SELECT count(*) FROM retention_policy WHERE ttl_us IS NOT NULL", [[0]]},
+            {"SELECT count(*) FROM retention_entry WHERE expires_us IS NOT NULL", [[0]]},
             {"SELECT version FROM schema_migrations ORDER BY version", Enum.map(@versions, &[&1])}
           ] do
         {:ok, %{rows: ^expected}} = Repo.query(sql, [], log: false)
