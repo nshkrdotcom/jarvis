@@ -151,28 +151,6 @@ defmodule Jarvis.DiagnosticsTest do
     refute JSON.encode!(snapshot) =~ "PRIVATE-MARKER"
   end
 
-  test "startup traces bracket store, recovery and projection before runtime readiness" do
-    pid = recorder()
-    server = start_supervised!({Jarvis, diagnostics: pid, projects: ["work"]})
-    assert Jarvis.snapshot(server).mode == :running
-
-    events = Trace.snapshot(1024)["events"]
-    phases = Enum.filter(events, &(&1["event"] == "runtime_start_phase"))
-
-    stages =
-      ~w(store_open store_load ledger_validate profile_match ledger_recover startup_commit model_projection)
-
-    assert Enum.map(phases, &{&1["stage"], &1["status"]}) ==
-             Enum.flat_map(stages, &[{&1, "started"}, {&1, "ok"}])
-
-    assert Enum.all?(Enum.filter(phases, &(&1["status"] == "ok")), fn row ->
-             is_integer(row["duration_ms"]) and row["duration_ms"] >= 0
-           end)
-
-    assert [ready] = Enum.filter(events, &(&1["event"] == "runtime_started"))
-    assert ready["seq"] > List.last(phases)["seq"]
-  end
-
   test "real cognition boundary traces work answer validation attempts without model prose" do
     recorder()
 

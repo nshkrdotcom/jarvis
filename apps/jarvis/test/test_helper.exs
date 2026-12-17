@@ -21,26 +21,10 @@ defmodule Jarvis.TestInference do
   end
 end
 
+
 defmodule Jarvis.TestEvents do
   @moduledoc false
   import ExUnit.Assertions
-
-  def job(server, id) do
-    commit(server, fn ->
-      case Jarvis.job(server, id) do
-        {:ok, %{job: %{"status" => status}}} when status in ~w(pending running) -> :wait
-        {:ok, record} -> {:done, record}
-        error -> flunk("job lookup failed: #{inspect(error)}")
-      end
-    end)
-  end
-
-  def expect_job(server, id, status) do
-    assert %{job: %{"status" => ^status}} = job(server, id)
-    :ok
-  end
-
-  def commit(server, read), do: after_event(server, [:jarvis, :ledger, :committed], read)
 
   # Subscribe before reading so even a transition concurrent with the first
   # read is observable. Events only wake the reader. Assertions use the API.

@@ -306,6 +306,7 @@ defmodule Jarvis.WorkingContextTest do
     refute JSON.encode!(packet.model) =~ "private-"
     refute JSON.encode!(packet.model) =~ "retry"
     answer = %{"retry" => ~w(e1 e2 e3), "queued" => ~w(e3 e4)}
+    assert {:rule, ^answer} = Jarvis.Core.ContinuousWork.plan(packet)
 
     assert {:ok,
             %{

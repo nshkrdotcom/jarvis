@@ -5,7 +5,9 @@ defmodule Jarvis.Core.SourceItem do
   @purposes ~w(capture retain owner_display saved_read index extract interpret project answer)
   @representations %{
     "editor" => ~w(editor.text editor.measured),
-    "desktop" => ~w(desktop.measured desktop.events),
+    "desktop" => ~w(desktop.measured desktop.events desktop.content desktop.visual),
+    "workspace" => ~w(workspace.events),
+    "audio" => ~w(audio.chunks),
     "activitywatch" => ~w(activitywatch.event),
     "bookmark" => ~w(bookmark.record),
     "runner" => ~w(runner.report),
@@ -42,13 +44,13 @@ defmodule Jarvis.Core.SourceItem do
 
   # Export resources are opaque identities scoped to an explicitly enrolled
   # locator. The host resolves them; the identity is not an executable path.
-  @multi_resource ~w(activitywatch.event bookmark.record runner.report archive.text)
+  @multi_resource ~w(activitywatch.event bookmark.record runner.report archive.text workspace.events)
   def resource_id(locator, key) when is_binary(locator) do
     digest = :crypto.hash(:sha256, :erlang.term_to_binary({locator, key}, [:deterministic]))
     locator <> ":" <> Base.encode16(digest, case: :lower)
   end
 
-  @desktop ~w(desktop.measured desktop.events)
+  @desktop ~w(desktop.measured desktop.events desktop.content desktop.visual)
   def resource_allowed?(representation, locator, resource)
       when representation in @desktop and is_binary(locator) and is_binary(resource) do
     case String.split(resource, ":", parts: 2) do
@@ -93,6 +95,10 @@ defmodule Jarvis.Core.SourceItem do
     end
   end
 
+  defp resource_matches?(%{representation: "workspace.events", resource: resource,
+         fields: %{"workspace" => workspace, "resource" => file}}, locator) do
+    workspace == locator and resource == resource_id(locator, file)
+  end
   defp resource_matches?(_, _), do: true
 
   defp valid_time?(%{occurred_us: nil, time_basis: "unknown", uncertainty_us: nil}), do: true
@@ -150,7 +156,7 @@ defmodule Jarvis.Core.SourceItem do
          fields: fields,
          parts: []
        })
-       when rep in ~w(desktop.measured desktop.events),
+       when rep in ~w(desktop.measured desktop.events desktop.content),
        do:
          fields?(
            fields,
@@ -167,7 +173,7 @@ defmodule Jarvis.Core.SourceItem do
          fields: fields,
          parts: []
        })
-       when rep in ~w(desktop.measured desktop.events),
+       when rep in ~w(desktop.measured desktop.events desktop.content),
        do:
          fields?(
            fields,
@@ -181,12 +187,27 @@ defmodule Jarvis.Core.SourceItem do
          )
 
   defp valid_representation?(%{
+         kind: "desktop.text",
+         representation: "desktop.content",
+         fields: fields,
+         parts: parts
+       }),
+       do:
+         fields?(fields, %{
+           "window" => :id,
+           "control" => :id,
+           "mechanism" => {:enum, ~w(uia_name uia_value uia_text)},
+           "protected" => {:enum, [false]},
+           "coverage" => {:enum, ~w(complete partial)}
+         }, %{"target" => :id, "control_type" => :id}) and text_part?(parts, 16_384)
+
+  defp valid_representation?(%{
          kind: "desktop.lifecycle",
          representation: rep,
          fields: fields,
          parts: []
        })
-       when rep in ~w(desktop.measured desktop.events),
+       when rep in ~w(desktop.measured desktop.events desktop.content),
        do:
          fields?(
            fields,
@@ -282,7 +303,7 @@ defmodule Jarvis.Core.SourceItem do
 
   defp valid_representation?(%{
          kind: "desktop.frame",
-         representation: "desktop.events",
+         representation: "desktop.visual",
          fields: fields,
          parts: parts
        }),
@@ -293,10 +314,12 @@ defmodule Jarvis.Core.SourceItem do
              "window" => :id,
              "width" => :positive,
              "height" => :positive,
-             "mechanism" => {:enum, ~w(wgc)}
+             "mechanism" => {:enum, ~w(wgc)},
+             "protected" => {:enum, [false]},
+             "coverage" => {:enum, ~w(complete partial)}
            },
            %{}
-         ) and image_part?(parts)
+         ) and image_part?(parts) and frame_dimensions?(parts, fields)
 
   defp valid_representation?(%{
          kind: "activitywatch.event",
@@ -351,6 +374,41 @@ defmodule Jarvis.Core.SourceItem do
          ) and
            archive_part?(parts, fields["offset"])
 
+  # No command line, environment variables, clipboard, or arbitrary terminal
+  # bytes are part of a guest grant. A reported result is not inferred success.
+  defp valid_representation?(%{
+         kind: "workspace.event", representation: "workspace.events", fields: f, parts: []
+       }) do
+    fields?(f, %{
+      "workspace" => :id, "resource" => :id, "revision" => :id,
+      "operation" => {:enum, ~w(checkout edit save run_start run_result)},
+      "coverage" => {:enum, ~w(complete partial)}
+    }, %{"run" => :id, "outcome" => {:enum, ~w(passed failed cancelled unknown)}}) and
+      case f["operation"] do
+        "run_start" -> Map.has_key?(f, "run") and not Map.has_key?(f, "outcome")
+        "run_result" -> Map.has_key?(f, "run") and Map.has_key?(f, "outcome")
+        _ -> not Map.has_key?(f, "run") and not Map.has_key?(f, "outcome")
+      end
+  end
+
+  # Explicitly enrolled audio only; bounded lossless source chunks. Speech
+  # recognition produces derived text, never a source_text original.
+  defp valid_representation?(%{
+         kind: "audio.chunk", representation: "audio.chunks", fields: f, parts: parts
+       }) do
+    fields?(f, %{"device" => :id, "incarnation" => :id, "first_sample" => :nonnegative,
+      "sample_count" => :positive, "sample_rate" => {:enum, [8000, 16000, 22050, 24000, 44100, 48000, 96000]},
+      "channels" => {:enum, [1, 2]}, "sample_format" => {:enum, ~w(s16le s24le s32le f32le)},
+      "protected" => {:enum, [false]}}, %{}) and f["sample_count"] <= f["sample_rate"] and
+      case parts do
+        [%{key: "audio", media: "audio/pcm", fidelity: "bytes", bytes: b, extent: nil} = p] ->
+          size = %{"s16le" => 2, "s24le" => 3, "s32le" => 4, "f32le" => 4}[f["sample_format"]]
+          map_size(p) == 5 and is_binary(b) and byte_size(b) <= 32_768 and
+            byte_size(b) == f["sample_count"] * f["channels"] * size
+        _ -> false
+      end
+  end
+
   defp valid_representation?(_), do: false
 
   defp text_part?(
@@ -381,6 +439,13 @@ defmodule Jarvis.Core.SourceItem do
            String.valid?(text) and stop == offset + byte_size(text)
 
   defp archive_part?(_, _), do: false
+
+  # A real PNG decoder must additionally check the bounded decoded allocation,
+  # CRCs, full stream and device target. Header agreement alone is not trust.
+  defp frame_dimensions?([%{bytes: <<137, 80, 78, 71, 13, 10, 26, 10,
+       13::32, "IHDR", w::32, h::32, _::binary>>}], %{"width" => w, "height" => h}),
+       do: w in 1..8192 and h in 1..8192 and w * h <= 16_777_216
+  defp frame_dimensions?(_, _), do: false
 
   defp image_part?([
          %{key: "frame", media: "image/png", fidelity: "bytes", bytes: bytes, extent: nil} = p

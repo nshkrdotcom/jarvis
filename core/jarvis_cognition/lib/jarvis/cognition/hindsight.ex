@@ -5,6 +5,27 @@ defmodule Jarvis.Cognition.Hindsight do
   @max 262_144
   @schema_limit 1_048_576
 
+  @doc "Full local Hindsight must be qualified with independent PostgreSQL storage."
+  def production_identity(%{
+        image: image, openapi: openapi, postgres_major: major,
+        pgvector_version: vector, placement: placement, compute: compute
+      } = identity) do
+    if map_size(identity) == 6 and
+         Enum.all?([image, openapi], &(is_binary(&1) and Regex.match?(~r/\A[0-9a-f]{64}\z/, &1))) and
+         is_integer(major) and major >= 15 and is_binary(vector) and
+         Regex.match?(~r/\A[0-9]+\.[0-9]+\.[0-9]+\z/, vector) and
+         placement in [:windows, :wsl] and compute in [:shared, :independent] do
+      {:ok, identity}
+    else
+      {:error, :unqualified_memory}
+    end
+  end
+  def production_identity(_), do: {:error, :unqualified_memory}
+
+  # TODO(sprint): verify image/API/model fingerprints, independent DB/extension,
+  # local-only providers and async capacity/restore using actual deployed service.
+  def qualify_production(_identity, _probe), do: {:error, :unqualified_memory}
+
   def execute(key, config, job) do
     with true <- byte_size(key) in 32..256 and Regex.match?(~r/\A[A-Za-z0-9_.-]+\z/, key),
          request = fn method, path, body ->

@@ -79,8 +79,6 @@ defmodule Jarvis.ProfileGate do
        db_job: nil,
        capacity: capacity,
        memory: Map.get(options, :memory),
-       experiment_route: Map.get(options, :experiment_route),
-       experiment: nil,
        maintenance: false
      }}
   end
@@ -495,74 +493,6 @@ defmodule Jarvis.ProfileGate do
     else
       _ -> deny(s)
     end
-  end
-
-  # Only the registered host session may submit an experiment. The worker
-  # owns the private packet; the gate retains only a bounded reservation.
-  defp dispatch(
-         {:experiment_start, binding, run_id, interval_id, packet, recipient},
-         pid,
-         %{phase: :armed, binding: binding, principals: %{sessions: pid}} = s,
-         t
-       ) do
-    cond do
-      not valid_experiment_input?(recipient, packet) -> deny(s)
-      is_nil(s.experiment_route) -> {:reply, {:error, :model_unavailable}, s}
-      Capacity.status(s.capacity).model_quarantined -> {:reply, {:error, :model_quarantined}, s}
-      experiment_busy?(s) -> {:reply, {:error, :model_busy}, s}
-      not (experiment_id?(run_id) and experiment_id?(interval_id)) -> deny(s)
-      true -> start_experiment(s, binding, run_id, interval_id, packet, recipient, t)
-    end
-  end
-
-  defp dispatch(
-         {:experiment_invalidate, binding, run},
-         pid,
-         %{principals: %{sessions: pid}} = s,
-         _t
-       ) do
-    case s.experiment do
-      %{binding: ^binding, run: ^run} -> {:reply, :ok, put_in(s.experiment.publishable, false)}
-      _ -> {:reply, :ok, s}
-    end
-  end
-
-  defp dispatch({:experiment_permit, binding, id}, pid, s, t) do
-    if experiment_owner?(s, pid, id) and experiment_current?(s, binding, t),
-      do: {:reply, :ok, s},
-      else: deny(s)
-  end
-
-  defp dispatch({:experiment_provider, binding, id, phase}, pid, s, t) do
-    if experiment_owner?(s, pid, id) and
-         (phase in [:returned, :uncertain] or
-            (phase == :issued and experiment_current?(s, binding, t))) do
-      {:reply, Capacity.phase(s.capacity, :model, pid, binding, :experiment, phase), s}
-    else
-      deny(s)
-    end
-  end
-
-  defp dispatch(
-         {:experiment_settle, id, result},
-         pid,
-         %{experiment: %{id: id, pid: pid, settled: false} = e} = s,
-         t
-       ) do
-    disposition = experiment_disposition(s, e, result, t)
-    send(e.recipient, {:activity_lab_result, e.run, id, disposition})
-
-    Diagnostics.emit(:activity_lab, %{
-      component: :gate,
-      stage: :settled,
-      trace: id,
-      run: e.run,
-      duration_ms: t - e.started,
-      status: if(match?({:ok, _}, disposition), do: :accepted, else: :rejected),
-      reason: experiment_reason(disposition)
-    })
-
-    {:reply, :ok, put_in(s.experiment.settled, true)}
   end
 
   defp dispatch({:interpret, stream, handle}, pid, %{phase: :armed} = s, t) do
@@ -1047,142 +977,10 @@ defmodule Jarvis.ProfileGate do
 
   defp native_transition(_, _, s, _), do: deny(close(s))
 
-  defp schedule(s, _, entry, [], _), do: skip_model(s, entry, :not_applicable)
-
-  defp schedule(s, {scope, _, _} = stream, entry, events, t) do
-    case s.grants[stream] do
-      %{interpret: %{route: route, destination: dest, model: model}}
-      when route.destination == dest and route.client.model == model ->
-        gate = self()
-        epoch = elem(s.binding, 1)
-        journal = s.journal
-        handle = entry.handle
-
-        binding = s.binding
-        start = make_ref()
-
-        run = fn ->
-          receive do
-            {:run, ^start} ->
-              interpret(gate, stream, handle, route, events, {scope, epoch}, binding, journal)
-          after
-            1_000 -> :ok
-          end
-        end
-
-        health = Capacity.status(s.capacity)
-
-        if health.model_busy or health.model_quarantined do
-          {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
-        else
-          start_live_worker(s, run, binding, start, entry, t)
-        end
-
-      _ ->
-        skip_model(s, entry, :disabled)
-    end
-  end
-
-  defp start_experiment(s, binding, run_id, id, packet, recipient, t) do
-    gate = self()
-    route = s.experiment_route
-    journal = s.journal
-    start = make_ref()
-
-    run = fn ->
-      Process.flag(:sensitive, true)
-
-      receive do
-        {:run, ^start} ->
-          Diagnostics.with_context(%{trace: id, run: run_id, purpose: :activity_lab}, fn ->
-            experiment_worker(gate, binding, id, packet, route, journal, recipient, run_id)
-          end)
-      after
-        1_000 -> :ok
-      end
-    end
-
-    case Task.Supervisor.start_child(s.tasks, run) do
-      {:ok, worker} ->
-        case Capacity.acquire(s.capacity, :model, worker, binding, :experiment) do
-          :ok ->
-            monitor = Process.monitor(worker)
-            send(worker, {:run, start})
-
-            e = %{
-              pid: worker,
-              monitor: monitor,
-              binding: binding,
-              run: run_id,
-              id: id,
-              recipient: recipient,
-              started: t,
-              deadline: t + 60_000,
-              settled: false,
-              publishable: true
-            }
-
-            {:reply, :ok, %{s | experiment: e}}
-
-          _ ->
-            Process.exit(worker, :shutdown)
-            {:reply, {:error, :model_busy}, s}
-        end
-
-      _ ->
-        {:reply, {:error, :model_busy}, s}
-    end
-  end
-
-  defp experiment_worker(gate, binding, id, packet, route, journal, recipient, run_id) do
-    permit = fn -> GenServer.call(gate, {:experiment_permit, binding, id}) == :ok end
-    capacity = fn phase -> GenServer.call(gate, {:experiment_provider, binding, id, phase}) end
-
-    observer =
-      Jarvis.ModelExecution.transient(
-        journal,
-        "desktop",
-        Evidence.route_fingerprint(route),
-        permit,
-        capacity
-      )
-
-    observe = fn phase ->
-      result = observer.(phase)
-
-      if result == :ok,
-        do:
-          send(
-            recipient,
-            {:activity_lab_phase, run_id, id, phase, System.monotonic_time(:millisecond)}
-          )
-
-      Diagnostics.emit(:activity_lab, %{
-        component: :cognition,
-        stage: phase,
-        status: if(result == :ok, do: :ok, else: :error)
-      })
-
-      result
-    end
-
-    result =
-      if permit.(),
-        do: Jarvis.Cognition.interpret_lab(route, packet, observe),
-        else: {:error, :denied}
-
-    Diagnostics.emit(:activity_lab, %{
-      component: :cognition,
-      stage: :validated,
-      status: if(match?({:ok, _}, result), do: :accepted, else: :rejected),
-      reason:
-        case result do
-          {:error, reason} -> reason
-          _ -> nil
-        end
-    })
-
-    GenServer.call(gate, {:experiment_settle, id, result})
+  defp schedule(s, _, entry, _events, _) do
+    # Volatile views are observations only. Semantic interpretation belongs to
+    # the retained, journal-fenced demand path, including after restart.
+    skip_model(s, entry, :not_applicable)
   end
 
   defp skip_model(s, entry, reason) do
@@ -1361,8 +1159,7 @@ defmodule Jarvis.ProfileGate do
         saved_binding: nil,
         saved_deadline: nil,
         offers: %{},
-        persistence_pending: persist?,
-        experiment: if(s.experiment, do: %{s.experiment | publishable: false}, else: nil)
+        persistence_pending: persist?
     }
 
     s = Enum.reduce(Map.keys(s.leases), s, &drop_stream(&2, &1))
@@ -1413,28 +1210,6 @@ defmodule Jarvis.ProfileGate do
         end
       end)
 
-    s =
-      case s.experiment do
-        %{settled: false, deadline: d} = e when d <= t ->
-          send(e.recipient, {:activity_lab_result, e.run, e.id, {:error, :timeout}})
-
-          Diagnostics.emit(:activity_lab, %{
-            component: :gate,
-            stage: :settled,
-            trace: e.id,
-            run: e.run,
-            status: :timeout
-          })
-
-          # A killed issued worker is quarantined by Capacity. It must not be
-          # concurrently retried while physical execution is uncertain.
-          Process.exit(e.pid, :kill)
-          put_in(s.experiment.settled, true)
-
-        _ ->
-          s
-      end
-
     expired = fn {_, e} -> e.until <= t end
 
     reconcile(%{
@@ -1482,25 +1257,6 @@ defmodule Jarvis.ProfileGate do
     do: {:noreply, transition(s, s |> sweep(now()) |> schedule_wanted() |> drive_persistence())}
 
   def handle_info({:DOWN, _, :process, owner, _}, %{owner: owner} = s), do: {:stop, :shutdown, s}
-
-  def handle_info(
-        {:DOWN, ref, :process, pid, _},
-        %{experiment: %{monitor: ref, pid: pid} = e} = s
-      ) do
-    unless e.settled do
-      send(e.recipient, {:activity_lab_result, e.run, e.id, {:error, :interrupted}})
-
-      Diagnostics.emit(:activity_lab, %{
-        component: :gate,
-        stage: :settled,
-        trace: e.id,
-        run: e.run,
-        status: :interrupted
-      })
-    end
-
-    {:noreply, transition(s, %{s | experiment: nil})}
-  end
 
   def handle_info({:DOWN, ref, :process, pid, _}, s) do
     cond do
@@ -1702,38 +1458,5 @@ defmodule Jarvis.ProfileGate do
       end
 
     {:read, {:semantic, pid, key, nonce}, run, s}
-  end
-
-  defp valid_experiment_input?(recipient, packet),
-    do: local?(recipient) and Jarvis.Core.ActivityLab.valid_packet?(packet)
-
-  defp experiment_busy?(s) do
-    health = Capacity.status(s.capacity)
-    not is_nil(s.experiment) or health.model_busy or health.experiment_yield
-  end
-
-  defp experiment_disposition(s, e, result, t) do
-    cond do
-      s.phase != :armed or s.binding != e.binding or not e.publishable or not local?(e.recipient) ->
-        {:error, :stale}
-
-      t >= e.deadline ->
-        {:error, :expired}
-
-      true ->
-        result
-    end
-  end
-
-  defp experiment_reason({:error, reason}), do: reason
-  defp experiment_reason(_), do: nil
-
-  defp experiment_id?(id), do: is_binary(id) and byte_size(id) == 32
-
-  defp experiment_owner?(s, pid, id), do: match?(%{pid: ^pid, id: ^id}, s.experiment)
-
-  defp experiment_current?(s, binding, t) do
-    s.phase == :armed and s.binding == binding and s.experiment.deadline > t and
-      s.experiment.publishable and local?(s.experiment.recipient)
   end
 end

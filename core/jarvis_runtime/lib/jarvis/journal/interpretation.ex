@@ -314,6 +314,12 @@ defmodule Jarvis.Journal.Interpretation do
     end
   end
 
+  # TODO(sprint): validate a rule-derived result against the current frozen
+  # manifest, grants and candidates; accept a prepared attempt without issuing
+  # a provider call. Keep its provenance distinct from inferred results.
+  defp validate_attempt(_p, _job, _grants, {:deterministic, _proposal}),
+    do: {:error, :deterministic_settlement_not_implemented}
+
   defp validate_attempt(p, job, grants, result) do
     scope = job.scope
     cutoff = job.cutoff

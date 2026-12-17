@@ -12,22 +12,6 @@ defmodule Jarvis.Journal.Context do
   end
 
   defp scan(p, scope, grants, recorded) do
-    sampled = Jarvis.Journal.Retention.sample(p, scope)
-
-    case Jarvis.Journal.Retention.expire(sampled, scope) do
-      {:ok, %{expiry_pending: true}} = pending ->
-        pending
-
-      {:ok, expiry} ->
-        with {:ok, scan} <- scan_current(sampled, scope, grants, recorded),
-             do: {:ok, Map.merge(scan, expiry)}
-
-      error ->
-        error
-    end
-  end
-
-  defp scan_current(p, scope, grants, recorded) do
     Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
       {wanted, scanned} = extraction_position(p.db, scope)
@@ -35,12 +19,7 @@ defmodule Jarvis.Journal.Context do
       rows =
         if scanned < wanted, do: query(p.db, "extract_scan", [scope, scanned, wanted]), else: []
 
-      # A temporarily unavailable clock is not a permanent exclusion. Keep
-      # its earliest pending position, but account for any safe preceding rows.
-      ready =
-        Enum.take_while(rows, fn row ->
-          Jarvis.Journal.Retention.visibility(p, scope, Enum.at(row, 1)) != :clock_uncertain
-        end)
+      ready = rows
 
       # Recorder boundaries advance the cursor and remain on the timeline.
       # They cannot replace an action in current work or form an episode.
@@ -88,7 +67,9 @@ defmodule Jarvis.Journal.Context do
         lifecycle: Enum.count(ready, &(not work_observation?(&1))),
         eligible: eligible,
         excluded: length(fresh) - eligible,
-        sealed: sealed
+        sealed: sealed,
+        expiry_pending: false,
+        expired: 0
       }
     end)
   end

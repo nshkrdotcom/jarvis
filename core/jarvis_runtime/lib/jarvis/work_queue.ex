@@ -165,7 +165,12 @@ defmodule Jarvis.WorkQueue do
               count: map_size(job.packet.candidates)
             })
 
-            result = Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
+            result =
+              case Jarvis.Core.ContinuousWork.plan(job.packet) do
+                {:rule, proposal} -> {:deterministic, proposal}
+                {:semantic, _} -> Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
+                error -> error
+              end
             settle_interpretation(permit, c, job, result)
           end
         )

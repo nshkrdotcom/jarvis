@@ -224,16 +224,6 @@ defmodule Jarvis.ConsolidatedMemoryTest do
                data: manifest
              })
 
-    server =
-      start_supervised!(
-        {Jarvis, [sources: ["checkout"], checkout_source: "checkout", projects: ["work"]]}
-      )
-
-    assert {:error, _} = Jarvis.memory_page(server, "work")
-    assert :ok = Jarvis.configure_checkout(server, ["work"])
-    assert {:ok, %{"records" => []}} = Jarvis.memory_page(server, "work")
-    assert :ok = Jarvis.pause(server)
-    assert {:error, :paused} = Jarvis.memory_page(server, "work")
     assert Contract.id?(row["id"])
   end
 

@@ -99,6 +99,21 @@ defmodule Jarvis.Core.CognitiveProposal do
     }
   end
 
+  @doc "Resolve only relations established by the existing evidence validator."
+  def deterministic(%{model: %{"purpose" => "interpret_buttons"}, relations: relations} = packet) do
+    value = Map.new(["retry", "queued"], fn kind ->
+      matches = for %{"kind" => ^kind, "refs" => refs} <- relations, do: refs
+      {kind, if(length(matches) == 1, do: hd(matches), else: [])}
+    end)
+
+    case validate(value, packet) do
+      {:ok, _} -> {:ok, value}
+      error -> error
+    end
+  end
+
+  def deterministic(_packet), do: :semantic
+
   def validate(value, %{model: %{"purpose" => "interpret_buttons", "events" => events}} = packet) do
     ordered = Enum.map(events, & &1.ref)
     attempts = if List.last(events).role == "queue_ack", do: Enum.drop(ordered, -1), else: ordered

@@ -468,118 +468,7 @@ defmodule Jarvis.JournalTest do
       refute Journal.execution_uncertainty(p)
     end
 
-    test "an expiry approval binds the stopped snapshot even when due totals match", %{
-      journal: p,
-      generation: gen
-    } do
-      alias Jarvis.Journal.Retention
-      assert {:error, :denied} = Retention.preview(p, 100)
-      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
-      assert {:ok, %{due: [], digest: first} = review} = Retention.preview(p, 100)
-      assert {:ok, ^review} = Retention.preview(p, 100)
-      assert {:ok, %{digest: changed}} = Retention.preview(p, 101)
-      refute first == changed
-      assert {:ok, _} = Journal.arm(p)
-      assert {:ok, %{generation: next}} = Journal.handoff(p)
-      assert {:ok, _} = admit(p, next, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
-      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => next})
-      assert {:ok, %{due: [], digest: second}} = Retention.preview(p, 100)
-      refute first == second
-
-      assert {:ok, %{due: [["A", "editor-snapshots", 1, bytes]], affected: 1}} =
-               Retention.preview(p, 3_000_000_000_000)
-
-      assert bytes > 0
-    end
-
-    test "a superseded discovery worker cannot expire the new owner's history", %{
-      journal: p,
-      generation: gen
-    } do
-      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
-
-      assert {:ok, %{dispositions: [%{artifact: id}]}} =
-               admit(p, gen, 1, nil, "one", [edit("r1", 1, "timeout=3")], 10)
-
-      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
-      assert {:ok, next} = Journal.boot(p)
-      assert {:ok, %{metadata: _}} = Journal.arm(next)
-      stale = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
-      assert {:error, :stale_authority} = Context.discover(stale, "A", grants, 12)
-      assert {:ok, [%{id: ^id}]} = Journal.history(next)
-    end
-
-    test "one validated expiry sample retires due evidence, keeps newer work and fences replay",
-         %{journal: p, generation: gen} do
-      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
-      one = edit("r1", 1, "timeout=3")
-      assert {:ok, _} = admit(p, gen, 1, nil, "one", [one], 10)
-
-      assert {:ok, %{dispositions: [%{artifact: retained}]}} =
-               admit(p, gen, 2, "one", "two", [edit("r2", 2, "timeout=6")], 100)
-
-      test_pid = self()
-
-      due = %{
-        p
-        | expiry_clock: fn deadline ->
-            send(test_pid, :expiry_probe)
-            {:ok, deadline}
-          end
-      }
-
-      assert {:ok, %{count: 1}} = Context.discover(due, "A", grants, 102)
-      assert_received :expiry_probe
-      refute_received :expiry_probe
-      assert {:ok, [%{id: ^retained}]} = Journal.history(p)
-      assert {:ok, %{status: :retired}} = admit(p, gen, 1, nil, "one", [one], 103)
-
-      assert {:ok, %{dispositions: [%{status: :retired}]}} =
-               admit(p, gen, 3, "two", "three", [one], 104)
-
-      assert {:ok, [%{id: ^retained}]} = Journal.history(p)
-    end
-
-    @tag extra_purposes: ["answer"]
-    test "expired matches cannot crowd the one live result out of ranked retrieval", %{
-      journal: p,
-      generation: gen
-    } do
-      grants = %{p.stream => %{retain: true, owner_display: true, answer: true}}
-
-      for {range, previous, following} <- [{1..32, nil, "a"}, {33..64, "a", "b"}] do
-        items = Enum.map(range, &edit("r#{&1}", &1 + 1, "timeout=3"))
-        assert {:ok, _} = admit(p, gen, range.first, previous, following, items, 10)
-      end
-
-      assert {:ok, %{dispositions: [%{artifact: live}]}} =
-               admit(p, gen, 65, "b", "c", [edit("late", 1, "timeout=3")], 100)
-
-      due = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
-      assert {:ok, %{entries: [%{id: ^live}]}} = Query.answer(due, "A", grants, "timeout")
-
-      assert {:ok, %{entries: rows, lexical_coverage: :limited}} =
-               Query.answer(p, "A", grants, "timeout")
-
-      assert length(rows) == 8
-      uncertain = %{p | expiry_clock: fn _ -> {:error, :clock_uncertain} end}
-
-      assert {:ok, %{entries: [], lexical_coverage: :clock_uncertain}} =
-               Query.answer(uncertain, "A", grants, "timeout")
-    end
-
-    defp admit_timeline(p, gen) do
-      for {range, previous, following} <- [
-            {1..32, nil, "a"},
-            {33..64, "a", "b"},
-            {65..65, "b", "c"}
-          ] do
-        items = Enum.map(range, &edit("r#{&1}", &1, "timeout=3"))
-        assert {:ok, _} = admit(p, gen, range.first, previous, following, items, 10)
-      end
-    end
-
-    test "a timeline page samples expiry once and binds continuation to the actor and admission cut",
+    test "a timeline page is age-independent and binds continuation to the actor and admission cut",
          %{journal: p, generation: gen} do
       grants = %{p.stream => %{retain: true, owner_display: true}}
 
@@ -601,7 +490,6 @@ defmodule Jarvis.JournalTest do
                Query.timeline(sampled, "A", grants, request)
 
       assert length(rows) == 64
-      assert_received :sample
       refute_received :sample
       assert {:ok, _} = admit(p, gen, 66, "c", "d", [edit("new", 1, "timeout=4")], 20)
       next = %{request | cursor: cursor}
@@ -611,25 +499,6 @@ defmodule Jarvis.JournalTest do
 
       assert {:ok, %{cut: ^cut, entries: [%{occurred_us: 1}], next: nil}} =
                Query.timeline(sampled, "A", grants, next)
-    end
-
-    test "expiry drains in bounded batches before discovery can advance", %{
-      journal: p,
-      generation: gen
-    } do
-      grants = %{p.stream => %{retain: true, owner_display: true, extract: true}}
-
-      admit_timeline(p, gen)
-
-      due = %{p | expiry_clock: fn deadline -> {:ok, deadline} end}
-      assert {:ok, %{expired: 64, expiry_pending: true}} = Context.discover(due, "A", grants, 99)
-      assert {:ok, [_]} = Journal.history(p)
-
-      assert {:ok, %{expired: 1, expiry_pending: false, count: 0}} =
-               Context.discover(due, "A", grants, 100)
-
-      assert {:ok, []} = Journal.history(p)
-      assert {:ok, %{payload_bytes: 0}} = Journal.Budget.status(p)
     end
 
     test "metadata pressure rolls back admission but preserves replay and maintenance", %{
@@ -944,13 +813,11 @@ defmodule Jarvis.JournalTest do
       }
 
       assert {:ok, %{claims: [%{artifact: claim}]}} = Tasks.resume(p, "A", grants, task, cut, 20)
-      assert_received :sampled
       refute_received :sampled
 
       assert {:ok, %{selection: selection}} =
                Memory.select(p, "A", grants, task, revision, claim, 26)
 
-      assert_received :sampled
       refute_received :sampled
       assert {:ok, :replayed} = Memory.select(p, "A", grants, task, revision, claim, 27)
       config = %{fingerprint: "local"}
@@ -961,7 +828,7 @@ defmodule Jarvis.JournalTest do
       assert {:ok, ^operation} = Ecto.UUID.cast(operation)
       assert job.content == ~s(The inferred task objective was recorded as "first")
 
-      assert {:ok, %{"lifetime" => "finite_support"}} =
+      assert {:ok, %{"lifetime" => "durable_support"}} =
                Journal.SQL.snapshot(p.db, fn ->
                  %{bytes: body} = Journal.Evidence.verified_part(p.db, "A", selection, "body")
                  JSON.decode!(body)
@@ -1198,7 +1065,7 @@ defmodule Jarvis.JournalTest do
                Tasks.resume(restricted, "A", grants, task, 999, 40)
     end
 
-    test "task history respects effective time, admission cut, authority and expiry", %{
+    test "task history respects effective time, admission cut, authority and permanent history", %{
       journal: p,
       generation: generation
     } do
@@ -1258,7 +1125,7 @@ defmodule Jarvis.JournalTest do
       assert {:ok, ^early} = Journal.Tasks.resume(p, "A", grants, task, cut, 20)
       assert {:error, :denied} = Journal.Tasks.resume(p, "A", %{}, task, cut, 30)
       expired = %{p | expiry_clock: fn deadline -> {:ok, deadline + 1} end}
-      assert {:error, :denied} = Journal.Tasks.resume(expired, "A", grants, task, cut, 30)
+      assert {:ok, _} = Journal.Tasks.resume(expired, "A", grants, task, cut, 30)
       {restricted, _} = restrict_and_rearm(p, generation, original)
       assert {:error, :not_found} = Journal.Tasks.resume(restricted, "A", grants, task, cut, 30)
     end

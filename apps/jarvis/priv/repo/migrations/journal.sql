@@ -405,7 +405,7 @@ CREATE TABLE origin_block (
 CREATE TABLE retention_policy (
  scope TEXT NOT NULL REFERENCES scope(id), class TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK(revision>0),
- ttl_us INTEGER CHECK(ttl_us>0), byte_budget INTEGER NOT NULL CHECK(byte_budget>0),
+ ttl_us INTEGER CHECK(ttl_us IS NULL), byte_budget INTEGER NOT NULL CHECK(byte_budget>0),
  cap_mode TEXT NOT NULL CHECK(cap_mode IN ('pause','rolling')),
  used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0),
  item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count>=0),
@@ -415,7 +415,7 @@ CREATE TABLE retention_policy (
 CREATE TABLE retention_entry (
  scope TEXT NOT NULL, artifact TEXT NOT NULL, class TEXT NOT NULL,
  policy_revision INTEGER NOT NULL CHECK(policy_revision>0),
- expires_us INTEGER, pinned INTEGER NOT NULL CHECK(pinned IN (0,1)),
+ expires_us INTEGER CHECK(expires_us IS NULL), pinned INTEGER NOT NULL CHECK(pinned IN (0,1)),
  bytes INTEGER NOT NULL CHECK(bytes>=0),
  PRIMARY KEY(scope,artifact),
  FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id) ON DELETE CASCADE,

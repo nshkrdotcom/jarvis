@@ -193,7 +193,7 @@ defmodule Jarvis.ProfileGateTest do
         {:queued, [:invoke, :queue_ack], "export", "queued", :queued},
         {:unidentified, [:interaction, :interaction, :interaction], nil, "retry", :unresolved}
       ] do
-    test "automatic local completion with #{name} evidence" do
+    test "volatile deterministic view with #{name} evidence does not call the model" do
       events =
         for {role, n} <- Enum.with_index(unquote(roles)),
             do: event("e#{n}", role, unquote(target))
@@ -240,7 +240,7 @@ defmodule Jarvis.ProfileGateTest do
                  end
                end)
 
-      assert status == if(unquote(expected) == :unresolved, do: :unsupported, else: :accepted)
+      assert status == :not_applicable
       assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
       assert {:error, :denied} = view.()
     end
