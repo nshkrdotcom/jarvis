@@ -36,23 +36,66 @@ defmodule Jarvis.Journal.Retention do
     end)
   end
 
-  def record(p, scope, id, _recorded_us) do
+  # Legacy classes keep their admitted holding periods. Only the old schema
+  # permits a non-null deadline. New profile classes never sample a clock.
+  def record(p, scope, id, recorded_us) do
     {class, _, _} = policy(p.representation)
-    [[rev, _ttl, cap, used]] = query(p.db, "retention_capacity", [scope, class])
+    [[rev, ttl, cap, used]] = query(p.db, "retention_capacity", [scope, class])
     [[size]] = query(p.db, "artifact_bytes", [scope, id])
     if used + size > cap, do: fail(:capacity)
-    write(p.db, "retention_record", [scope, id, class, rev, nil, size])
+    # The admission timestamp is the first eligible recorded time. No expiry
+    # is effected until a separately validated protected clock supplies a cut.
+    expiry = if ttl, do: recorded_us + ttl
+    write(p.db, "retention_record", [scope, id, class, rev, expiry, size])
   end
 
-  def sample(p, _scope), do: p
-  # Reject absent or legacy time-limited retention records; do not resurrect
-  # previously restricted history on a partially converted profile.
+  # One protected time sample per bounded operation. A later deadline does
+  # not require another host round-trip for every candidate row.
+  def sample(p, scope) do
+    result = snapshot(p.db, fn -> query(p.db, "next_deadline", [scope]) end)
+
+    sampled =
+      case result do
+        {:ok, [[deadline]]} when is_integer(deadline) -> clock(p, deadline)
+        {:ok, [[nil]]} -> :not_needed
+        _ -> {:error, :clock_uncertain}
+      end
+
+    Map.put(p, :retention_sample, sampled)
+  end
+
   def visible?(p, scope, id), do: visibility(p, scope, id) == :visible
 
   def visibility(p, scope, id) do
     case query(p.db, "retention_deadline", [scope, id]) do
-      [[nil, _]] -> :visible
-      _ -> :unavailable
+      [] ->
+        :unavailable
+
+      [[nil, _]] ->
+        :visible
+
+      [[_, 1]] ->
+        :visible
+
+      [[deadline, 0]] ->
+        result =
+          case Map.fetch(p, :retention_sample) do
+            {:ok, sampled} -> sampled
+            :error -> clock(p, deadline)
+          end
+
+        deadline_visibility(result, deadline)
+    end
+  end
+
+  defp clock(%{expiry_clock: clock}, deadline) when is_function(clock, 1), do: clock.(deadline)
+  defp clock(_, _), do: {:error, :clock_uncertain}
+
+  defp deadline_visibility(result, deadline) do
+    case result do
+      {:ok, cut} when cut < deadline -> :visible
+      {:ok, _} -> :expired
+      _ -> :clock_uncertain
     end
   end
 

@@ -45,7 +45,11 @@ defmodule Jarvis.Journal.Context do
       group = WorkingContext.demand_group(pending, compatible)
 
       sealed =
-        if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) do
+        if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) and
+             Enum.all?(
+               group,
+               &(Jarvis.Journal.Retention.visibility(p, scope, Enum.at(&1, 1)) != :clock_uncertain)
+             ) do
           measure(p, scope, group, grants, recorded, :seal)
           remove_demand(group, p, scope)
           length(group)

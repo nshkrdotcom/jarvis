@@ -83,6 +83,7 @@ defmodule Jarvis.Core.Workstation do
          "branch" => :text,
          "dirty" => :boolean,
          "object" => :id,
+         "state" => {:enum, ~w(OPEN CLOSED MERGED)},
          "outcome" => {:enum, ~w(success failure pending unknown)}
        }},
     "runner.events" =>

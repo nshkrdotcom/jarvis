@@ -119,7 +119,7 @@ defmodule Jarvis.WorkstationTest do
           "binding" => lane,
           "environment" => if(lane in ~w(bash ubuntu-files), do: "ubuntu", else: "windows"),
           "session" => "fixture-session",
-          "resource" => "resource-1",
+          "resource" => Workstation.digest("resource-1"),
           "mechanism" => "fixture",
           "coverage" => "complete"
         },
@@ -209,6 +209,14 @@ defmodule Jarvis.WorkstationTest do
       end
 
     rows = collect(p, grants)
+    [nav, click, _, explorer | _] = ids
+    assert {:ok, %{resource: key}} = Journal.Continuity.associate(p, @scope, grants, nav, click)
+    assert Enum.find(rows, &(&1.id == nav)).association == key
+    assert {:error, :unproven_identity} = Journal.Continuity.associate(p, @scope, %{}, nav, click)
+
+    assert {:error, :unproven_identity} =
+             Journal.Continuity.associate(p, @scope, grants, nav, explorer)
+
     assert Enum.sort(Enum.map(rows, & &1.id)) == Enum.sort(ids)
 
     assert 3 ==

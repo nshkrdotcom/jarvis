@@ -85,9 +85,20 @@ defmodule Jarvis.Journal.Corpus do
       source: source,
       representation: rep,
       resource: resource,
+      association: association(p, scope, rep, parts),
       occurred_us: occurred,
       recorded_us: recorded,
       parts: parts
     }
+  end
+
+  defp association(p, scope, rep, parts) do
+    with %{bytes_base64: data} <- Enum.find(parts, &(&1.key == "fields")),
+         {:ok, key} <-
+           Jarvis.Journal.Continuity.association_key(p, scope, rep, Base.decode64!(data)) do
+      key
+    else
+      _ -> nil
+    end
   end
 end

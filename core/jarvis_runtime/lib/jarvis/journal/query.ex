@@ -235,7 +235,11 @@ defmodule Jarvis.Journal.Query do
 
     expression = Enum.map_join(terms, " OR ", &~s("#{&1}"))
 
-    clock = nil
+    clock =
+      case p.retention_sample do
+        {:ok, utc} -> utc
+        _ -> nil
+      end
 
     rows = query(p.db, "answer_candidates", [expression, scope, cut, JSON.encode!(lanes), clock])
 
@@ -246,7 +250,11 @@ defmodule Jarvis.Journal.Query do
       |> Enum.take(9)
 
     coverage =
-      if length(rows) > 64 or length(matches) > 8, do: :limited, else: :within_budget
+      cond do
+        match?({:error, _}, p.retention_sample) -> :clock_uncertain
+        length(rows) > 64 or length(matches) > 8 -> :limited
+        true -> :within_budget
+      end
 
     {Enum.take(matches, 8), coverage}
   end
