@@ -14,6 +14,8 @@ defmodule Jarvis.Core.SourceItem do
     "archive" => ~w(archive.text)
   }
 
+  def representation?("workstation", representation), do: Jarvis.Core.Workstation.representation?(representation)
+
   def representation?(adapter, representation),
     do: representation in Map.get(@representations, adapter, [])
 
@@ -62,7 +64,7 @@ defmodule Jarvis.Core.SourceItem do
 
   def resource_allowed?(representation, locator, resource)
       when is_binary(locator) and is_binary(resource) do
-    if representation in @multi_resource do
+    if representation in @multi_resource or Jarvis.Core.Workstation.representation?(representation) do
       case String.split(resource, ":", parts: 2) do
         [^locator, suffix] -> Regex.match?(~r/\A[0-9a-f]{64}\z/, suffix)
         _ -> false
@@ -82,7 +84,8 @@ defmodule Jarvis.Core.SourceItem do
     resource_allowed?(representation, locator, item.resource) and resource_matches?(item, locator) and
       item.representation == representation and
       representation?(adapter, representation) and
-      valid_time?(item) and valid_representation?(item)
+      valid_time?(item) and
+      if(adapter == "workstation", do: Jarvis.Core.Workstation.valid?(item, locator), else: valid_representation?(item))
   end
 
   def valid?(_, _), do: false
@@ -258,28 +261,7 @@ defmodule Jarvis.Core.SourceItem do
            %{}
          )
 
-  # These are data contracts for already authorized input, not capture code.
-  # Unknown/protected contexts must emit a gap, never these representations.
-  defp valid_representation?(%{
-         kind: "desktop.key",
-         representation: "desktop.events",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "virtual_key" => :u16,
-             "make_code" => :u16,
-             "flags" => :u16,
-             "transition" => {:enum, ~w(press release repeat)},
-             "modifiers" => :u16
-           },
-           %{}
-         )
-
+  # Durable input uses desktop.measured classifications, never raw key codes.
   defp valid_representation?(%{
          kind: "desktop.pointer",
          representation: "desktop.events",

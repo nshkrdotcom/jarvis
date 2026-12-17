@@ -617,3 +617,12 @@ DELETE FROM restriction_target WHERE operation=? AND ord=?;
 -- restriction_finish
 UPDATE operation SET phase='committed',payload=NULL,result_ref=?,updated_us=? WHERE id=? AND phase='withdrawing'
 AND NOT EXISTS(SELECT 1 FROM restriction_target WHERE operation=operation.id);
+
+-- corpus_originals
+SELECT a.ord,a.id,a.kind,a.source,a.representation,a.occurred_us,a.recorded_us,r.resource_id
+FROM artifact a JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
+WHERE a.scope=? AND a.ord<=? AND a.origin='observed' AND a.occurred_us>=? AND a.occurred_us<?
+AND (a.occurred_us<? OR (a.occurred_us=? AND a.id<?))
+ORDER BY a.occurred_us DESC,a.id DESC LIMIT 5;
+-- corpus_parts
+SELECT key FROM part WHERE scope=? AND artifact=? ORDER BY key LIMIT 16;

@@ -37,6 +37,7 @@ defmodule Jarvis do
   def answer(i, scope, question), do: GenServer.call(i, {:answer, scope, question})
   def current_work(i, scope), do: GenServer.call(i, {:current_work, scope})
   def timeline(i, scope, request), do: GenServer.call(i, {:timeline, scope, request})
+  def corpus(i, scope, request), do: GenServer.call(i, {:corpus, scope, request})
   def current_activity(i), do: GenServer.call(i, :current_activity)
   def editor_history(i, query \\ nil), do: GenServer.call(i, {:editor_history, query})
   def live_view(i, handle), do: GenServer.call(i, {:view, handle})

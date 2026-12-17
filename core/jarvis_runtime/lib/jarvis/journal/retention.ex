@@ -12,6 +12,12 @@ defmodule Jarvis.Journal.Retention do
   def policy("desktop.measured"), do: {"native-measured", nil, 2 * @gib}
   def policy("editor.text"), do: {"editor-snapshots", nil, 2 * @gib}
   def policy("editor.measured"), do: {"editor-measured", nil, @gib}
+  def policy(rep) when rep in ~w(browser.navigation browser.interaction browser.document),
+    do: {"browser-originals", nil, 4 * @gib}
+  def policy(rep) when rep in ~w(filesystem.events filesystem.content),
+    do: {"filesystem-originals", nil, 4 * @gib}
+  def policy(rep) when rep in ~w(shell.events repository.events runner.events agent.events desktop.explorer desktop.document),
+    do: {"workstation-originals", nil, 4 * @gib}
   def policy(rep) when is_binary(rep), do: {"selected-originals", nil, 2 * @gib}
 
   def install(db, descriptors) do

@@ -806,6 +806,15 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
+  defp dispatch({:corpus, scope, request}, pid, %{principals: %{sessions: pid}, journal: %{}} = s, _) do
+    case read_key(s) do
+      nil -> deny(s)
+      key ->
+        {p, grants} = read_context(s)
+        {:read, {:history, pid, key}, fn -> Jarvis.Journal.Corpus.page(p, scope, grants, request) end, s}
+    end
+  end
+
   defp dispatch(:current_activity, pid, %{phase: :armed, principals: %{sessions: pid}} = s, _) do
     values =
       s.views
