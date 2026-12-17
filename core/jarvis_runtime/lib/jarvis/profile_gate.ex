@@ -790,6 +790,17 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
+  defp dispatch({:collection, scope}, pid, %{principals: %{sessions: pid}, journal: %{}} = s, _) do
+    case read_key(s) do
+      nil ->
+        deny(s)
+
+      key ->
+        {p, grants} = read_context(s)
+        {:read, {:history, pid, key}, fn -> Query.collection(p, scope, grants) end, s}
+    end
+  end
+
   defp dispatch(
          {:timeline, scope, request},
          pid,

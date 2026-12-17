@@ -35,6 +35,7 @@ defmodule Jarvis do
     do: GenServer.call(i, {:resume_task, scope, task, cut, until_us})
 
   def answer(i, scope, question), do: GenServer.call(i, {:answer, scope, question})
+  def collection(i, scope), do: GenServer.call(i, {:collection, scope})
   def current_work(i, scope), do: GenServer.call(i, {:current_work, scope})
   def timeline(i, scope, request), do: GenServer.call(i, {:timeline, scope, request})
   def corpus(i, scope, request), do: GenServer.call(i, {:corpus, scope, request})

@@ -36,3 +36,6 @@ Thumbs.db
 *.sqlite3-wal
 *.sqlite3-shm
 *.sqlite3-journal
+
+# Generated ExUnit :tmp_dir fixtures
+/apps/jarvis/tmp/

@@ -49,6 +49,52 @@ defmodule Jarvis.Journal.Query do
     end)
   end
 
+  @doc "Content-free counts of currently authorized permanent/pinned originals and recorded gaps."
+  def collection(p, scope, grants) do
+    snapshot(p.db, fn ->
+      fence!(p, scope)
+      now = System.system_time(:microsecond)
+
+      originals =
+        Map.new(query(p.db, "collection_originals", [now - 900_000_000, scope]), fn
+          [source, stream, total, recent, recorded, occurred, bytes] ->
+            {{source, stream},
+             %{
+               total: total,
+               recent: recent,
+               last_recorded_us: recorded,
+               last_occurred_us: occurred,
+               bytes: bytes
+             }}
+        end)
+
+      gaps =
+        Enum.group_by(query(p.db, "collection_gaps", [scope]), fn [source, stream | _] ->
+          {source, stream}
+        end)
+
+      for {{s, source, stream} = key, d} <- Journal.streams(p),
+          s == scope and stream_allowed?(d, grants[key], "owner_display"),
+          into: %{} do
+        Journal.assert_read_stream!(d)
+
+        counts =
+          Map.get(originals, {source, stream}, %{
+            total: 0,
+            recent: 0,
+            last_recorded_us: nil,
+            last_occurred_us: nil,
+            bytes: 0
+          })
+
+        reasons =
+          Map.new(Map.get(gaps, {source, stream}, []), fn [_, _, reason, n] -> {reason, n} end)
+
+        {key, Map.put(counts, :gaps, reasons)}
+      end
+    end)
+  end
+
   defp aggregates(p, scope, true, whole_profile) do
     [[collecting]] = query(p.db, "demand_count", [scope])
 

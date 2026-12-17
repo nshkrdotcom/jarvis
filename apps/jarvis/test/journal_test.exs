@@ -409,6 +409,23 @@ defmodule Jarvis.JournalTest do
       %{journal: a, generation: gen, db_path: file, baseline: baseline}
     end
 
+    test "collection counters are authorized and separate originals from coverage gaps", %{
+      journal: p,
+      generation: gen
+    } do
+      recorded = System.system_time(:microsecond)
+      gap = %Gap{reason: "overflow", count: nil, start_us: nil, end_us: nil}
+      assert {:ok, _} = admit(p, gen, 1, nil, "f", [edit("r1", 1, "fixture"), gap], recorded)
+      grants = %{p.stream => %{retain: true, owner_display: true}}
+      assert {:ok, counts} = Query.collection(p, "A", grants)
+
+      assert %{total: 1, recent: 1, last_recorded_us: ^recorded, gaps: %{"overflow" => 1}} =
+               counts[p.stream]
+
+      assert {:ok, empty} = Query.collection(p, "A", %{})
+      assert empty == %{}
+    end
+
     test "a live call interrupted after issue keeps the model blocked across reopen", %{
       journal: p,
       db_path: path

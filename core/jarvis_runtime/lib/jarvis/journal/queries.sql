@@ -266,6 +266,18 @@ SELECT measured,interpreted,measured_through,interpreted_through,revision FROM w
 SELECT state,count(*),sum(member_count),
        sum(CASE WHEN state='pending' AND reason='attempt_failed' THEN member_count ELSE 0 END)
 FROM interpretation_unit WHERE scope=? GROUP BY state;
+-- collection_originals
+WITH positions AS (
+ SELECT DISTINCT scope,source,stream,artifact FROM receipt WHERE scope=?2 AND state='accepted'
+)
+SELECT p.source,p.stream,count(*),sum(CASE WHEN a.recorded_us>=?1 THEN 1 ELSE 0 END),
+       max(a.recorded_us),max(a.occurred_us),sum(r.bytes)
+FROM positions p JOIN artifact a ON a.scope=p.scope AND a.id=p.artifact
+JOIN retention_entry r ON r.scope=a.scope AND r.artifact=a.id
+WHERE a.origin='observed' AND (r.expires_us IS NULL OR r.pinned=1)
+GROUP BY p.source,p.stream;
+-- collection_gaps
+SELECT source,stream,reason,count(*) FROM gap WHERE scope=? GROUP BY source,stream,reason;
 -- scope_frontiers
 SELECT source,id,next_seq,retired_through FROM stream WHERE scope=? ORDER BY source,id;
 -- scope_gaps
