@@ -806,12 +806,21 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp dispatch({:corpus, scope, request}, pid, %{principals: %{sessions: pid}, journal: %{}} = s, _) do
+  defp dispatch(
+         {:corpus, scope, request},
+         pid,
+         %{principals: %{sessions: pid}, journal: %{}} = s,
+         _
+       ) do
     case read_key(s) do
-      nil -> deny(s)
+      nil ->
+        deny(s)
+
       key ->
         {p, grants} = read_context(s)
-        {:read, {:history, pid, key}, fn -> Jarvis.Journal.Corpus.page(p, scope, grants, request) end, s}
+
+        {:read, {:history, pid, key},
+         fn -> Jarvis.Journal.Corpus.page(p, scope, grants, request) end, s}
     end
   end
 
@@ -986,68 +995,21 @@ defmodule Jarvis.ProfileGate do
 
   defp native_transition(_, _, s, _), do: deny(close(s))
 
-  defp schedule(s, _, entry, _events, _) do
+  defp schedule(s, stream, entry, _events, _) do
     # Volatile views are observations only. Semantic interpretation belongs to
     # the retained, journal-fenced demand path, including after restart.
-    skip_model(s, entry, :not_applicable)
+    reason =
+      if entry.value.measured.role == :invoke and is_nil(s.grants[stream][:interpret]),
+        do: :disabled,
+        else: :not_applicable
+
+    skip_model(s, entry, reason)
   end
 
   defp skip_model(s, entry, reason) do
     {s, %{entry | wanted: nil, value: Map.put(entry.value, :model, reason)}}
   end
 
-  defp interpret(gate, stream, handle, route, events, {scope, epoch}, binding, journal) do
-    Process.flag(:sensitive, true)
-
-    permit = fn -> GenServer.call(gate, {:interpret, stream, handle}) == :ok end
-
-    if permit.() do
-      started = now()
-
-      capacity = fn phase ->
-        GenServer.call(gate, {:live_provider, stream, handle, binding, phase})
-      end
-
-      observe =
-        Jarvis.ModelExecution.transient(
-          journal,
-          scope,
-          Evidence.route_fingerprint(route),
-          permit,
-          capacity
-        )
-
-      value = classify(route, events, scope, epoch, observe)
-      outcome = GenServer.call(gate, {:settle, stream, handle, value})
-
-      Diagnostics.emit(:inference_finished, %{
-        component: :cognition,
-        purpose: :activity,
-        status: if(outcome == :ok, do: value.model, else: :superseded),
-        duration_ms: now() - started,
-        count: length(events)
-      })
-    end
-  end
-
-  defp classify(route, events, scope, epoch, observe) do
-    case Jarvis.Cognition.classify_activity(route, events, observe) do
-      {:ok, relation, refs} ->
-        {^scope, _, ^epoch} = context = hd(events).context
-        result = LivePacket.validate(relation, refs, context, events)
-        status = if relation == result.relation, do: :accepted, else: :unsupported
-        Map.put(result, :model, status)
-
-      _ ->
-        unresolved(:unavailable)
-    end
-  end
-
-  defp unresolved(status) do
-    %{model: status, relation: :unresolved, completion: :unknown, refs: [], frame_refs: []}
-  end
-
-  # Revocation removes publication authority, not the physical model slot.
   defp cancel(s, stream), do: %{s | views: Map.delete(s.views, stream)}
 
   defp schedule_wanted(%{phase: :armed} = s) do
@@ -1383,32 +1345,6 @@ defmodule Jarvis.ProfileGate do
          ) do
       {:ok, job, n} -> put_in(n.readers[job.monitor], job)
       _ -> next
-    end
-  end
-
-  defp start_live_worker(s, run, binding, start, entry, t) do
-    case Task.Supervisor.start_child(s.tasks, run) do
-      {:ok, pid} ->
-        case Capacity.acquire(s.capacity, :model, pid, binding, :live) do
-          :ok ->
-            send(pid, {:run, start})
-
-            {s,
-             %{
-               entry
-               | worker: pid,
-                 timeout: t + 20_000,
-                 wanted: nil,
-                 value: Map.put(entry.value, :model, :pending)
-             }}
-
-          _ ->
-            Process.exit(pid, :shutdown)
-            {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
-        end
-
-      _ ->
-        {s, %{entry | value: Map.put(entry.value, :model, :busy)}}
     end
   end
 

@@ -7,9 +7,11 @@ defmodule Jarvis.Journal.Enrichment do
   # TODO(sprint): persist immutable original/part/digest + operation + route
   # identity as demand; allocate physical model capacity only to VLM/STT.
   # Demand and results live in the existing journal, never a second database.
-  def prepare(p, scope, grants, original, operation) when operation in [:ocr, :vision, :transcribe] do
+  def prepare(p, scope, grants, original, operation)
+      when operation in [:ocr, :vision, :transcribe] do
     Jarvis.Journal.SQL.snapshot(p.db, fn ->
       Evidence.fence!(p, scope)
+
       if Evidence.authorized?(p, scope, original, grants, "interpret"),
         do: Jarvis.Journal.SQL.fail(:enrichment_not_implemented),
         else: Jarvis.Journal.SQL.fail(:denied)

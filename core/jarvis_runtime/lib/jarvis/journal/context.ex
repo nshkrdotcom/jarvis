@@ -45,11 +45,7 @@ defmodule Jarvis.Journal.Context do
       group = WorkingContext.demand_group(pending, compatible)
 
       sealed =
-        if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) and
-             Enum.all?(
-               group,
-               &(Jarvis.Journal.Retention.visibility(p, scope, Enum.at(&1, 1)) != :clock_uncertain)
-             ) do
+        if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) do
           measure(p, scope, group, grants, recorded, :seal)
           remove_demand(group, p, scope)
           length(group)
@@ -159,9 +155,12 @@ defmodule Jarvis.Journal.Context do
       if eligible, do: length(rows), else: 0
     else
       {state, reason} =
-        if Enum.any?(primary, &(Jarvis.Journal.Retention.visibility(p, scope, &1) == :expired)),
-          do: {"unavailable", "expired"},
-          else: {"excluded", "policy"}
+        if Enum.any?(
+             primary,
+             &(Jarvis.Journal.Retention.visibility(p, scope, &1) == :unavailable)
+           ),
+           do: {"unavailable", "policy"},
+           else: {"excluded", "policy"}
 
       manifest =
         derived(

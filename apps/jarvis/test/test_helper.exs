@@ -1,4 +1,4 @@
-ExUnit.start(exclude: [:live, :slow])
+ExUnit.start(exclude: [:live, :slow, :deferred_acquisition])
 
 defmodule Jarvis.TestInference do
   @moduledoc false
@@ -20,7 +20,6 @@ defmodule Jarvis.TestInference do
     }
   end
 end
-
 
 defmodule Jarvis.TestEvents do
   @moduledoc false

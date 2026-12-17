@@ -565,7 +565,12 @@ defmodule Jarvis.Journal do
       assert_read_stream!(p)
       unless SourceItem.allowed?(p, "owner_display"), do: fail(:denied)
 
-      query(p.db, name, args ++ [scope, p.locator, source])
+      query(
+        p.db,
+        name,
+        args ++
+          [scope, p.locator, source] ++ if(name == "history", do: [p.representation], else: [])
+      )
       |> Enum.filter(fn [id | _] -> Jarvis.Journal.Retention.visible?(p, scope, id) end)
       |> Enum.map(&verified_original/1)
     end)

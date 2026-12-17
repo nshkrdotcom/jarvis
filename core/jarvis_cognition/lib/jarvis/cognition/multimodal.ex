@@ -3,7 +3,13 @@ defmodule Jarvis.Cognition.Multimodal do
   alias Jarvis.Cognition.Route
   @operations [:vision, :transcribe]
 
-  def execute(%Route{mode: :local, qualified?: true} = route, operation, _packet, permit, _observe)
+  def execute(
+        %Route{mode: :local, qualified?: true} = route,
+        operation,
+        _packet,
+        permit,
+        _observe
+      )
       when operation in @operations and is_function(permit, 0) do
     with :ok <- Route.validate(route), true <- permit.() do
       # TODO(sprint): qualify actual modality, digest and context limits; use
@@ -13,5 +19,6 @@ defmodule Jarvis.Cognition.Multimodal do
       _ -> {:error, :denied}
     end
   end
+
   def execute(_, _, _, _, _), do: {:error, :denied}
 end

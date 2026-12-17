@@ -5,8 +5,21 @@ defmodule Jarvis.Journal.Continuity do
   # retained workspace/resource identity; never link using title or timestamp.
   def associate(_p, _scope, _grants, _left, _right), do: {:error, :unproven_identity}
 
-  # TODO(sprint): compute current/interrupted work from existing task revisions,
-  # measured focus and gaps, respecting each purpose grant. Do not declare
-  # completion absent a supported result. Reopen the exact source references.
-  def current(_p, _scope, _grants), do: {:error, :continuity_not_implemented}
+  def current(p, scope, grants) do
+    request = %{
+      from_us: 0,
+      until_us: 9_223_372_036_854_775_807,
+      actor: String.duplicate("0", 64),
+      cursor: nil
+    }
+
+    with {:ok, page} <- Jarvis.Journal.Corpus.page(p, scope, grants, request) do
+      {:ok,
+       %{
+         completion: :unknown,
+         originals: Enum.map(page.records, & &1.id),
+         partial: page.next != nil or page.omitted > 0
+       }}
+    end
+  end
 end

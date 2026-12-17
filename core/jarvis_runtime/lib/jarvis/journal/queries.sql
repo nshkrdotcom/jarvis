@@ -83,7 +83,8 @@ DELETE FROM artifact WHERE scope=? AND id=?;
 SELECT a.id,a.occurred_us,a.recorded_us,p.bytes,p.digest FROM resource_member r
 JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact
 JOIN part p ON p.scope=a.scope AND p.artifact=a.id AND p.key='text'
-WHERE r.scope=? AND r.resource_id=? AND a.source=? AND a.kind='editor.change'
+WHERE r.scope=?1 AND a.source=?3 AND ((r.resource_id=?2 AND a.kind='editor.change')
+OR (?4='desktop.content' AND a.kind='desktop.text'))
 ORDER BY a.occurred_us DESC,a.ord DESC LIMIT 8;
 -- selection
 SELECT config_rev,config_digest FROM profile WHERE singleton=1 AND profile_id=? AND store_id=? AND guard_token=?;
@@ -223,6 +224,8 @@ SELECT count(*) FROM model_execution;
 INSERT INTO model_execution(singleton,operation,route,issued_us) VALUES(1,?,?,?);
 -- model_return
 DELETE FROM model_execution WHERE singleton=1 AND operation=? AND route=?;
+-- attempt_prepared
+SELECT 1 FROM attempt WHERE scope=? AND work_id=? AND id=? AND state='prepared' AND outcome IS NULL;
 -- attempt_returned
 SELECT 1 FROM attempt WHERE scope=? AND work_id=? AND id=? AND state='issued' AND outcome='provider_returned';
 -- restore_loss_cover

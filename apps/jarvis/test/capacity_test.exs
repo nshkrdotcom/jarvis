@@ -41,6 +41,4 @@ defmodule Jarvis.CapacityTest do
     assert :ok = Capacity.release(capacity, :model, self(), "first", :interpret)
     assert :ok = Capacity.acquire(capacity, :model, self(), "second", :interpret)
   end
-
-
 end

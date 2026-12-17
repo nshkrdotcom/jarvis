@@ -468,6 +468,17 @@ defmodule Jarvis.JournalTest do
       refute Journal.execution_uncertainty(p)
     end
 
+    defp admit_timeline(p, gen) do
+      for {range, previous, following} <- [
+            {1..32, nil, "a"},
+            {33..64, "a", "b"},
+            {65..65, "b", "c"}
+          ] do
+        items = Enum.map(range, &edit("r#{&1}", &1, "timeout=3"))
+        assert {:ok, _} = admit(p, gen, range.first, previous, following, items, 10)
+      end
+    end
+
     test "a timeline page is age-independent and binds continuation to the actor and admission cut",
          %{journal: p, generation: gen} do
       grants = %{p.stream => %{retain: true, owner_display: true}}
@@ -1065,10 +1076,11 @@ defmodule Jarvis.JournalTest do
                Tasks.resume(restricted, "A", grants, task, 999, 40)
     end
 
-    test "task history respects effective time, admission cut, authority and permanent history", %{
-      journal: p,
-      generation: generation
-    } do
+    test "task history respects effective time, admission cut, authority and permanent history",
+         %{
+           journal: p,
+           generation: generation
+         } do
       grants = %{p.stream => %{retain: true, owner_display: true}}
 
       assert {:ok, %{dispositions: [%{artifact: original}]}} =

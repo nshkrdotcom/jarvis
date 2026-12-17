@@ -101,10 +101,11 @@ defmodule Jarvis.Core.CognitiveProposal do
 
   @doc "Resolve only relations established by the existing evidence validator."
   def deterministic(%{model: %{"purpose" => "interpret_buttons"}, relations: relations} = packet) do
-    value = Map.new(["retry", "queued"], fn kind ->
-      matches = for %{"kind" => ^kind, "refs" => refs} <- relations, do: refs
-      {kind, if(length(matches) == 1, do: hd(matches), else: [])}
-    end)
+    value =
+      Map.new(["retry", "queued"], fn kind ->
+        matches = for %{"kind" => ^kind, "refs" => refs} <- relations, do: refs
+        {kind, if(length(matches) == 1, do: hd(matches), else: [])}
+      end)
 
     case validate(value, packet) do
       {:ok, _} -> {:ok, value}

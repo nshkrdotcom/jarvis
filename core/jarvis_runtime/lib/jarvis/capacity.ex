@@ -21,7 +21,7 @@ defmodule Jarvis.Capacity do
 
   def status(server), do: GenServer.call(server, :status)
 
-  # TODO(sprint): atomically reserve projection plus model for full Hindsight
+  # Atomically reserve projection plus model for full Hindsight
   # when it uses the same physical engine. Hold until async settlement is proven.
   def acquire_memory(server, pid, binding),
     do: GenServer.call(server, {:acquire_memory, pid, binding})
@@ -84,9 +84,23 @@ defmodule Jarvis.Capacity do
          model_quarantined: s.blocked
        }, s}
 
-  def handle_call({op, _, _}, {owner, _}, %{owner: owner} = s)
-      when op in [:acquire_memory, :release_memory],
-      do: {:reply, {:error, :memory_capacity_not_implemented}, s}
+  def handle_call({:acquire_memory, pid, binding}, {owner, _} = from, %{owner: owner} = s)
+      when is_pid(pid) do
+    if map_size(s.slots) == 0 and not s.blocked do
+      {:reply, :ok, next} = handle_call({:acquire, :model, pid, binding, :memory}, from, s)
+      handle_call({:acquire, :projection, pid, binding, :memory}, from, next)
+    else
+      {:reply, {:error, :busy}, s}
+    end
+  end
+
+  def handle_call({:release_memory, pid, binding}, {owner, _}, %{owner: owner} = s) do
+    if Enum.all?([:model, :projection], &matches?(s.slots[&1], pid, binding, :memory)) do
+      {:reply, :ok, s |> drop(:model) |> drop(:projection)}
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
 
   def handle_call(_, _, s), do: {:reply, {:error, :denied}, s}
 
@@ -121,5 +135,4 @@ defmodule Jarvis.Capacity do
     send(s.owner, {:capacity_changed, self()})
     %{s | slots: slots, blocked: blocked}
   end
-
 end

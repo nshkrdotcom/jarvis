@@ -167,7 +167,13 @@ defmodule Jarvis.Journal.Interpretation do
         [[manifest, unit, cutoff]] when manifest == job.manifest and cutoff == job.cutoff ->
           checked = validate_attempt(p, job, grants, result)
 
-          finish_attempt(checked, p, job, unit, recorded)
+          finish_attempt(
+            checked,
+            p,
+            Map.put(job, :rule, match?({:deterministic, _}, result)),
+            unit,
+            recorded
+          )
 
         _ ->
           fail(:stale_authority)
@@ -314,18 +320,23 @@ defmodule Jarvis.Journal.Interpretation do
     end
   end
 
-  # TODO(sprint): validate a rule-derived result against the current frozen
-  # manifest, grants and candidates; accept a prepared attempt without issuing
-  # a provider call. Keep its provenance distinct from inferred results.
-  defp validate_attempt(_p, _job, _grants, {:deterministic, _proposal}),
-    do: {:error, :deterministic_settlement_not_implemented}
+  defp validate_attempt(p, job, grants, {:deterministic, proposal}) do
+    with {:rule, ^proposal} <- Jarvis.Core.ContinuousWork.plan(job.packet) do
+      check_packet(p, job, grants, {:ok, proposal}, "attempt_prepared")
+    else
+      _ -> {:error, :invalid_rule}
+    end
+  end
 
-  defp validate_attempt(p, job, grants, result) do
+  defp validate_attempt(p, job, grants, result),
+    do: check_packet(p, job, grants, result, "attempt_returned")
+
+  defp check_packet(p, job, grants, result, proof) do
     scope = job.scope
     cutoff = job.cutoff
 
     with {:ok, proposal} <- result,
-         [[1]] <- query(p.db, "attempt_returned", [scope, job.work, job.attempt]),
+         [[1]] <- query(p.db, proof, [scope, job.work, job.attempt]),
          true <- route_fingerprint(job.route) == job.fingerprint,
          [[target]] <- query(p.db, "work_target", [scope, job.work]),
          true <- target == job.frozen,
@@ -397,7 +408,14 @@ defmodule Jarvis.Journal.Interpretation do
         state =
           unit_status(states)
 
-        write(p.db, "settle_attempt", ["accepted", recorded, scope, job.work, job.attempt])
+        write(p.db, "settle_attempt", [
+          if(job.rule, do: "rule_accepted", else: "accepted"),
+          recorded,
+          scope,
+          job.work,
+          job.attempt
+        ])
+
         write(p.db, "accept_work", [result_id, scope, job.work])
         write(p.db, "settle_unit", [state, "accepted", result_id, scope, unit])
         query(p.db, "accept_head", [result_id, cutoff, scope, cutoff, cutoff])
