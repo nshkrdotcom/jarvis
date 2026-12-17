@@ -28,7 +28,7 @@ The goal is to help you pick up a project months later and understand what you t
 
 <p align="center">
   <img src="apps/jarvis/assets/world-model.svg" width="480" alt="Proposed personal world model linking goals, projects, people, resources, decisions, discoveries, and open questions over time." /><br />
-  <em>Design goal for the personal world model. See <a href="docs/WORLD_MODEL_STATUS.md">current implementation status</a> for what works today.</em>
+  <em>Design goal for the personal world model.</em>
 </p>
 
 ## Target cognitive architecture
@@ -56,8 +56,6 @@ The root Mix project runs workspace checks. [apps/jarvis](apps/jarvis) compiles 
 - [Core](core/jarvis_core) applies policy and derives project history.
 - [Runtime](core/jarvis_runtime) manages profile ownership, storage and workers.
 - [Cognition](core/jarvis_cognition) prepares model requests and checks replies.
-
-Read the [world model guide](docs/WORLD_MODEL.md) for task planning, resource revisions, reviewed reads, coverage and historical summaries. The [implementation notes](docs/WORLD_MODEL_STATUS.md) track open work. The [host handoff](docs/HANDOFF.md) covers integration, and [qualification](docs/QUALIFICATION.md) describes separate live tests, including the local Hindsight trial.
 
 Portable hosts can poll `Jarvis.host_frame/2-3` for an atomic scoped world
 view and cache lifecycle. `Jarvis.Host.Presentation` provides a leased,
@@ -114,7 +112,7 @@ invalidates access and pending answers. A standalone host can present questions,
 answers, original evidence, corrections, resource timelines, and unresolved
 investigation receipts.
 
-See [Work memory](docs/WORK_MEMORY.md) for authority, storage limits and Windows qualification. A retained answer establishes what the model returned. Check the cited originals before relying on it.
+A retained answer establishes what the model returned. Check the cited originals before relying on it.
 
 ## Paired desktop interpretation experiment
 

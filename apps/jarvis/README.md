@@ -178,8 +178,7 @@ This request excludes live capture, note bodies and generic job receipts. It
 includes recent accepted interpretations and their evidence, and returns
 transient commentary with selected evidence references; neither text
 nor a hypothesis is authoritative. It refuses cloud routes, even for preview.
-The host must configure the route before starting Jarvis. See the repository's
-`docs/WORLD_MODEL.md` for complete schema, policy and qualification details.
+The host must configure the route before starting Jarvis.
 
 ### Goals, tasks and corrections
 
@@ -431,9 +430,7 @@ publishing. The staged package includes all core sources and the host example;
 Weld verifies the package. Do not publish directly from the sibling-source
 checkout.
 
-The [engineering handoff](https://github.com/nshkrdotcom/jarvis/blob/main/docs/HANDOFF.md)
-contains the full host boundary, API, persistence, route qualification and
-acceptance requirements. The source tree is an implementation candidate, not a
+The source tree is an implementation candidate, not a
 claim of an installed Windows desktop product or completed release verification.
 
 ## License

@@ -371,8 +371,7 @@ semantic proof. Old accepted summaries are not silently rewritten.
 
 ## D027 consolidated implementation and diagnosis
 
-Use `docs/WORK_MEMORY.md` as the current cross-repository contract. Do not
-reduce the product to checkout summaries or repeat tiny build deliveries.
+Do not reduce the product to checkout summaries or repeat tiny build deliveries.
 One runtime owns all state and one revision transaction moves hot/cold rows,
 updates resource indexes and admits evidence. Inspect `store_history` format,
 archived/promoted counts, cold/hot occupancy and revision; a failed CAS must

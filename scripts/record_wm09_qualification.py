@@ -5,7 +5,9 @@ import re
 import sys
 from pathlib import Path
 
-root = Path(__file__).resolve().parent.parent
+if len(sys.argv) != 3:
+    sys.exit("Expected a run directory and a writable copy of the qualification documents")
+documents = Path(sys.argv[2]).resolve(strict=True)
 run = Path(sys.argv[1]).resolve()
 summary = set((run / "summary.txt").read_text().splitlines())
 for gate in ("setup", "format", "source", "workload", "real-git", "local-loop",
@@ -21,7 +23,7 @@ source = "source-repair" if "source-repair: PASS" in summary else "source"
 results = re.findall(r"Result:[^\r\n]+", (run / f"{source}.log").read_text())
 assert results, "Missing source test results"
 report = json.loads((run / "workload/report.json").read_text())
-status = root / "docs/WORLD_MODEL_STATUS.md"
+status = documents / "WORLD_MODEL_STATUS.md"
 s = status.read_text()
 s = s.replace("| source candidate**", "| portable fixture qualified**", 1)
 rows = {
@@ -47,7 +49,7 @@ s += ("\n- Real Git/SQLite, actual local cognition and periodic synthesis passed
       f"\n- Evidence: `{run}`."
       "\n- Accelerated fixture only; native and long-duration soak pending.\n")
 status.write_text(s)
-qual = root / "docs/QUALIFICATION.md"
+qual = documents / "QUALIFICATION.md"
 qual.write_text(qual.read_text().replace("WM-09 source qualification is pending.",
                                         "WM-09 portable host qualification passed."))
 print("WM-09 qualification recorded.")

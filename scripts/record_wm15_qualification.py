@@ -5,7 +5,9 @@ import re
 import sys
 from pathlib import Path
 
-root = Path(__file__).resolve().parent.parent
+if len(sys.argv) != 3:
+    sys.exit("Expected a run directory and a writable copy of the qualification documents")
+documents = Path(sys.argv[2]).resolve(strict=True)
 run = Path(sys.argv[1]).resolve()
 summary = set((run / "summary.txt").read_text().splitlines())
 for gate in ("setup", "format", "source", "workload", "real-git", "local-loop",
@@ -47,7 +49,7 @@ assert vision["runtime_visual_dispatch"] is False and vision["synthetic_only"] i
 outcome = vision["direct_ollixir_probe"]
 assert outcome in ("passed_two_synthetic_images", "not_run_no_eligible_local_model",
                    "failed_or_timed_out")
-status = root / "docs/WORLD_MODEL_STATUS.md"
+status = documents / "WORLD_MODEL_STATUS.md"
 s = status.read_text()
 s = s.replace("| source candidate**", "| portable fixture qualified**", 1)
 s = s.replace("WM-15 source qualification is pending;", "WM-15 host gates passed;")
@@ -91,7 +93,7 @@ s += ("\n- Real Git/SQLite, local cognition, periodic synthesis and task resumpt
       f"\n- Evidence: `{run}`."
       "\n- Multi-day soak and native integration pending.\n")
 status.write_text(s)
-qual = root / "docs/QUALIFICATION.md"
+qual = documents / "QUALIFICATION.md"
 qual.write_text(qual.read_text().replace("WM-15 source qualification is pending.",
                                         "WM-15 portable host qualification passed."))
 print("WM-15 qualification recorded. Direct synthetic probe:", outcome)

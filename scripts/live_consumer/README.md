@@ -4,7 +4,7 @@ This Mix project exercises Jarvis from a separate application. It loads the [Git
 
 `smoke.exs` reads `ROOT` for the Jarvis checkout, `FIXTURE` for the synthetic repository and `JARVIS_LOCAL_MODEL` for the model name. Set `WORLD_PROFILE` to choose the profile directory or supply `RUN` to use its `world-profile` subdirectory.
 
-The fixture has its own lockfile. See [qualification](../../docs/QUALIFICATION.md) for dependency checks and the separate live service trials.
+The fixture has its own lockfile.
 
 ## License
 

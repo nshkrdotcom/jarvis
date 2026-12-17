@@ -7,7 +7,7 @@
 #   "uvicorn",
 # ]
 # ///
-"""Exercise the real Jarvis Hindsight client. See docs/QUALIFICATION.md."""
+"""Exercise the real Jarvis Hindsight client."""
 
 import argparse
 import asyncio

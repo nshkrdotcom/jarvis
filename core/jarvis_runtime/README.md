@@ -21,7 +21,7 @@ The runtime maintains default project projections and a bounded material
 change feed. An explicitly selected structured local background route enables
 one supervised interpretation at a time, with per-project/purpose cooldown,
 coalescing and a bounded queue. Durable knowledge is committed before exposure;
-source/route revocation cancels pending and in-flight automatic work. See the [world model](../../docs/WORLD_MODEL.md) and [status notes](../../docs/WORLD_MODEL_STATUS.md).
+source/route revocation cancels pending and in-flight automatic work.
 
 Source-bound resource observations and independent TTL use the same source
 generation and sequence checks. Question-linked reads revalidate at approval,
