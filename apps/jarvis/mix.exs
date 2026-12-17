@@ -52,7 +52,7 @@ defmodule Jarvis.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib core priv assets examples mix.exs README.md LICENSE CHANGELOG.md)
+      files: ~w(lib core priv assets mix.exs README.md LICENSE CHANGELOG.md)
     ]
   end
 
