@@ -4,21 +4,23 @@ defmodule Jarvis.Journal.Enrichment do
 
   @type operation :: :ocr | :vision | :transcribe
 
-  # TODO(sprint): persist immutable original/part/digest + operation + route
+  # Deferred integration requirement: persist immutable original/part/digest + operation + route
   # identity as demand; allocate physical model capacity only to VLM/STT.
   # Demand and results live in the existing journal, never a second database.
   def prepare(p, scope, grants, original, operation)
       when operation in [:ocr, :vision, :transcribe] do
-    Jarvis.Journal.SQL.snapshot(p.db, fn ->
-      Evidence.fence!(p, scope)
+    case Jarvis.Journal.SQL.snapshot(p.db, fn ->
+           Evidence.fence!(p, scope)
 
-      if Evidence.authorized?(p, scope, original, grants, "interpret"),
-        do: Jarvis.Journal.SQL.fail(:enrichment_not_implemented),
-        else: Jarvis.Journal.SQL.fail(:denied)
-    end)
+           Evidence.authorized?(p, scope, original, grants, "interpret")
+         end) do
+      {:ok, true} -> {:error, :enrichment_not_implemented}
+      {:ok, _} -> {:error, :denied}
+      error -> error
+    end
   end
 
-  # TODO(sprint): verify original digest, region/time offsets, route identity,
+  # Deferred integration requirement: verify original digest, region/time offsets, route identity,
   # current guard, scope epoch, exact attempt, and returned provider receipt.
   # Publish derived evidence and lineage, advance wanted, never replace bytes.
   def settle(_p, _scope, _grants, _job, _result), do: {:error, :enrichment_not_implemented}

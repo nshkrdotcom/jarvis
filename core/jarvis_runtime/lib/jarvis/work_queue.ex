@@ -166,16 +166,7 @@ defmodule Jarvis.WorkQueue do
             })
 
             result =
-              case Jarvis.Core.ContinuousWork.plan(job.packet) do
-                {:rule, proposal} ->
-                  {:deterministic, proposal}
-
-                {:semantic, _} ->
-                  Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
-
-                error ->
-                  error
-              end
+              plan_interpretation(job, permit, observe)
 
             settle_interpretation(permit, c, job, result)
           end
@@ -253,6 +244,19 @@ defmodule Jarvis.WorkQueue do
       end
     else
       {:error, :denied}
+    end
+  end
+
+  defp plan_interpretation(job, permit, observe) do
+    case Jarvis.Core.ContinuousWork.plan(job.packet) do
+      {:rule, proposal} ->
+        {:deterministic, proposal}
+
+      {:semantic, _} ->
+        Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
+
+      error ->
+        error
     end
   end
 

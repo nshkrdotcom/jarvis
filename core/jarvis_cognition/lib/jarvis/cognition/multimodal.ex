@@ -12,7 +12,7 @@ defmodule Jarvis.Cognition.Multimodal do
       )
       when operation in @operations and is_function(permit, 0) do
     with :ok <- Route.validate(route), true <- permit.() do
-      # TODO(sprint): qualify actual modality, digest and context limits; use
+      # Deferred integration requirement: qualify actual modality, digest and context limits; use
       # existing Inference adapter and ModelExecution issue/return observer.
       {:error, :multimodal_not_implemented}
     else

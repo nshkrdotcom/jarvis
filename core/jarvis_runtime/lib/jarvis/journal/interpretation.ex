@@ -321,9 +321,8 @@ defmodule Jarvis.Journal.Interpretation do
   end
 
   defp validate_attempt(p, job, grants, {:deterministic, proposal}) do
-    with {:rule, ^proposal} <- Jarvis.Core.ContinuousWork.plan(job.packet) do
-      check_packet(p, job, grants, {:ok, proposal}, "attempt_prepared")
-    else
+    case Jarvis.Core.ContinuousWork.plan(job.packet) do
+      {:rule, ^proposal} -> check_packet(p, job, grants, {:ok, proposal}, "attempt_prepared")
       _ -> {:error, :invalid_rule}
     end
   end

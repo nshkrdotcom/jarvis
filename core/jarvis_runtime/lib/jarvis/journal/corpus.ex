@@ -32,12 +32,9 @@ defmodule Jarvis.Journal.Corpus do
       scanned = Enum.take(rows, 4)
 
       records =
-        Enum.flat_map(scanned, fn row ->
-          case Evidence.descriptor(p, scope, row, grants, "owner_display") do
-            nil -> []
-            _ -> [record(p, scope, row)]
-          end
-        end)
+        for row <- scanned,
+            Evidence.descriptor(p, scope, row, grants, "owner_display") != nil,
+            do: record(p, scope, row)
 
       next =
         if length(rows) > 4 do

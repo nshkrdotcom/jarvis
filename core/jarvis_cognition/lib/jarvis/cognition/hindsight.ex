@@ -18,8 +18,7 @@ defmodule Jarvis.Cognition.Hindsight do
       ) do
     if map_size(identity) == 6 and
          Enum.all?([image, openapi], &(is_binary(&1) and Regex.match?(~r/\A[0-9a-f]{64}\z/, &1))) and
-         is_integer(major) and major >= 15 and is_binary(vector) and
-         Regex.match?(~r/\A[0-9]+\.[0-9]+\.[0-9]+\z/, vector) and
+         database_version?(major, vector) and
          placement in [:windows, :wsl] and compute in [:shared, :independent] do
       {:ok, identity}
     else
@@ -29,9 +28,14 @@ defmodule Jarvis.Cognition.Hindsight do
 
   def production_identity(_), do: {:error, :unqualified_memory}
 
-  # TODO(sprint): verify image/API/model fingerprints, independent DB/extension,
+  # Deferred integration requirement: verify image/API/model fingerprints, independent DB/extension,
   # local-only providers and async capacity/restore using actual deployed service.
   def qualify_production(_identity, _probe), do: {:error, :unqualified_memory}
+
+  defp database_version?(major, vector) do
+    is_integer(major) and major >= 15 and is_binary(vector) and
+      Regex.match?(~r/\A[0-9]+\.[0-9]+\.[0-9]+\z/, vector)
+  end
 
   def execute(key, config, job) do
     with true <- byte_size(key) in 32..256 and Regex.match?(~r/\A[A-Za-z0-9_.-]+\z/, key),

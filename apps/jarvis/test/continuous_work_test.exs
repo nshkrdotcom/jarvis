@@ -379,7 +379,7 @@ defmodule Jarvis.ContinuousWorkTest do
           "incarnation" => "device-epoch",
           "first_sample" => 0,
           "sample_count" => 160,
-          "sample_rate" => 16000,
+          "sample_rate" => 16_000,
           "channels" => 1,
           "sample_format" => "s16le",
           "protected" => false

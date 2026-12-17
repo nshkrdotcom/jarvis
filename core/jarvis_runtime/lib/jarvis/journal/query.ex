@@ -246,10 +246,7 @@ defmodule Jarvis.Journal.Query do
       |> Enum.take(9)
 
     coverage =
-      cond do
-        length(rows) > 64 or length(matches) > 8 -> :limited
-        true -> :within_budget
-      end
+      if length(rows) > 64 or length(matches) > 8, do: :limited, else: :within_budget
 
     {Enum.take(matches, 8), coverage}
   end

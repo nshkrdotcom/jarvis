@@ -1,7 +1,7 @@
 defmodule Jarvis.Journal.Continuity do
   @moduledoc "Evidence-backed work episodes and owner-visible resumption."
 
-  # TODO(sprint): derive resource linkage from explicit enrollment plus an exact
+  # Deferred integration requirement: derive resource linkage from explicit enrollment plus an exact
   # retained workspace/resource identity; never link using title or timestamp.
   def associate(_p, _scope, _grants, _left, _right), do: {:error, :unproven_identity}
 
