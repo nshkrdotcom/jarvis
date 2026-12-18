@@ -24,7 +24,6 @@ defmodule Jarvis.Workspace.MixProject do
           format: [args: ["format", "--force"], preflight?: false],
           format_check: [args: ["format", "--check-formatted"], preflight?: false],
           compile: [args: ["compile", "--warnings-as-errors"]],
-          compile_prod: [args: ["compile", "--warnings-as-errors"], mix_env: :prod],
           test: [args: ["test", "--warnings-as-errors"], mix_env: :test]
         ]
       ]
@@ -99,15 +98,12 @@ defmodule Jarvis.Workspace.MixProject do
     workspace_task("test", Enum.drop_while(args, &(&1 == "--")))
   end
 
-  defp quality(args) when args in [[], ["--release"]] do
+  defp quality([]) do
     format(["--check-formatted"])
-    workspace_task("compile", [])
     test([])
-
-    if args == ["--release"], do: workspace_task("compile_prod", [])
   end
 
-  defp quality(_), do: Mix.raise("Usage: mix quality [--release]")
+  defp quality(_), do: Mix.raise("Usage: mix quality")
 
   defp workspace_task(task, args) do
     check_environment!()

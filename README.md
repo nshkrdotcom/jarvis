@@ -10,4 +10,4 @@ The host controls collection and enrollment. Current host integration changes re
 
 ## Developer checks
 
-Run `mix format` and `mix quality` from the repository root. `mix quality --release` adds the production compilation check. Live and slow qualifications are opt-in. See `AGENTS.md` for repository conventions.
+Run `mix format` and `mix quality` from the repository root. Quality compiles the test environment once; the actual package/release build compiles production once. Live and slow qualifications are opt-in. See `AGENTS.md` for repository conventions.

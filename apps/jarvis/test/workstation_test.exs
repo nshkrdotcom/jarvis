@@ -254,9 +254,25 @@ defmodule Jarvis.WorkstationTest do
 
     ids = Enum.sort([file_id, process_id])
     assert Enum.sort(Enum.map(records(gate, session), & &1.id)) == ids
+
+    assert {:ok, %{records: async_records}} =
+             Agent.get(session, fn _ ->
+               req = Jarvis.request_owner(gate, {:corpus, @scope, request()}, @actor, make_ref())
+               {:reply, result} = :gen_server.receive_response(req, 5_000)
+               result
+             end)
+
+    assert Enum.sort(Enum.map(async_records, & &1.id)) == ids
+
+    held = ticket(gate, fresh, file)
     assert {:error, :persistence_pending} = control(gate, controller, :stop)
     wait_until_clear(gate, :persistence_pending)
+    assert %{phase: :closed, storage_busy: true, usage: %{pages: 1}} = Jarvis.gate_health(gate)
+    assert {:error, :denied} = Jarvis.maintenance_enter(gate)
+    assert :ok = Jarvis.release_page(gate, held)
     wait_until_clear(gate, :storage_busy)
+    assert :ok = Jarvis.maintenance_enter(gate)
+    assert :ok = Jarvis.maintenance_leave(gate)
     assert {:error, :denied} = Jarvis.reserve_page(gate, fresh, specification(file))
 
     assert {:error, :denied} =

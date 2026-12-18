@@ -37,6 +37,43 @@ defmodule Jarvis do
   def timeline(i, scope, request), do: GenServer.call(i, {:timeline, scope, request})
   def corpus(i, scope, request), do: GenServer.call(i, {:corpus, scope, request})
 
+  @doc "Send a supported owner operation without blocking the host session. The caller owns the OTP request id and must implement the existing read-permit callback for semantic requests."
+  def request_owner(i, operation, actor, nonce),
+    do: :gen_server.send_request(i, view_request(operation, actor, nonce))
+
+  defp view_request({:collection, scope}, _actor, _nonce), do: {:collection, scope}
+
+  defp view_request({:working, scope}, _actor, _nonce) do
+    {:current_work, scope}
+  end
+
+  defp view_request({kind, scope, request}, actor, _nonce) when kind in [:timeline, :corpus] do
+    {kind, scope, Map.put(request, :actor, actor)}
+  end
+
+  defp view_request({kind, scope, question}, actor, nonce)
+       when kind in [:semantic_answer, :synthesize_answer] do
+    {kind, scope, question, actor, nonce}
+  end
+
+  defp view_request({:correct_task, _, _, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request({:select_memory, _, _, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request({:resume_task, _, _, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request({:answer, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request(_, _, _), do: :unsupported_owner_request
+
   def child_spec(%{owner: _} = opts),
     do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, type: :worker}
 

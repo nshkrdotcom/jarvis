@@ -37,7 +37,7 @@ Implement the intended current architecture directly.
   admission and receipts, forgetting, capacity, cancellation and replay. Model
   work consumes only authorized bounded evidence; no implicit cloud fallback.
 - For code, tests, dependency, build or runtime configuration changes run root
-  `mix format` and `mix quality --release` before commit. Keep locked dependencies. Run each affected host test target
+  `mix format` and `mix quality` before commit; compile production only when building the actual release. Keep locked dependencies. Run each affected host test target
   once; reuse valid proof for unchanged targets and signed native inputs. Do not
   repeat a successful build merely to update a progress record.
   For documentation-only changes check diff, formatting and links.

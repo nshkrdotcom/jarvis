@@ -13,38 +13,23 @@ defmodule Jarvis.ProfileGate do
   defp local?(p), do: is_pid(p) and node(p) == node() and Process.alive?(p)
 
   @impl true
-  def init(%{owner: owner, capability: <<_::256>> = cap, grants: grants} = options) do
+  def init(
+        %{owner: owner, capability: <<_::256>> = cap, grants: grants, journal: %{} = configured} =
+          options
+      ) do
     Process.flag(:sensitive, true)
     Process.flag(:trap_exit, true)
     true = local?(owner)
 
-    journal =
-      case Map.get(options, :journal) do
-        nil ->
-          nil
-
-        p ->
-          {:ok, active} = Journal.boot(p)
-          active
-      end
-
+    {:ok, journal} = Journal.boot(configured)
     {:ok, io_tasks} = Task.Supervisor.start_link(max_children: 5)
     queue_cap = make_ref()
-
-    {journal, queue} =
-      if journal do
-        name = {WorkQueue, self(), queue_cap}
-        {:ok, queue} = WorkQueue.start_link(name, journal.db)
-        {Map.put(journal, :oban, name), queue}
-      else
-        {nil, nil}
-      end
-
-    {:ok, capacity} =
-      Capacity.start_link(self(), not is_nil(journal) and Journal.execution_uncertainty(journal))
+    name = {WorkQueue, self(), queue_cap}
+    {:ok, queue} = WorkQueue.start_link(name, journal.db)
+    journal = Map.put(journal, :oban, name)
+    {:ok, capacity} = Capacity.start_link(self(), Journal.execution_uncertainty(journal))
 
     Process.monitor(owner)
-    Process.send_after(self(), :sweep, 250)
 
     {:ok,
      %{
@@ -61,7 +46,9 @@ defmodule Jarvis.ProfileGate do
        leases: %{},
        journal: journal,
        arm_baseline: nil,
-       journals: if(journal, do: Journal.streams(journal), else: %{}),
+       journals: Journal.streams(journal),
+       deadline_timer: nil,
+       persistence_retry: nil,
        writers: %{},
        pending_writers: %{},
        persistence_pending: false,
@@ -77,6 +64,8 @@ defmodule Jarvis.ProfileGate do
      }}
   end
 
+  def init(_), do: {:stop, :journal_required}
+
   @impl true
   def handle_call(request, {pid, _} = from, s) do
     time = now()
@@ -89,19 +78,24 @@ defmodule Jarvis.ProfileGate do
 
       {:reserve, stream, lease, wire, decoded} ->
         case Intake.request(current.intake, stream, lease, from, wire, decoded, time) do
-          {:ok, intake} -> {:noreply, transition(s, %{current | intake: intake})}
-          {:error, reason} -> {:reply, {:error, reason}, transition(s, current)}
+          {:ok, intake} ->
+            {:noreply, transition(s, drive_persistence(%{current | intake: intake}))}
+
+          {:error, reason} ->
+            {:reply, {:error, reason}, transition(s, drive_persistence(current))}
         end
 
       {:defer, action, run, next} ->
-        {:noreply, transition(s, start_db(next, action, run, from))}
+        {:noreply, transition(s, drive_persistence(start_db(next, action, run, from)))}
 
       {:read, action, run, next} ->
-        {:noreply, transition(s, start_read(next, action, run, from))}
+        {:noreply, transition(s, drive_persistence(start_read(next, action, run, from)))}
     end
   end
 
   defp transition(old, next) do
+    next = service_credit(next, now())
+
     if old.phase != next.phase do
       Diagnostics.emit(:profile_gate, %{
         component: :gate,
@@ -112,15 +106,53 @@ defmodule Jarvis.ProfileGate do
 
     if next.phase == :closed and
          (old.persistence_pending != next.persistence_pending or
+            old.maintenance != next.maintenance or
             storage_busy?(old) != storage_busy?(next)) do
       :telemetry.execute([:jarvis, :profile_gate, :drain], %{}, %{instance: self()})
+      notify_drained(next)
     end
 
-    service_credit(next, now())
+    if old.phase != :closed and next.phase == :closed do
+      if pid = old.principals[:controller], do: send(pid, {:jarvis_authority_closed, self()})
+    end
+
+    schedule_deadline(next)
+  end
+
+  defp schedule_deadline(s) do
+    deadlines =
+      Enum.map(s.offers, fn {_, offer} -> offer.until end) ++
+        Enum.map(s.intake.waiters, & &1.deadline) ++
+        for({_id, %{phase: :reserved, deadline: deadline}} <- s.intake.tickets, do: deadline)
+
+    earliest = Enum.min(deadlines, fn -> nil end)
+
+    case {s.deadline_timer, earliest} do
+      {{_, ^earliest}, _} ->
+        s
+
+      {nil, nil} ->
+        s
+
+      {previous, next} ->
+        if previous, do: Process.cancel_timer(elem(previous, 0))
+        timer = if next, do: {:erlang.start_timer(max(0, next - now()), self(), :deadline), next}
+        %{s | deadline_timer: timer}
+    end
   end
 
   defp storage_busy?(s),
-    do: not is_nil(s.db_job) or map_size(s.readers) > 0 or map_size(s.discoveries) > 0
+    do:
+      not is_nil(s.db_job) or map_size(s.readers) > 0 or map_size(s.discoveries) > 0 or
+        map_size(s.intake.tickets) > 0 or s.intake.waiters != [] or
+        map_size(s.pending_writers) > 0
+
+  defp notify_drained(s) do
+    if s.phase == :closed and is_nil(s.saved_binding) and not s.persistence_pending and
+         not storage_busy?(s) and not s.maintenance and not active_capacity?(s) do
+      if pid = s.principals[:controller], do: send(pid, {:jarvis_authority_drained, self()})
+    end
+  end
 
   defp service_credit(%{intake: %{waiters: []}} = s, _), do: s
 
@@ -322,8 +354,13 @@ defmodule Jarvis.ProfileGate do
   defp finish_db(s, %{action: {:close_writer, stream}}, {:ok, :ok}),
     do: %{s | pending_writers: Map.delete(s.pending_writers, stream)}
 
-  defp finish_db(s, %{action: {:close_writer, _}}, _error), do: close(s)
-  defp finish_db(s, %{action: :disarm}, _error), do: close(s)
+  defp finish_db(s, %{action: {:close_writer, _}}, _error), do: retry_persistence(close(s))
+  defp finish_db(s, %{action: :disarm}, _error), do: retry_persistence(close(s))
+
+  defp retry_persistence(%{persistence_retry: nil} = s),
+    do: %{s | persistence_retry: :erlang.start_timer(500, self(), :persistence)}
+
+  defp retry_persistence(s), do: s
 
   defp dispatch(
          {:register, cap, sessions, sources, controller},
@@ -358,7 +395,7 @@ defmodule Jarvis.ProfileGate do
          _
        )
        when map_size(readers) == 0 and map_size(discoveries) == 0 do
-    if active_capacity?(s),
+    if storage_busy?(s) or active_capacity?(s),
       do: deny(s),
       else: {:reply, :ok, %{s | maintenance: true, saved_binding: nil}}
   end
@@ -723,8 +760,9 @@ defmodule Jarvis.ProfileGate do
      Map.merge(health, %{
        phase: s.phase,
        persistence_pending: s.persistence_pending,
-       storage_busy: storage_busy?(s),
-       journal_boot_id: s.journal && s.journal.diagnostics.boot_id,
+       storage_busy: storage_busy?(s) or health.model_busy or health.projection_busy,
+       journal_boot_id: s.journal.diagnostics.boot_id,
+       maintenance: s.maintenance,
        waiting: length(s.intake.waiters),
        usage: Intake.usage(s.intake)
      }), s}
@@ -774,9 +812,6 @@ defmodule Jarvis.ProfileGate do
       arm_blocked?(newer, s) or map_size(s.readers) > 0 ->
         deny(s)
 
-      is_nil(s.journal) ->
-        {:reply, :confirm_arm, %{s | phase: :arming, binding: key}}
-
       true ->
         p = s.journal
 
@@ -788,14 +823,7 @@ defmodule Jarvis.ProfileGate do
     next = %{s | phase: :armed}
     # On an otherwise idle arm, resume durable backlog immediately. This task
     # contains no payload, and maintenance waits for its monitored settlement.
-    next =
-      if next.journal do
-        p = next.journal
-
-        resume_backlog(%{next | arm_baseline: {t, next.arm_baseline}}, p)
-      else
-        next
-      end
+    next = resume_backlog(%{next | arm_baseline: {t, next.arm_baseline}}, next.journal)
 
     {:reply, :ok, next}
   end
@@ -804,7 +832,8 @@ defmodule Jarvis.ProfileGate do
     binding = if newer_binding?(s, key) or s.binding == key, do: key, else: s.binding
     s = %{close(s) | binding: binding}
 
-    if binding == key and not s.persistence_pending and is_nil(s.db_job) and not s.maintenance do
+    if binding == key and not s.persistence_pending and not storage_busy?(s) and not s.maintenance and
+         not active_capacity?(s) do
       stopped(%{s | saved_binding: key})
     else
       stopped(s)
@@ -853,19 +882,28 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
+  defp drive_persistence(%{persistence_retry: ref} = s) when is_reference(ref), do: s
+
   defp drive_persistence(%{db_job: nil, persistence_pending: true, journal: p} = s) do
     generations = s.pending_writers
+
     start_db(s, :disarm, fn -> Journal.disarm(p, generations) end, nil)
+    |> ensure_persistence_progress()
   end
 
   defp drive_persistence(%{db_job: nil, pending_writers: writers} = s)
        when map_size(writers) > 0 do
     {stream, gen} = Enum.at(writers, 0)
     p = s.journals[stream]
+
     start_db(s, {:close_writer, stream}, fn -> Journal.close_writer(p, gen) end, nil)
+    |> ensure_persistence_progress()
   end
 
   defp drive_persistence(s), do: s
+
+  defp ensure_persistence_progress(%{db_job: nil} = s), do: retry_persistence(s)
+  defp ensure_persistence_progress(s), do: s
 
   defp stopped(%{persistence_pending: true} = s),
     do: {:reply, {:error, :persistence_pending}, s}
@@ -897,8 +935,7 @@ defmodule Jarvis.ProfileGate do
 
   defp close(s) do
     persist? =
-      not is_nil(s.journal) and
-        (s.phase != :closed or s.persistence_pending or map_size(s.pending_writers) > 0)
+      s.phase != :closed or s.persistence_pending or map_size(s.pending_writers) > 0
 
     s = %{
       s
@@ -965,9 +1002,13 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  def handle_info(:sweep, s) do
-    Process.send_after(self(), :sweep, 250)
-    {:noreply, transition(s, s |> sweep(now()) |> drive_persistence())}
+  def handle_info({:timeout, ref, :deadline}, %{deadline_timer: {ref, _}} = s) do
+    next = %{s | deadline_timer: nil} |> sweep(now()) |> drive_persistence()
+    {:noreply, transition(s, next)}
+  end
+
+  def handle_info({:timeout, ref, :persistence}, %{persistence_retry: ref} = s) do
+    {:noreply, transition(s, drive_persistence(%{s | persistence_retry: nil}))}
   end
 
   def handle_info({:journal_result, pid, ref, result}, %{db_job: %{pid: pid, ref: ref}} = s),
@@ -982,11 +1023,14 @@ defmodule Jarvis.ProfileGate do
 
   def handle_info({:DOWN, ref, :process, pid, _}, %{db_job: %{monitor: ref, pid: pid} = job} = s) do
     next = s |> Map.put(:db_job, nil) |> sweep(now()) |> finish_db(job, job.result)
-    {:noreply, transition(s, next)}
+    {:noreply, transition(s, drive_persistence(next))}
   end
 
-  def handle_info({:capacity_changed, capacity}, %{capacity: capacity} = s),
-    do: {:noreply, transition(s, s |> sweep(now()) |> drive_persistence())}
+  def handle_info({:capacity_changed, capacity}, %{capacity: capacity} = s) do
+    next = transition(s, s |> sweep(now()) |> drive_persistence())
+    notify_drained(next)
+    {:noreply, next}
+  end
 
   def handle_info({:DOWN, _, :process, owner, _}, %{owner: owner} = s), do: {:stop, :shutdown, s}
 
@@ -996,10 +1040,15 @@ defmodule Jarvis.ProfileGate do
         {job, readers} = Map.pop(s.readers, ref)
 
         {:noreply,
-         transition(s, finish_db(sweep(%{s | readers: readers}, now()), job, job.result))}
+         transition(
+           s,
+           finish_db(sweep(%{s | readers: readers}, now()), job, job.result)
+           |> drive_persistence()
+         )}
 
       s.discoveries[ref] == pid ->
-        {:noreply, transition(s, %{s | discoveries: Map.delete(s.discoveries, ref)})}
+        {:noreply,
+         transition(s, drive_persistence(%{s | discoveries: Map.delete(s.discoveries, ref)}))}
 
       s.monitors[pid] != ref ->
         {:noreply, s}
@@ -1082,9 +1131,7 @@ defmodule Jarvis.ProfileGate do
   end
 
   defp arm_blocked?(newer, s) do
-    not newer or s.maintenance or s.persistence_pending or not is_nil(s.db_job) or
-      active_capacity?(s) or
-      map_size(s.discoveries) > 0
+    not newer or s.maintenance or s.persistence_pending or storage_busy?(s) or active_capacity?(s)
   end
 
   defp resume_backlog(next, p) do
