@@ -1,5 +1,5 @@
 defmodule Jarvis.Journal.Restriction do
-  @moduledoc "Guarded resumable restriction; bounded ordinary expiry. No claim of external erasure."
+  @moduledoc "Guarded resumable explicit restriction. No claim of external erasure."
   import Jarvis.Journal.SQL
   @limit 4096
 
@@ -138,24 +138,23 @@ defmodule Jarvis.Journal.Restriction do
     affected
   end
 
-  def withdraw(db, scope, originals, reason \\ :forgotten)
-      when reason in [:forgotten, :expired] do
+  def withdraw(db, scope, originals) do
     affected = closure(db, scope, originals)
-    for [id, source, _] <- affected, do: purge(db, scope, id, source, reason)
+    for [id, source, _] <- affected, do: purge(db, scope, id, source)
     rebuild(db, scope)
     %{originals: length(originals), affected: length(affected)}
   end
 
-  defp purge(db, scope, id, source, reason) do
+  defp purge(db, scope, id, source) do
     # Dependents first, including external publication withdrawal. Access is
     # closed by the host throughout a persistent multi-transaction operation.
     for name <-
-          ~w(withdraw_generation withdraw_feed remove_selection remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_members reset_unit_result task_unclose task_head_recover task_claim_recover remove_task_focus remove_task_edges clear_task_parent remove_task remove_task_claim) do
+          ~w(remove_owner_target remove_work reset_head reset_interpreted remove_unit_manifest reset_members reset_unit_result task_unclose task_head_recover task_claim_recover remove_task_focus remove_task_edges clear_task_parent remove_task remove_task_claim) do
       query(db, name, [scope, id])
     end
 
     if source do
-      query(db, if(reason == :expired, do: "mark_expired", else: "mark"), [scope, id])
+      query(db, "mark", [scope, id])
       for name <- ~w(clear_ack clear_duplicate retire), do: query(db, name, [scope, id])
     end
 
@@ -193,7 +192,7 @@ defmodule Jarvis.Journal.Restriction do
 
   defp purge_batch(batch, p, scope, operation) do
     for [id, source, ord] <- batch do
-      purge(p.db, scope, id, source, :forgotten)
+      purge(p.db, scope, id, source)
       write(p.db, "restriction_remove_target", [operation, ord])
     end
   end

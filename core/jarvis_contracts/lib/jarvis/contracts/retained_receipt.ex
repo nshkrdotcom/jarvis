@@ -4,7 +4,7 @@ defmodule Jarvis.Contracts.RetainedReceipt do
   The journal frontier may be beyond the submitted page after lost delivery.
   """
   alias Jarvis.Contracts.EvidenceIdentity
-  alias EvidenceIdentity.Gap
+  alias EvidenceIdentity.{Gap, Checkpoint}
 
   @enforce_keys [:status, :first_seq, :end_seq, :next_seq, :frontier_checkpoint, :dispositions]
   defstruct @enforce_keys ++ [:retirement]
@@ -67,6 +67,13 @@ defmodule Jarvis.Contracts.RetainedReceipt do
        when is_nil(count) or (is_integer(count) and count > 0) do
     if last == seq + (count || 1) - 1, do: positions(items, rows, last + 1)
   end
+
+  defp positions(
+         [%Checkpoint{} | items],
+         [%{seq: seq, end_seq: seq, status: :checkpoint, artifact: nil} | rows],
+         seq
+       ),
+       do: positions(items, rows, seq + 1)
 
   defp positions(
          [%EvidenceIdentity{} | items],

@@ -6,17 +6,19 @@ defmodule Jarvis.ProfileGate do
   defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias Jarvis.{Capacity, Diagnostics, Intake, Journal, WorkQueue}
   alias Jarvis.Core.SourceItem
-  alias Jarvis.Journal.{Evidence, Query, Tasks, Memory}
+  alias Jarvis.Journal.{Evidence, Query, Tasks}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
   defp now, do: System.monotonic_time(:millisecond)
   defp local?(p), do: is_pid(p) and node(p) == node() and Process.alive?(p)
 
   @impl true
-  def init(
-        %{owner: owner, capability: <<_::256>> = cap, grants: grants, journal: %{} = configured} =
-          options
-      ) do
+  def init(%{
+        owner: owner,
+        capability: <<_::256>> = cap,
+        grants: grants,
+        journal: %{} = configured
+      }) do
     Process.flag(:sensitive, true)
     Process.flag(:trap_exit, true)
     true = local?(owner)
@@ -25,8 +27,8 @@ defmodule Jarvis.ProfileGate do
     {:ok, io_tasks} = Task.Supervisor.start_link(max_children: 5)
     queue_cap = make_ref()
     name = {WorkQueue, self(), queue_cap}
-    {:ok, queue} = WorkQueue.start_link(name, journal.db)
-    journal = Map.put(journal, :oban, name)
+    {:ok, queue} = WorkQueue.start_link(name, journal, grants)
+    journal = if queue, do: Map.put(journal, :oban, name), else: journal
     {:ok, capacity} = Capacity.start_link(self(), Journal.execution_uncertainty(journal))
 
     Process.monitor(owner)
@@ -59,7 +61,6 @@ defmodule Jarvis.ProfileGate do
        discoveries: %{},
        db_job: nil,
        capacity: capacity,
-       memory: Map.get(options, :memory),
        maintenance: false
      }}
   end
@@ -501,7 +502,12 @@ defmodule Jarvis.ProfileGate do
          true <- length(items) <= Map.get(s.grants[stream].capture, :items, 1),
          true <- :erlang.external_size(items) <= limit do
       recorded = System.system_time(:microsecond)
-      run = fn -> Journal.admit(p, gen, seq, previous, following, items, recorded, d) end
+      interpret? = Evidence.interpretation_route?(p, s.grants[stream])
+
+      run = fn ->
+        Journal.admit(p, gen, seq, previous, following, items, recorded, d, interpret?)
+      end
+
       {:read, {:admit, id, pid, stream, lease, d}, run, s}
     else
       _ -> deny(s)
@@ -509,7 +515,7 @@ defmodule Jarvis.ProfileGate do
   end
 
   defp dispatch({:work_scopes, cap}, _pid, %{queue_cap: cap, phase: :armed, journal: p} = s, _)
-       when not is_nil(p), do: {:reply, {:ok, Evidence.scopes(p)}, s}
+       when not is_nil(p), do: {:reply, {:ok, interpretation_scopes(p, s.grants)}, s}
 
   defp dispatch(
          {:work_acquire, cap, kind, key},
@@ -517,7 +523,7 @@ defmodule Jarvis.ProfileGate do
          %{queue_cap: cap, phase: :armed, journal: %{} = p} = s,
          _
        ) do
-    scope = Enum.find(Evidence.scopes(p), &(WorkQueue.scope_key(&1) == key))
+    scope = Enum.find(interpretation_scopes(p, s.grants), &(WorkQueue.scope_key(&1) == key))
 
     cond do
       is_nil(scope) ->
@@ -530,12 +536,6 @@ defmodule Jarvis.ProfileGate do
 
       kind in [:interpret, :recover] ->
         acquire_work(s, :model, kind, pid, scope)
-
-      kind == :project and is_map(s.memory) ->
-        acquire_work(s, :projection, kind, pid, scope)
-
-      kind == :project ->
-        {:reply, {:error, :disabled}, s}
 
       true ->
         {:reply, {:error, :busy}, s}
@@ -563,7 +563,7 @@ defmodule Jarvis.ProfileGate do
   end
 
   defp dispatch({:work_release, cap, kind, binding}, pid, %{queue_cap: cap} = s, _)
-       when kind in [:interpret, :recover, :project] do
+       when kind in [:interpret, :recover] do
     {:reply, Capacity.release(s.capacity, lane(kind), pid, binding, kind), s}
   end
 
@@ -600,20 +600,6 @@ defmodule Jarvis.ProfileGate do
      end, s}
   end
 
-  defp dispatch(
-         {:select_memory, scope, task, revision, claim},
-         pid,
-         %{phase: :armed, principals: %{sessions: pid}, journal: %{} = p, memory: %{}} = s,
-         _
-       ) do
-    grants = s.grants
-
-    {:read, {:history, pid, read_key(s)},
-     fn ->
-       Memory.select(p, scope, grants, task, revision, claim, System.system_time(:microsecond))
-     end, s}
-  end
-
   defp dispatch({:semantic_permit, key, nonce}, worker, s, _) do
     if read_key(s) == key and
          Enum.any?(s.readers, fn {_, job} ->
@@ -645,7 +631,7 @@ defmodule Jarvis.ProfileGate do
          %{principals: %{sessions: pid}, journal: %{}} = s,
          _
        )
-       when kind in [:semantic_answer, :synthesize_answer] and is_binary(question) and
+       when kind in [:synthesize_answer] and is_binary(question) and
               byte_size(question) in 1..1024 do
     case read_key(s) do
       nil ->
@@ -704,7 +690,6 @@ defmodule Jarvis.ProfileGate do
             nil -> p
           end
 
-        p = Map.put(p, :memory_enabled, is_map(s.memory))
         {:read, {:history, pid, key}, fn -> Query.current(p, scope, grants) end, s}
     end
   end
@@ -761,7 +746,7 @@ defmodule Jarvis.ProfileGate do
      Map.merge(health, %{
        phase: s.phase,
        persistence_pending: s.persistence_pending,
-       storage_busy: storage_busy?(s) or health.model_busy or health.projection_busy,
+       storage_busy: storage_busy?(s) or health.model_busy,
        journal_boot_id: s.journal.diagnostics.boot_id,
        maintenance: s.maintenance,
        waiting: length(s.intake.waiters),
@@ -777,8 +762,7 @@ defmodule Jarvis.ProfileGate do
       journal: s.journal,
       scope: scope,
       grants: s.grants,
-      binding: s.binding,
-      memory: s.memory
+      binding: s.binding
     }
 
   defp acquire_work(s, lane, kind, pid, scope) do
@@ -789,16 +773,15 @@ defmodule Jarvis.ProfileGate do
   end
 
   defp lane(kind) when kind in [:interpret, :recover], do: :model
-  defp lane(:project), do: :projection
 
-  defp work_holder?(s, kind, pid, binding) when kind in [:interpret, :recover, :project],
+  defp work_holder?(s, kind, pid, binding) when kind in [:interpret, :recover],
     do: Capacity.holder?(s.capacity, lane(kind), pid, binding, kind)
 
   defp work_holder?(_, _, _, _), do: false
 
   defp active_capacity?(s) do
     h = Capacity.status(s.capacity)
-    h.model_busy or h.projection_busy
+    h.model_busy
   end
 
   defp newer_binding?(%{binding: nil}, _), do: true
@@ -993,7 +976,7 @@ defmodule Jarvis.ProfileGate do
   @impl true
   def handle_info({:journal_wake, cap, key}, %{queue_cap: cap, phase: :armed, journal: p} = s)
       when not is_nil(p) do
-    scope = Enum.find(Evidence.scopes(p), &(WorkQueue.scope_key(&1) == key))
+    scope = Enum.find(interpretation_scopes(p, s.grants), &(WorkQueue.scope_key(&1) == key))
     # Dropping a wake under pressure is safe: the durable cursor is intact.
     if scope && map_size(s.readers) < 3 &&
          not Enum.any?(s.readers, fn {_, j} -> j.action == {:wake_work, key} end) do
@@ -1132,22 +1115,24 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp recall_memory(memory, question, permit, p, scope, grants) do
-    if is_map(memory) and String.valid?(question) and permit.(),
-      do: Memory.recall(p, scope, grants, memory, question, permit),
-      else: Query.answer(p, scope, grants, question, %{memory: :unavailable})
-  end
-
   defp arm_blocked?(newer, s) do
     not newer or s.maintenance or s.persistence_pending or storage_busy?(s) or active_capacity?(s)
   end
+
+  defp interpretation_scopes(p, grants),
+    do: Enum.filter(Evidence.scopes(p), &Evidence.interpretation_enabled?(p, grants, &1))
+
+  defp resume_backlog(%{queue: nil} = next, _p), do: next
 
   defp resume_backlog(next, p) do
     case start_io(
            next,
            :wake_work,
            fn ->
-             Enum.each(Evidence.scopes(p), &WorkQueue.wake(p, &1))
+             Enum.each(interpretation_scopes(p, next.grants), fn scope ->
+               WorkQueue.wake_if_pending(p, scope, next.grants)
+             end)
+
              :ok
            end,
            nil
@@ -1177,10 +1162,9 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp semantic_read(kind, scope, question, actor, nonce, pid, key, s) do
+  defp semantic_read(_kind, scope, question, actor, nonce, pid, key, s) do
     {p, grants} = read_context(s)
     gate = self()
-    memory = s.memory
 
     permit = fn ->
       GenServer.call(gate, {:semantic_permit, key, nonce}) == :ok and
@@ -1189,15 +1173,7 @@ defmodule Jarvis.ProfileGate do
 
     capacity = fn action -> GenServer.call(gate, {:query_capacity, key, nonce, action}) end
 
-    run =
-      case kind do
-        :synthesize_answer ->
-          fn -> Query.synthesize(p, scope, grants, question, permit, capacity) end
-
-        :semantic_answer ->
-          fn -> recall_memory(memory, question, permit, p, scope, grants) end
-      end
-
-    {:read, {:semantic, pid, key, nonce}, run, s}
+    {:read, {:semantic, pid, key, nonce},
+     fn -> Query.synthesize(p, scope, grants, question, permit, capacity) end, s}
   end
 end

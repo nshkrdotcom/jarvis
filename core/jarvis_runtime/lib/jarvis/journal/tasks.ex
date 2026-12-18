@@ -36,7 +36,6 @@ defmodule Jarvis.Journal.Tasks do
               current_revision: current_revision,
               current_artifact: current_artifact,
               original: id,
-              retry_original: Enum.find_value(claims, & &1.retry_original),
               cut: cut,
               effective_us: time,
               inputs: Enum.map(claims, & &1.artifact),
@@ -52,25 +51,18 @@ defmodule Jarvis.Journal.Tasks do
 
   def candidates(_, _, _, _, _), do: []
 
-  # Only editor text bindings have a host-verified common document
-  # identity across sources. Other resource names are source-local.
+  # Resource names are source-local; temporal proximity is not affiliation.
   defp same_resource?([_, _, _, source, _, _, _, resource], [_, _, _, source, _, _, _, resource]),
     do: true
-
-  defp same_resource?(
-         [_, _, "editor.change", _, "editor.text", _, _, resource],
-         [_, _, "editor.change", _, "editor.text", _, _, resource]
-       ),
-       do: true
 
   defp same_resource?(_, _), do: false
 
   # The claim establishing the resource match must fit in the packet, even
-  # if three other fields sort before it. Preserve retry evidence next.
+  # if three other fields sort before it.
   defp candidate_summary(claims, original) do
     claims
     |> Enum.sort_by(fn claim ->
-      {not Enum.any?(claim.support, &(Enum.at(&1, 1) == original)), is_nil(claim.retry_original)}
+      not Enum.any?(claim.support, &(Enum.at(&1, 1) == original))
     end)
     |> Enum.take(3)
   end
@@ -168,21 +160,6 @@ defmodule Jarvis.Journal.Tasks do
     end
   end
 
-  defp withdraw_changed_selection(db, scope, task, field) do
-    key = task <> ":" <> field
-
-    case query(db, "memory_selection", [scope, key]) do
-      [[_, _, claim]] ->
-        if query(db, "task_claim_selected", [scope, task, claim]) == [] do
-          query(db, "memory_withdraw_selection", [scope, key])
-          query(db, "memory_supersede", [scope, key])
-        end
-
-      _ ->
-        :ok
-    end
-  end
-
   def list(p, scope, grants) do
     Enum.flat_map(query(p.db, "task_current_rows", [scope]), fn [task, status, revision] ->
       case visible(p, scope, revision, grants) do
@@ -203,7 +180,6 @@ defmodule Jarvis.Journal.Tasks do
               revision: revision,
               body: body,
               claims: claims,
-              memory_choices: memory_choices(p, scope, grants, claims),
               undated:
                 visible_claims(p, scope, grants, query(p.db, "task_undated", [scope, task])),
               questions: questions
@@ -213,18 +189,8 @@ defmodule Jarvis.Journal.Tasks do
     end)
   end
 
-  defp memory_choices(%{read_mode: :saved}, _, _, _), do: []
-
-  defp memory_choices(%{memory_enabled: true} = p, scope, grants, claims) do
-    for %{artifact: id, value: value} <- claims,
-        selectable?(value) and authorized?(p, scope, id, grants, "project"),
-        do: id
-  end
-
-  defp memory_choices(_, _, _, _), do: []
-
   # An exact revision check binds an owner correction. Supersede the current
-  # memory selection in the same transaction; never copy old claims as facts.
+  # Never copy old claims as facts.
   def correct_task(
         p,
         scope,
@@ -236,8 +202,6 @@ defmodule Jarvis.Journal.Tasks do
       )
       when field in ~w(objective activity blocker resource significance disposition) and
              is_binary(correction) and byte_size(correction) in 1..1024 do
-    p = Jarvis.Journal.Retention.sample(p, scope)
-
     Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
 
@@ -345,8 +309,6 @@ defmodule Jarvis.Journal.Tasks do
   def resume(p, scope, grants, task, cut, until_us)
       when is_binary(task) and cut in 0..9_223_372_036_854_775_807 and
              until_us in -9_223_372_036_854_775_808..9_223_372_036_854_775_807 do
-    p = Jarvis.Journal.Retention.sample(p, scope)
-
     snapshot(p.db, fn ->
       fence!(p, scope)
       [[latest]] = query(p.db, "scope_cut", [scope])
@@ -374,8 +336,7 @@ defmodule Jarvis.Journal.Tasks do
           field: field,
           artifact: claim,
           value: value,
-          support: direct_support(body, lineage),
-          retry_original: retry_original(body)
+          support: direct_support(body, lineage)
         }
       ]
     else
@@ -389,15 +350,6 @@ defmodule Jarvis.Journal.Tasks do
     ids = MapSet.new(support, & &1["original"])
     Enum.filter(lineage, &MapSet.member?(ids, Enum.at(&1, 1)))
   end
-
-  defp retry_original(%{
-         "field" => "stage",
-         "relation" => "retry",
-         "support" => [_, _, %{"original" => invocation}]
-       }),
-       do: invocation
-
-  defp retry_original(_), do: nil
 
   defp current_lineage?(p, scope, claim, route, grants) do
     case query(p.db, "lineage_originals", [scope, claim, scope, scope]) do
@@ -626,7 +578,6 @@ defmodule Jarvis.Journal.Tasks do
 
     write(db, "task_claim_event", [scope, task, field, artifact])
     if is_integer(occurred), do: write(db, "task_claim_refresh", [scope, task, field])
-    withdraw_changed_selection(db, scope, task, field)
   end
 
   # All inputs have already passed visibility checks in this snapshot. An

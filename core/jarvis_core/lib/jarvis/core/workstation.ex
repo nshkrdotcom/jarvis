@@ -119,7 +119,22 @@ defmodule Jarvis.Core.Workstation do
   end
 
   defp origin?("process.events", _), do: false
-  defp origin?(_, _), do: true
+
+  defp origin?("filesystem.events", %{
+         upstream_key: key,
+         upstream_rev: "1",
+         occurred_us: time,
+         time_basis: basis,
+         fields: %{"session" => session},
+         origins: [[session, 0, 0, {:bytes, occurrence}, time, stop]]
+       })
+       when is_binary(key) and is_binary(occurrence) and is_integer(time) do
+    basis in ~w(source_utc observed_by_host) and time >= 0 and stop == time + 1 and
+      Regex.match?(~r/\A[0-9a-f]{32}\z/, key) and
+      occurrence == :crypto.hash(:sha256, Base.decode16!(key, case: :lower))
+  end
+
+  defp origin?(_, _), do: false
 
   defp present?(f, keys), do: Enum.all?(keys, &Map.has_key?(f, &1))
   defp absent?(f, keys), do: Enum.all?(keys, &(not Map.has_key?(f, &1)))

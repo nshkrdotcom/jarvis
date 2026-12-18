@@ -1,14 +1,12 @@
 defmodule Jarvis.Journal.Corpus do
   @moduledoc "Owner-authorized bounded original-record export; no second store or model calls."
   import Jarvis.Journal.SQL
-  alias Jarvis.Journal.{Evidence, Retention}
+  alias Jarvis.Journal.Evidence
   alias Jarvis.Core.TimelineCursor
 
   def page(p, scope, grants, %{from_us: from, until_us: until, cursor: cursor, actor: actor})
       when is_integer(from) and is_integer(until) and from < until and is_binary(actor) and
              byte_size(actor) == 64 do
-    p = Retention.sample(p, scope)
-
     snapshot(p.db, fn ->
       Evidence.fence!(p, scope)
       [[cut]] = query(p.db, "scope_cut", [scope])

@@ -21,14 +21,6 @@ defmodule Jarvis.Capacity do
 
   def status(server), do: GenServer.call(server, :status)
 
-  # Atomically reserve projection plus model for full Hindsight
-  # when it uses the same physical engine. Hold until async settlement is proven.
-  def acquire_memory(server, pid, binding),
-    do: GenServer.call(server, {:acquire_memory, pid, binding})
-
-  def release_memory(server, pid, binding),
-    do: GenServer.call(server, {:release_memory, pid, binding})
-
   @impl true
   def init({owner, blocked}) do
     Process.flag(:sensitive, true)
@@ -38,7 +30,7 @@ defmodule Jarvis.Capacity do
 
   @impl true
   def handle_call({:acquire, lane, pid, binding, kind}, {owner, _}, %{owner: owner} = s)
-      when lane in [:model, :projection] and is_pid(pid) do
+      when lane == :model and is_pid(pid) do
     if Map.has_key?(s.slots, lane) or blocked?(s, lane, kind) do
       {:reply, {:error, :busy}, s}
     else
@@ -80,27 +72,8 @@ defmodule Jarvis.Capacity do
       {:reply,
        %{
          model_busy: Map.has_key?(s.slots, :model),
-         projection_busy: Map.has_key?(s.slots, :projection),
          model_quarantined: s.blocked
        }, s}
-
-  def handle_call({:acquire_memory, pid, binding}, {owner, _} = from, %{owner: owner} = s)
-      when is_pid(pid) do
-    if map_size(s.slots) == 0 and not s.blocked do
-      {:reply, :ok, next} = handle_call({:acquire, :model, pid, binding, :memory}, from, s)
-      handle_call({:acquire, :projection, pid, binding, :memory}, from, next)
-    else
-      {:reply, {:error, :busy}, s}
-    end
-  end
-
-  def handle_call({:release_memory, pid, binding}, {owner, _}, %{owner: owner} = s) do
-    if Enum.all?([:model, :projection], &matches?(s.slots[&1], pid, binding, :memory)) do
-      {:reply, :ok, s |> drop(:model) |> drop(:projection)}
-    else
-      {:reply, {:error, :denied}, s}
-    end
-  end
 
   def handle_call(_, _, s), do: {:reply, {:error, :denied}, s}
 

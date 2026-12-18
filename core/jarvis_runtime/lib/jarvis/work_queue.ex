@@ -1,17 +1,25 @@
 defmodule Jarvis.WorkQueue do
   @moduledoc "Per-profile durable execution opportunities; domain rows own settlement."
   alias Jarvis.Diagnostics
-  alias Jarvis.Journal.{Repo, Context, Interpretation, Memory}
-  alias Jarvis.WorkQueue.{Discover, Interpret, Project, Repair}
+  alias Jarvis.Journal.{Repo, Context, Evidence, Interpretation}
+  alias Jarvis.WorkQueue.{Discover, Interpret, Repair}
 
-  def start_link(name, repo) do
+  def start_link(name, journal, grants) do
+    if Evidence.interpretation_enabled?(journal, grants) do
+      start_interpretation_queue(name, journal.db)
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp start_interpretation_queue(name, repo) do
     Oban.start_link(
       name: name,
       repo: {Repo, log: false, dynamic_repo: fn -> repo end},
       engine: Oban.Engines.Lite,
       prefix: false,
       shutdown_grace_period: 2_000,
-      queues: [discovery: 1, cognition: 1, projection: 1],
+      queues: [discovery: 1, cognition: 1],
       cron: [crontab: [{"* * * * *", Repair}]],
       lifeline: [rescue_after: :timer.minutes(5)],
       pruner: [max_age: 86_400]
@@ -33,6 +41,20 @@ defmodule Jarvis.WorkQueue do
   def wake(%{oban: name}, scope), do: insert(name, Discover.new(%{"scope" => scope_key(scope)}))
   def wake(_, _), do: :ok
 
+  # Retain missed-wake recovery with indexed frontier checks. Optional lanes
+  # need their own settlement/recovery checks only when actually configured.
+  def wake_if_pending(p, scope, grants) do
+    if Evidence.interpretation_enabled?(p, grants, scope) do
+      case Context.pending?(p, scope) do
+        {:ok, true} -> wake(p, scope)
+        {:ok, false} -> :ok
+        error -> error
+      end
+    else
+      :ok
+    end
+  end
+
   defp insert(name, changeset) do
     case Oban.insert(name, changeset) do
       {:ok, _} -> :ok
@@ -44,10 +66,10 @@ defmodule Jarvis.WorkQueue do
     :exit, _ -> {:error, :queue_unavailable}
   end
 
-  def repair(%Oban.Job{conf: %{name: {__MODULE__, gate, cap} = name}}) do
+  def repair(%Oban.Job{conf: %{name: {__MODULE__, gate, cap}}}) do
     case GenServer.call(gate, {:work_scopes, cap}) do
       {:ok, scopes} ->
-        if Enum.all?(scopes, &(insert(name, Discover.new(%{"scope" => scope_key(&1)})) == :ok)),
+        if Enum.all?(scopes, &(repair_scope(gate, cap, &1) == :ok)),
           do: :ok,
           else: {:error, :queue_unavailable}
 
@@ -58,6 +80,23 @@ defmodule Jarvis.WorkQueue do
     _ -> {:error, :repair_unavailable}
   catch
     :exit, _ -> {:error, :repair_unavailable}
+  end
+
+  defp repair_scope(gate, cap, scope) do
+    case GenServer.call(gate, {:work_acquire, cap, :discover, scope_key(scope)}) do
+      {:ok, c} ->
+        try do
+          wake_if_pending(c.journal, c.scope, c.grants)
+        after
+          GenServer.call(gate, {:work_release, cap, :discover, c.binding})
+        end
+
+      {:error, :busy} ->
+        {:error, :busy}
+
+      _ ->
+        :ok
+    end
   end
 
   def perform(
@@ -106,20 +145,17 @@ defmodule Jarvis.WorkQueue do
   end
 
   defp run(:discover, name, gate, cap, c, _) do
-    recover(c, gate, cap)
+    interpret? = Evidence.interpretation_enabled?(c.journal, c.grants, c.scope)
+    if interpret?, do: recover(c, gate, cap)
 
     with {:ok, scan} <-
            Context.discover(c.journal, c.scope, c.grants, System.system_time(:microsecond)),
-         {:ok, units} <- Interpretation.pending_units(c.journal, c.scope),
+         {:ok, units} <-
+           if(interpret?, do: Interpretation.pending_units(c.journal, c.scope), else: {:ok, []}),
          true <-
            Enum.all?(units, fn unit ->
              insert(name, Interpret.new(%{"scope" => scope_key(c.scope), "unit" => unit})) == :ok
-           end),
-         :ok <-
-           if(c.memory,
-             do: insert(name, Project.new(%{"scope" => scope_key(c.scope)})),
-             else: :ok
-           ) do
+           end) do
       case scan do
         %{scanned: scanned, wanted: wanted} when scanned < wanted -> {:snooze, 1}
         %{collecting: n} when n > 0 -> {:snooze, 1}
@@ -194,25 +230,6 @@ defmodule Jarvis.WorkQueue do
     end
   end
 
-  defp run(:project, _name, gate, cap, c, _) do
-    case Memory.prepare(c.journal, c.scope, c.grants, c.memory) do
-      {:ok, %{action: _} = job} ->
-        permit = fn -> GenServer.call(gate, {:work_permit, cap, :project, c.binding}) == :ok end
-        result = c.memory.adapter.execute(Map.put(c.memory, :permit, permit), job)
-
-        settle_projection(permit, c, job, result)
-
-      {:ok, _} ->
-        :ok
-
-      {:error, :stale_authority} ->
-        :ok
-
-      _ ->
-        {:snooze, 2}
-    end
-  end
-
   defp recover(c, gate, cap) do
     case GenServer.call(gate, {:work_acquire, cap, :recover, scope_key(c.scope)}) do
       {:ok, recovery} ->
@@ -246,18 +263,8 @@ defmodule Jarvis.WorkQueue do
     end
   end
 
-  defp plan_interpretation(job, permit, observe) do
-    case Jarvis.Core.ContinuousWork.plan(job.packet) do
-      {:rule, proposal} ->
-        {:deterministic, proposal}
-
-      {:semantic, _} ->
-        Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
-
-      error ->
-        error
-    end
-  end
+  defp plan_interpretation(job, permit, observe),
+    do: Jarvis.Cognition.interpret_context(job.route, job.packet, permit, observe)
 
   defp settle_interpretation(permit, c, job, result) do
     case settle(
@@ -288,19 +295,6 @@ defmodule Jarvis.WorkQueue do
         })
 
         if reason == :denied, do: :ok, else: {:error, :settlement_unavailable}
-    end
-  end
-
-  defp settle_projection(permit, c, job, result) do
-    case settle(permit, fn -> Memory.settle(c.journal, c.grants, job, result) end, 10) do
-      {:ok, disposition} when disposition in [:applied, :retired, :published, :withdrawn] ->
-        {:snooze, 1}
-
-      {:error, :denied} ->
-        :ok
-
-      _ ->
-        {:snooze, 5}
     end
   end
 end
@@ -336,17 +330,6 @@ defmodule Jarvis.WorkQueue.Interpret do
         result
     end
   end
-end
-
-defmodule Jarvis.WorkQueue.Project do
-  @moduledoc false
-  use Oban.Worker,
-    queue: :projection,
-    max_attempts: 10,
-    unique: [period: :infinity, states: :incomplete]
-
-  @impl true
-  def perform(job), do: Jarvis.WorkQueue.perform(job, :project)
 end
 
 defmodule Jarvis.WorkQueue.Repair do

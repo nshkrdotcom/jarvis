@@ -55,12 +55,14 @@ defmodule Jarvis.WorkstationTest do
           }),
         else: fields
 
+    file_id = String.slice(native, 0, 32)
+
     %EvidenceIdentity{
       kind: d.representation,
-      schema: 1,
+      schema: 2,
       representation: d.representation,
       resource: Workstation.resource_id(d.locator, fields),
-      upstream_key: if(process?, do: native, else: "fixture-#{pos}"),
+      upstream_key: if(process?, do: native, else: file_id),
       upstream_rev: "1",
       occurred_us: pos,
       time_basis: "source_utc",
@@ -77,7 +79,16 @@ defmodule Jarvis.WorkstationTest do
               pos + 1
             ]
           ],
-          else: [["fixture-session", pos, pos, nil, pos, pos + 1]]
+          else: [
+            [
+              "fixture-session",
+              0,
+              0,
+              {:bytes, :crypto.hash(:sha256, Base.decode16!(file_id, case: :lower))},
+              pos,
+              pos + 1
+            ]
+          ]
         ),
       fields: fields,
       parts: []
@@ -129,7 +140,13 @@ defmodule Jarvis.WorkstationTest do
 
     grants =
       Map.new([file_descriptor(), process_descriptor()], fn d ->
-        {d.stream, %{capture: specification(d), retain: true, owner_display: true, extract: true}}
+        {d.stream,
+         %{
+           capture: specification(d),
+           retain: true,
+           owner_display: true,
+           extract: d.representation == "filesystem.events"
+         }}
       end)
 
     gate =
@@ -217,7 +234,8 @@ defmodule Jarvis.WorkstationTest do
     session = principal()
     manager = principal()
     controller = start_supervised!({Jarvis.TestController, self()})
-    gate = start_gate(%{p | db: database(path)}, session, manager, controller)
+    db = database(path)
+    gate = start_gate(%{p | db: db}, session, manager, controller)
     assert {:error, :denied} = offer(gate, manager, file.stream, self())
     arm(gate, controller, 1)
     assert {:error, :denied} = Jarvis.delegate_source(gate, self(), @scope, @file_source, "main")
@@ -240,6 +258,12 @@ defmodule Jarvis.WorkstationTest do
     assert :ok = Jarvis.release_page(gate, stale_ticket)
     assert %{usage: %{pages: 0}} = Jarvis.gate_health(gate)
 
+    assert {:ok, %{dispositions: [%{artifact: ^file_id, status: :duplicate}], next_seq: 3}} =
+             deliver(gate, fresh, file, 2, "file-1", "file-2", file_event())
+
+    assert {:ok, %{dispositions: [%{artifact: nil, status: :checkpoint}], next_seq: 4}} =
+             deliver(gate, fresh, file, 3, "file-2", "file-3", %EvidenceIdentity.Checkpoint{})
+
     {proc_lease, %{next_seq: 1}} = open(gate, manager, process)
     event = process_event()
 
@@ -251,6 +275,20 @@ defmodule Jarvis.WorkstationTest do
 
     assert {:ok, %{dispositions: [%{artifact: ^process_id, status: :duplicate}], next_seq: 3}} =
              deliver(gate, proc_lease, process, 2, "proc-1", "proc-2", event)
+
+    # No configured interpretation: neither source schedules a background job.
+    # The measured view reads the extract-authorized file, not the newer process
+    # that has retention/display but no extraction grant.
+    assert {:ok, %{measured: %{"original" => ^file_id}, interpreted: nil}} =
+             Agent.get(session, fn _ -> Jarvis.current_work(gate, @scope) end)
+
+    assert {:ok, {[], [[0]], [[0]]}} =
+             Jarvis.Journal.SQL.snapshot(db, fn ->
+               {Jarvis.Journal.SQL.query(db, "extract_cursor", [@scope]),
+                Jarvis.Journal.Repo.query!(
+                  "SELECT count(*) FROM artifact WHERE origin <> 'observed'"
+                ).rows, Jarvis.Journal.Repo.query!("SELECT count(*) FROM oban_jobs").rows}
+             end)
 
     ids = Enum.sort([file_id, process_id])
     assert Enum.sort(Enum.map(records(gate, session), & &1.id)) == ids
@@ -293,6 +331,7 @@ defmodule Jarvis.WorkstationTest do
     arm(gate, controller, 2)
     assert Enum.sort(Enum.map(records(gate, session), & &1.id)) == ids
     assert {_, %{next_seq: 3, checkpoint: "proc-2"}} = open(gate, manager, process)
+    assert {_, %{next_seq: 4, checkpoint: "file-3"}} = open(gate, manager, file)
   end
 
   test "portable semantics reject unscoped paths, raw fields, invalid exit and forged identities" do
@@ -302,7 +341,7 @@ defmodule Jarvis.WorkstationTest do
     refute SourceItem.valid?(put_in(file.fields["keycode"], 65), file_descriptor())
     refute SourceItem.valid?(%{file | resource: "other"}, file_descriptor())
     refute SourceItem.valid?(%{file | parts: [%{bytes: "unexpected content"}]}, file_descriptor())
-    refute SourceItem.representation?("workstation", "browser.navigation")
+    refute SourceItem.representation?("browser.navigation")
 
     proc = process_event()
     assert SourceItem.valid?(proc, process_descriptor())

@@ -6,8 +6,8 @@ defmodule Jarvis.Journal.Database do
   alias Jarvis.Journal.Migrations
 
   @migrations [
-    {20_261_211_000_100, Migrations.CreateJournal},
-    {20_261_211_000_200, Migrations.CreateWorkQueue}
+    {20_261_218_000_100, Migrations.CreateJournal},
+    {20_261_218_000_200, Migrations.CreateWorkQueue}
   ]
   @versions Enum.map(@migrations, &elem(&1, 0))
 
@@ -255,8 +255,6 @@ defmodule Jarvis.Journal.Database do
             # for PRAGMA busy_timeout with this handler. Test actual contention.
             {"PRAGMA integrity_check", [["ok"]]},
             {"PRAGMA foreign_key_check", []},
-            {"SELECT count(*) FROM retention_policy WHERE ttl_us IS NOT NULL", [[0]]},
-            {"SELECT count(*) FROM retention_entry WHERE expires_us IS NOT NULL", [[0]]},
             {"SELECT version FROM schema_migrations ORDER BY version", Enum.map(@versions, &[&1])}
           ] do
         {:ok, %{rows: ^expected}} = Repo.query(sql, [], log: false)

@@ -11,6 +11,14 @@ defmodule Jarvis.Journal.Context do
     result
   end
 
+  @doc "Cheap durable frontier check for recovery of missed notifications."
+  def pending?(p, scope) do
+    snapshot(p.db, fn ->
+      fence!(p, scope)
+      query(p.db, "discovery_pending", [scope]) == [[1]]
+    end)
+  end
+
   defp scan(p, scope, grants, recorded) do
     Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
@@ -23,16 +31,16 @@ defmodule Jarvis.Journal.Context do
       # They cannot replace an action in current work or form an episode.
       fresh =
         for [ord | _] = row <- rows,
-            work_observation?(row),
+            interpretation_ready?(p, scope, row, grants),
             query(p.db, "measured_exists", [scope, ord]) == [],
             do: row
 
       compatible = fn older, newer -> compatible?(p, scope, grants, older, newer) end
 
-      eligible =
-        Enum.sum_by(WorkingContext.groups(fresh, compatible), fn group ->
-          measure(p, scope, group, grants, recorded, :measure)
-        end)
+      # Canonical originals already supply the owner's deterministic measurement.
+      # Persist only demand for an actual authorized model route; seal one manifest.
+      enqueue_demand(fresh, p, scope)
+      eligible = length(fresh)
 
       through =
         scan_progress(scanned, wanted, rows)
@@ -43,12 +51,10 @@ defmodule Jarvis.Journal.Context do
       group = WorkingContext.demand_group(pending, compatible)
 
       sealed =
-        if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) and
-             Enum.all?(
-               group,
-               &(Jarvis.Journal.Retention.visibility(p, scope, Enum.at(&1, 1)) != :clock_uncertain)
-             ) do
-          measure(p, scope, group, grants, recorded, :seal)
+        if WorkingContext.seal_demand?(group, pending, through == wanted, recorded) do
+          if Enum.all?(group, &interpretation_ready?(p, scope, &1, grants)),
+            do: seal(p, scope, group, grants, recorded)
+
           remove_demand(group, p, scope)
           length(group)
         else
@@ -62,9 +68,8 @@ defmodule Jarvis.Journal.Context do
         wanted: wanted,
         count: length(rows),
         collecting: remaining,
-        lifecycle: Enum.count(rows, &(not work_observation?(&1))),
         eligible: eligible,
-        excluded: length(fresh) - eligible,
+        excluded: length(rows) - eligible,
         sealed: sealed
       }
     end)
@@ -78,8 +83,6 @@ defmodule Jarvis.Journal.Context do
       [[wanted, scanned]] -> {wanted, scanned}
     end
   end
-
-  defp work_observation?([_, _, kind | _]), do: kind != "desktop.lifecycle"
 
   defp compatible?(p, scope, grants, older, newer) do
     Enum.at(older, 3) == Enum.at(newer, 3) and Enum.at(older, 4) == Enum.at(newer, 4) and
@@ -102,80 +105,44 @@ defmodule Jarvis.Journal.Context do
     ]) != []
   end
 
-  defp measure(p, scope, rows, grants, recorded, phase) do
+  defp seal(p, scope, rows, grants, recorded) do
     [ord, id, _, _, _, occurred, _, resource] = row = List.last(rows)
     primary = Enum.map(rows, &Enum.at(&1, 1))
     first = hd(hd(rows))
-    descriptor = descriptor(p, scope, row, grants, "extract")
+    {candidates, gap?} = episode_candidates(p, scope, row, grants, resource, occurred, ord)
+    episode = WorkingContext.episode(row, candidates, false)
+    episode = if gap?, do: Map.put(episode, "coverage", "partial"), else: episode
+    members = Enum.uniq(primary ++ episode["members"])
+    {episode_id, episode} = episode_version(p, scope, episode, members, occurred, recorded)
 
-    if descriptor do
-      fields =
-        read_fields(p, scope, id)
+    feature_rows =
+      Enum.uniq_by(rows ++ candidates, &Enum.at(&1, 1))
+      |> Enum.filter(&(Enum.at(&1, 1) in members))
+      |> Enum.sort_by(&{Enum.at(&1, 5), hd(&1)})
 
-      {candidates, gap?} =
-        episode_candidates(p, scope, row, grants, resource, occurred, ord)
+    body =
+      WorkingContext.measured(row, read_fields(p, scope, id))
+      |> Map.merge(%{
+        "episode" => episode_id,
+        "episode_identity" => episode["identity"],
+        "primary" => primary,
+        "coverage" => episode["coverage"],
+        "features" => WorkingContext.features(feature_rows)
+      })
 
-      episode = WorkingContext.episode(row, candidates, false)
-      episode = if gap?, do: Map.put(episode, "coverage", "partial"), else: episode
+    manifest =
+      derived(p.db, scope, "context.measured", "derived", occurred, recorded, body, [
+        episode_id | members
+      ])
 
-      members = Enum.uniq(primary ++ episode["members"])
-      {episode_id, episode} = episode_version(p, scope, episode, members, occurred, recorded)
+    create_unit(p, scope, manifest, rows, first, ord, {"pending", "eligible"})
+    query(p.db, "measured_head", [scope, manifest, ord])
+  end
 
-      feature_rows =
-        Enum.uniq_by(rows ++ candidates, &Enum.at(&1, 1))
-        |> Enum.filter(&(Enum.at(&1, 1) in members))
-        |> Enum.sort_by(&{Enum.at(&1, 5), hd(&1)})
-
-      # The measured projection is immediate; the immutable interpretation
-      # manifest is materialized separately when its demand is sealed.
-      measured =
-        WorkingContext.measured(row, fields)
-        |> Map.merge(%{
-          "episode" => episode_id,
-          "episode_identity" => episode["identity"],
-          "primary" => primary,
-          "coverage" => episode["coverage"],
-          "features" => WorkingContext.features(feature_rows)
-        })
-
-      eligible = descriptor(p, scope, row, grants, "interpret") != nil
-
-      manifest =
-        derived(p.db, scope, "context.measured", "derived", occurred, recorded, measured, [
-          episode_id | members
-        ])
-
-      if phase == :measure and eligible do
-        enqueue_demand(rows, p, scope)
-      else
-        create_unit(p, scope, manifest, rows, first, ord, eligibility(eligible))
-      end
-
-      query(p.db, "measured_head", [scope, manifest, ord])
-      if eligible, do: length(rows), else: 0
-    else
-      {state, reason} =
-        if Enum.any?(
-             primary,
-             &(Jarvis.Journal.Retention.visibility(p, scope, &1) == :unavailable)
-           ),
-           do: {"unavailable", "policy"},
-           else: {"excluded", "policy"}
-
-      manifest =
-        derived(
-          p.db,
-          scope,
-          "coverage.excluded",
-          "derived",
-          occurred,
-          recorded,
-          %{"reason" => reason, "ord" => ord},
-          primary
-        )
-
-      create_unit(p, scope, manifest, rows, first, ord, {state, reason})
-      0
+  defp interpretation_ready?(p, scope, row, grants) do
+    case descriptor(p, scope, row, grants, "interpret") do
+      {d, grant} -> interpretation_route?(d, grant)
+      nil -> false
     end
   end
 
@@ -248,10 +215,6 @@ defmodule Jarvis.Journal.Context do
     end
   end
 
-  defp eligibility(eligible) do
-    if eligible, do: {"pending", "eligible"}, else: {"excluded", "policy"}
-  end
-
   defp enqueue_demand(rows, p, scope) do
     for [member_ord, member | _] <- rows,
         do: write(p.db, "demand_create", [scope, member_ord, member])
@@ -284,7 +247,7 @@ defmodule Jarvis.Journal.Context do
         eligible =
           Enum.filter(
             raw,
-            &(work_observation?(&1) and descriptor(p, scope, &1, grants, "extract"))
+            &interpretation_ready?(p, scope, &1, grants)
           )
 
         # A gap is a boundary between two actual source observations, not

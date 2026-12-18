@@ -48,7 +48,7 @@ defmodule Jarvis.Contracts.EvidenceIdentity do
          {:ok, parts} <- parts(item.parts),
          {:ok, digest} <-
            hash([
-             "jarvis.item/2",
+             "jarvis.item/3",
              scope,
              source,
              item.kind,
@@ -79,8 +79,17 @@ defmodule Jarvis.Contracts.EvidenceIdentity do
     defstruct @enforce_keys
   end
 
+  defmodule Checkpoint do
+    @moduledoc "A filtered-through source position; not an observation or coverage loss."
+    defstruct []
+  end
+
+  def checkpoint_identity(scope, source, stream, seq) do
+    hash(["jarvis.filtered/1", scope, source, stream, seq])
+  end
+
   @gap_reasons ~w(overflow source_restart unavailable withheld paused locked suspended
-                  unattributed incomplete checkpoint)
+                  unattributed incomplete)
 
   @doc "Canonical digest and logical width of an explicitly declared gap."
   def gap(scope, source, stream, first, %Gap{} = gap) do
@@ -120,7 +129,7 @@ defmodule Jarvis.Contracts.EvidenceIdentity do
          {:ok, from} <- checkpoint(previous),
          {:ok, to} <- checkpoint(following) do
       hash([
-        "jarvis.batch/1",
+        "jarvis.batch/2",
         scope,
         source,
         stream,

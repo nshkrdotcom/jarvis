@@ -24,8 +24,6 @@ defmodule Jarvis.Journal.Interpretation do
   end
 
   def prepare(p, scope, grants, recorded, requested) when is_integer(requested) do
-    p = Jarvis.Journal.Retention.sample(p, scope)
-
     Jarvis.Journal.Budget.routine(p, fn ->
       fence!(p, scope)
 
@@ -148,8 +146,6 @@ defmodule Jarvis.Journal.Interpretation do
   end
 
   def settle(p, grants, job, result, recorded) do
-    p = Jarvis.Journal.Retention.sample(p, job.scope)
-
     Jarvis.Journal.Budget.routine(p, fn ->
       scope = job.scope
       fence!(p, scope)
@@ -170,7 +166,7 @@ defmodule Jarvis.Journal.Interpretation do
           finish_attempt(
             checked,
             p,
-            Map.put(job, :rule, match?({:deterministic, _}, result)),
+            job,
             unit,
             recorded
           )
@@ -320,13 +316,6 @@ defmodule Jarvis.Journal.Interpretation do
     end
   end
 
-  defp validate_attempt(p, job, grants, {:deterministic, proposal}) do
-    case Jarvis.Core.ContinuousWork.plan(job.packet) do
-      {:rule, ^proposal} -> check_packet(p, job, grants, {:ok, proposal}, "attempt_prepared")
-      _ -> {:error, :invalid_rule}
-    end
-  end
-
   defp validate_attempt(p, job, grants, result),
     do: check_packet(p, job, grants, result, "attempt_returned")
 
@@ -408,7 +397,7 @@ defmodule Jarvis.Journal.Interpretation do
           unit_status(states)
 
         write(p.db, "settle_attempt", [
-          if(job.rule, do: "rule_accepted", else: "accepted"),
+          "accepted",
           recorded,
           scope,
           job.work,

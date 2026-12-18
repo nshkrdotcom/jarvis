@@ -12,13 +12,20 @@ defmodule Jarvis.Journal.Evidence do
       |> Enum.uniq()
       |> Enum.sort()
 
-  def selectable?(%{"field" => "resource", "basis" => "owner_declared", "support" => [_]}),
-    do: true
+  def interpretation_enabled?(p, grants, scope \\ nil) do
+    Enum.any?(Journal.streams(p), fn {{s, _, _} = key, d} ->
+      (is_nil(scope) or scope == s) and interpretation_route?(d, grants[key])
+    end)
+  end
 
-  def selectable?(%{"field" => field, "support" => [_ | _]}),
-    do: field in ~w(objective blocker activity significance disposition)
+  def interpretation_route?(
+        d,
+        %{interpret: %{route: %Route{mode: mode, structured?: true}}} = grant
+      )
+      when mode in [:local, :test],
+      do: stream_allowed?(d, grant, "extract") and stream_allowed?(d, grant, "interpret")
 
-  def selectable?(_), do: false
+  def interpretation_route?(_, _), do: false
 
   def authorized?(p, scope, id, grants, purpose) do
     originals = query(p.db, "lineage_originals", [scope, id, scope, scope])
@@ -27,7 +34,7 @@ defmodule Jarvis.Journal.Evidence do
       Enum.all?(originals, fn row ->
         case descriptor(p, scope, row, grants, purpose) do
           {_, g} ->
-            g[:owner_display] == true and (purpose != "project" or g[:project] == true) and
+            g[:owner_display] == true and
               (purpose != "answer" or g[:answer] == true)
 
           _ ->
@@ -90,7 +97,6 @@ defmodule Jarvis.Journal.Evidence do
   defp grant?(g, "extract"), do: g[:extract] == true
   defp grant?(g, "owner_display"), do: g[:owner_display] == true
   defp grant?(g, "answer"), do: g[:answer] == true and g[:owner_display] == true
-  defp grant?(g, "project"), do: g[:project] == true and g[:owner_display] == true
   defp grant?(_, _), do: false
 
   def scope_descriptor!(p, scope) do

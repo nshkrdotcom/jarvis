@@ -35,21 +35,20 @@ defmodule Jarvis.Journal.Budget do
 
   # Net growth counts reclamation. Estimate from the unrounded delta, so
   # slow growth and large caps never require division by a rounded zero.
-  def measure(sample, key, used, limit, ttl_us \\ nil) do
-    %{pressure: pressure(used, limit), forecast: forecast(sample, key, used, limit, ttl_us)}
+  def measure(sample, key, used, limit) do
+    %{pressure: pressure(used, limit), forecast: forecast(sample, key, used, limit)}
   end
 
-  defp forecast(%{elapsed_ms: ms, bytes: bytes}, key, used, limit, ttl_us) when ms >= 60_000 do
+  defp forecast(%{elapsed_ms: ms, bytes: bytes}, key, used, limit) when ms >= 60_000 do
     case bytes[key] do
       initial when is_integer(initial) and initial < used ->
         delta = used - initial
         remaining_ms = max(0, limit - used) * ms
-        time_first = is_integer(ttl_us) and ttl_us * delta < remaining_ms * 1000
 
         %{
           bytes_per_hour: div(delta * 3_600_000, ms),
           seconds_to_cap: div(remaining_ms, delta * 1000),
-          limiting: if(time_first, do: :time, else: :capacity)
+          limiting: :capacity
         }
 
       _ ->
@@ -57,7 +56,7 @@ defmodule Jarvis.Journal.Budget do
     end
   end
 
-  defp forecast(_, _, _, _, _), do: :unknown
+  defp forecast(_, _, _, _), do: :unknown
 
   defp pressure(used, limit) when used >= limit, do: :full
   defp pressure(used, limit) when used * 5 >= limit * 4, do: :warning

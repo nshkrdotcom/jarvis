@@ -1,7 +1,7 @@
 defmodule Jarvis.Core.CognitiveProposal do
   @moduledoc "Closed interpretation proposal; task references and support are request-local."
   @fields ~w(activity stage objective resource blocker significance)
-  @stages ~w(inspect edit attempt diagnose retry verify research abandon unknown)
+  @stages ~w(inspect diagnose research unknown)
   @confidence ~w(low medium high)
   @new Enum.map(1..16, &"new#{&1}")
 
@@ -73,134 +73,23 @@ defmodule Jarvis.Core.CognitiveProposal do
       "additionalProperties" => false
     }
 
-  def button_schema(events) do
-    refs = Enum.map(events, & &1.ref)
-    roles = Enum.map(events, & &1.role)
-
-    object(%{
-      "retry" => button_refs(refs, if("blocker" in roles, do: 3, else: 0)),
-      "queued" => button_refs(refs, if("queue_ack" in roles, do: 2, else: 0))
-    })
-  end
-
-  defp button_refs(_, 0), do: %{"const" => []}
-
-  defp button_refs(refs, count) do
-    %{
-      "oneOf" =>
-        for n <- [0, count] do
-          %{
-            "type" => "array",
-            "minItems" => n,
-            "maxItems" => n,
-            "items" => %{"type" => "string", "enum" => refs}
-          }
-        end
-    }
-  end
-
-  @doc "Resolve only relations established by the existing evidence validator."
-  def deterministic(%{model: %{"purpose" => "interpret_buttons"}, relations: relations} = packet) do
-    value =
-      Map.new(["retry", "queued"], fn kind ->
-        matches = for %{"kind" => ^kind, "refs" => refs} <- relations, do: refs
-        {kind, if(length(matches) == 1, do: hd(matches), else: [])}
-      end)
-
-    case validate(value, packet) do
-      {:ok, _} -> {:ok, value}
-      error -> error
-    end
-  end
-
-  def deterministic(_packet), do: :semantic
-
-  def validate(value, %{model: %{"purpose" => "interpret_buttons", "events" => events}} = packet) do
-    ordered = Enum.map(events, & &1.ref)
-    attempts = if List.last(events).role == "queue_ack", do: Enum.drop(ordered, -1), else: ordered
-
-    with %{"retry" => retry, "queued" => queued} when map_size(value) == 2 <- value,
-         true <- supported_button?(packet, "retry", retry, Enum.take(attempts, -3)),
-         true <- supported_button?(packet, "queued", queued, Enum.take(ordered, -2)) do
-      # A delayed status may include an already interpreted retry. Validate
-      # the whole response but emit only relations with new observations.
-      subject = button_subject(packet, queued)
-
-      changes =
-        for {relation, field, text, refs} <- [
-              {"retry", "stage", "retry", retry},
-              {"queued", "activity", "Control reported queued. Completion unknown.", queued}
-            ],
-            Enum.any?(refs, &(&1 in packet.primary_refs)) do
-          %{
-            "field" => field,
-            "value" => text,
-            "refs" => refs,
-            "subject_ref" => subject,
-            "confidence" => "medium",
-            "operation" => "assert",
-            "relation" => relation
-          }
-        end
-
-      {:ok,
-       %{
-         "basis" => "inferred",
-         "changes" => changes,
-         "links" => [],
-         "alternatives" => [],
-         "questions" => []
-       }}
-    else
-      _ -> {:error, :unsupported_proposal}
-    end
-  end
-
-  def validate(value, packet), do: validate_proposal(value, packet)
-
-  # A window or control alone cannot identify a task. Only an exact
-  # invocation shared with one prior retry can continue that task.
-  defp button_subject(packet, [invocation, ack]) do
-    matches =
-      for {subject, candidate} <- packet.candidates,
-          ack in packet.primary_refs,
-          invocation not in packet.primary_refs,
-          invocation in candidate.evidence,
-          candidate.retry_original == packet.refs[invocation].id,
-          do: subject
-
-    case matches do
-      [only] -> only
-      _ -> "new1"
-    end
-  end
-
-  defp button_subject(_, []), do: "new1"
-
-  defp supported_button?(_, _, [], _), do: true
-
-  defp supported_button?(packet, kind, refs, expected) do
-    refs == expected and %{"kind" => kind, "refs" => refs} in packet.relations
-  end
-
-  defp validate_proposal(
-         %{
-           "changes" => changes,
-           "links" => links,
-           "alternatives" => alternatives,
-           "questions" => questions
-         } = value,
-         %{refs: refs} = packet
-       )
-       when map_size(value) == 4 do
+  def validate(
+        %{
+          "changes" => changes,
+          "links" => links,
+          "alternatives" => alternatives,
+          "questions" => questions
+        } = value,
+        %{refs: refs} = packet
+      )
+      when map_size(value) == 4 do
     candidates = Map.get(packet, :candidates, %{})
     primary = Map.get(packet, :primary_refs, Map.keys(refs))
 
     context = %{
       refs: refs,
       candidates: candidates,
-      primary: primary,
-      relations: Map.get(packet, :relations, [])
+      primary: primary
     }
 
     with true <- Enum.all?([changes, links, alternatives, questions], &is_list/1),
@@ -219,7 +108,7 @@ defmodule Jarvis.Core.CognitiveProposal do
     end
   end
 
-  defp validate_proposal(_, _), do: {:error, :invalid_proposal}
+  def validate(_, _), do: {:error, :invalid_proposal}
 
   defp change?(%{"operation" => "assert", "field" => field, "value" => value} = item, c)
        when map_size(item) == 6 do
@@ -294,50 +183,8 @@ defmodule Jarvis.Core.CognitiveProposal do
       is_list(citations) and length(citations) in 1..8 and
         Enum.uniq(citations) == citations and Enum.all?(citations, &Map.has_key?(refs, &1))
 
-  # Completion remains independent of prose and model confidence. Retry is
-  # admitted only by an explicit measured operation relationship in the packet.
-  defp sufficient?("stage", stage, citations, context) when stage in @stages do
-    kinds = Enum.map(citations, &context.refs[&1].kind)
-
-    case stage do
-      "edit" ->
-        "editor.change" in kinds
-
-      "attempt" ->
-        "runner.case" in kinds
-
-      "retry" ->
-        Enum.any?(context.relations, fn relation ->
-          relation["kind"] == "retry" and relation["refs"] == citations
-        end)
-
-      # A runner report can establish its own identified outcome, not a
-      # desktop action's success or a task's completion.
-      "verify" ->
-        Enum.any?(citations, fn ref ->
-          entry = context.refs[ref]
-
-          verified_runner?(entry)
-        end)
-
-      "abandon" ->
-        false
-
-      _ ->
-        true
-    end
-  end
-
-  defp sufficient?("stage", _, _, _), do: false
+  # Current process/file observations cannot prove a task's execution outcome,
+  # editor revision, or UI retry. Completion stays an independent owner action.
+  defp sufficient?("stage", stage, _, _), do: stage in @stages
   defp sufficient?(_, _, _, _), do: true
-
-  defp verified_runner?(entry) do
-    entry.kind == "runner.case" and
-      match?(
-        %{"run" => run, "revision" => revision, "outcome" => outcome}
-        when is_binary(run) and is_binary(revision) and
-               outcome in ["passed", "failed", "error"],
-        Map.get(entry, :fields, %{})
-      )
-  end
 end

@@ -12,16 +12,15 @@ defmodule Jarvis.Journal.Recovery do
         cut: cut,
         counts: query(p.db, "backup_counts", []),
         streams: query(p.db, "backup_streams", []),
-        banks: query(p.db, "backup_banks", []),
         markers: query(p.db, "backup_tombstones", [])
       }
     end)
   end
 
   # The active store is readable and exclusively stopped. Preserve its proven
-  # forward frontiers and ordinary-expiry markers; never guess a missing cut.
+  # forward frontiers and explicit restriction markers; never guess a missing cut.
   # All changes occur in an unpublished copy of the authenticated backup.
-  def restore(p, current, next_store, floor) when is_integer(floor) and floor >= 0 do
+  def restore(p, current, next_store) do
     transaction(p.db, fn ->
       if query(p.db, "unknown_attempts", []) != [[0]], do: fail(:uncertain_execution)
       old = query(p.db, "backup_streams", [])
@@ -52,14 +51,7 @@ defmodule Jarvis.Journal.Recovery do
       query(p.db, "boot_attempts", [System.system_time(:microsecond)])
       query(p.db, "boot_active", [])
       query(p.db, "restore_pending_work", [])
-      query(p.db, "restore_withdraw_banks", [])
-
-      for [scope, id, engine, fingerprint, partition, cut] <- current.banks,
-          do: query(p.db, "restore_bank", [scope, id, engine, fingerprint, partition, cut, scope])
-
       withdraw_marked(p.db, 0)
-      withdraw_opaque(p.db, 0)
-      for [scope] <- query(p.db, "restore_scopes", []), do: expire(p.db, scope, floor, 0)
       :restored
     end)
   end
@@ -70,8 +62,8 @@ defmodule Jarvis.Journal.Recovery do
         :ok
 
       rows ->
-        for [scope, id, reason] <- rows do
-          withdraw_existing(db, scope, id, reason)
+        for [scope, id, "forgotten"] <- rows do
+          withdraw_existing(db, scope, id)
         end
 
         withdraw_marked(db, count + length(rows))
@@ -79,33 +71,6 @@ defmodule Jarvis.Journal.Recovery do
   end
 
   defp withdraw_marked(_, _), do: fail(:maintenance_required)
-
-  defp withdraw_opaque(db, count) when count <= 4096 do
-    case query(db, "restore_opaque_consumers", []) do
-      [] ->
-        :ok
-
-      rows ->
-        withdraw_rows(rows, db)
-
-        withdraw_opaque(db, count + length(rows))
-    end
-  end
-
-  defp withdraw_opaque(_, _), do: fail(:maintenance_required)
-
-  defp expire(db, scope, floor, count) when count <= 100_000 do
-    case query(db, "retention_due", [scope, floor]) do
-      [] ->
-        :ok
-
-      rows ->
-        Restriction.withdraw(db, scope, Enum.map(rows, &hd/1), :expired)
-        expire(db, scope, floor, count + length(rows))
-    end
-  end
-
-  defp expire(_, _, _, _), do: fail(:maintenance_required)
 
   @doc "Report exact lost positions, including gaps with no artifact ordinal."
   def losses(saved, current) do
@@ -162,21 +127,8 @@ defmodule Jarvis.Journal.Recovery do
     end
   end
 
-  defp withdraw_existing(db, scope, id, reason) do
+  defp withdraw_existing(db, scope, id) do
     if query(db, "artifact_ord", [scope, id]) != [],
-      do:
-        Restriction.withdraw(
-          db,
-          scope,
-          [id],
-          if(reason == "forgotten", do: :forgotten, else: :expired)
-        )
-  end
-
-  defp withdraw_rows(rows, db) do
-    for [scope, id] <- rows do
-      if query(db, "artifact_ord", [scope, id]) != [],
-        do: Restriction.withdraw(db, scope, [id], :expired)
-    end
+      do: Restriction.withdraw(db, scope, [id])
   end
 end

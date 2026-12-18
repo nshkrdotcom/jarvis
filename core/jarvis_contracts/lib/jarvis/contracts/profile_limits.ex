@@ -3,8 +3,7 @@ defmodule Jarvis.Contracts.ProfileLimits do
   @mib 1_048_576
   @bounds %{
     "metadata_bytes" => (16 * @mib)..(65_536 * @mib),
-    "maintenance_reserve_bytes" => (16 * @mib)..(4096 * @mib),
-    "clock_jump_tolerance_us" => 1_000_000..600_000_000
+    "maintenance_reserve_bytes" => (16 * @mib)..(4096 * @mib)
   }
 
   def bounds, do: @bounds
@@ -12,8 +11,7 @@ defmodule Jarvis.Contracts.ProfileLimits do
   def defaults do
     %{
       "metadata_bytes" => 1024 * @mib,
-      "maintenance_reserve_bytes" => 256 * @mib,
-      "clock_jump_tolerance_us" => 120_000_000
+      "maintenance_reserve_bytes" => 256 * @mib
     }
   end
 

@@ -9,3 +9,5 @@ See the [public API](../../apps/jarvis/lib/jarvis.ex), [standalone boundary test
 ## License
 
 MIT - Copyright (c) 2026 nshkrdotcom. See [LICENSE](../../LICENSE).
+
+The extract frontier advances only for a newly retained original with an explicit extract grant. With no enabled interpretation route, discovery materializes the measured owner observation without episode revisions, excluded interpretation units or a cognition queue. A durable frontier check repairs missed notifications instead of unconditionally running empty discovery.

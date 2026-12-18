@@ -1,42 +1,26 @@
 defmodule Jarvis.Core.SourceItem do
-  @moduledoc "Closed retained representations. Adapters cannot invent schemas or fidelity."
+  @moduledoc "Current semantic evidence and explicit source-purpose authorization."
   alias Jarvis.Contracts.EvidenceIdentity
+  alias Jarvis.Core.Workstation
+  @purposes ~w(capture retain owner_display saved_read index extract interpret answer)
 
-  @purposes ~w(capture retain owner_display saved_read index extract interpret project answer)
-  @representations %{
-    "editor" => ~w(editor.text editor.measured),
-    "desktop" => ~w(desktop.measured desktop.events desktop.content),
-    "workspace" => ~w(workspace.events),
-    "activitywatch" => ~w(activitywatch.event),
-    "bookmark" => ~w(bookmark.record),
-    "runner" => ~w(runner.report),
-    "archive" => ~w(archive.text)
-  }
+  def representation?(representation), do: Workstation.representation?(representation)
 
-  def representation?("workstation", representation),
-    do: Jarvis.Core.Workstation.representation?(representation)
-
-  def representation?(adapter, representation),
-    do: representation in Map.get(@representations, adapter, [])
-
-  def rules?(rules, locator, adapter) when is_list(rules) do
+  def rules?(rules, locator) when is_list(rules) do
     Enum.all?(rules, fn
       %{"purpose" => purpose, "locator" => ^locator, "representation" => representation} = rule ->
-        map_size(rule) == 3 and purpose in @purposes and representation?(adapter, representation)
+        map_size(rule) == 3 and purpose in @purposes and representation?(representation)
 
       _ ->
         false
     end) and Enum.uniq(rules) == rules
   end
 
-  def rules?(_, _, _), do: false
+  def rules?(_, _), do: false
 
-  def allowed?(
-        %{adapter: adapter, representation: representation, locator: _, rules: _} = p,
-        purpose
-      ) do
-    with {:ok, rules} <- JSON.decode(p.rules), true <- rules?(rules, p.locator, adapter) do
-      %{"purpose" => purpose, "locator" => p.locator, "representation" => representation} in rules
+  def allowed?(%{representation: representation, locator: locator, rules: encoded}, purpose) do
+    with {:ok, rules} <- JSON.decode(encoded), true <- rules?(rules, locator) do
+      %{"purpose" => purpose, "locator" => locator, "representation" => representation} in rules
     else
       _ -> false
     end
@@ -44,76 +28,33 @@ defmodule Jarvis.Core.SourceItem do
 
   def allowed?(_, _), do: false
 
-  # Export resources are opaque identities scoped to an explicitly enrolled
-  # locator. The host resolves them; the identity is not an executable path.
-  @multi_resource ~w(activitywatch.event bookmark.record runner.report archive.text workspace.events)
+  # Opaque identities are scoped to an enrolled locator, never an executable path.
   def resource_id(locator, key) when is_binary(locator) do
     digest = :crypto.hash(:sha256, :erlang.term_to_binary({locator, key}, [:deterministic]))
     locator <> ":" <> Base.encode16(digest, case: :lower)
   end
 
-  @desktop ~w(desktop.measured desktop.events desktop.content)
-  def resource_allowed?(representation, locator, resource)
-      when representation in @desktop and is_binary(locator) and is_binary(resource) do
-    case String.split(resource, ":", parts: 2) do
-      [^locator] -> true
-      [^locator, window] -> Regex.match?(~r/\A[0-9a-f]{32}\z/, window)
-      _ -> false
-    end
-  end
-
   def resource_allowed?(representation, locator, resource)
       when is_binary(locator) and is_binary(resource) do
-    if representation in @multi_resource or
-         Jarvis.Core.Workstation.representation?(representation) do
+    representation?(representation) and
       case String.split(resource, ":", parts: 2) do
         [^locator, suffix] -> Regex.match?(~r/\A[0-9a-f]{64}\z/, suffix)
         _ -> false
       end
-    else
-      resource == locator
-    end
   end
 
   def resource_allowed?(_, _, _), do: false
 
-  def valid?(%EvidenceIdentity{schema: 1} = item, %{
-        adapter: adapter,
+  def valid?(%EvidenceIdentity{schema: 2} = item, %{
         representation: representation,
         locator: locator
       }) do
-    resource_allowed?(representation, locator, item.resource) and resource_matches?(item, locator) and
-      item.representation == representation and
-      representation?(adapter, representation) and
-      valid_time?(item) and
-      if(adapter == "workstation",
-        do: Jarvis.Core.Workstation.valid?(item, locator),
-        else: valid_representation?(item)
-      )
+    item.representation == representation and
+      resource_allowed?(representation, locator, item.resource) and
+      valid_time?(item) and Workstation.valid?(item, locator)
   end
 
   def valid?(_, _), do: false
-
-  defp resource_matches?(%{representation: rep, fields: fields, resource: resource}, locator)
-       when rep in @desktop do
-    case fields do
-      %{"window" => window} when is_binary(window) -> resource == locator <> ":" <> window
-      _ -> resource == locator
-    end
-  end
-
-  defp resource_matches?(
-         %{
-           representation: "workspace.events",
-           resource: resource,
-           fields: %{"workspace" => workspace, "resource" => file}
-         },
-         locator
-       ) do
-    workspace == locator and resource == resource_id(locator, file)
-  end
-
-  defp resource_matches?(_, _), do: true
 
   defp valid_time?(%{occurred_us: nil, time_basis: "unknown", uncertainty_us: nil}), do: true
 
@@ -125,326 +66,4 @@ defmodule Jarvis.Core.SourceItem do
        do: is_integer(t) and t < 9_223_372_036_854_775_807 and is_integer(u) and u >= 0
 
   defp valid_time?(_), do: false
-
-  defp valid_representation?(%{
-         kind: "editor.change",
-         representation: "editor.text",
-         fields: fields,
-         occurred_us: t,
-         time_basis: basis,
-         origins: [[_, pos, pos, nil, t, stop]],
-         parts: parts
-       })
-       when basis in ~w(source_utc observed_by_host) and is_integer(t) and stop == t + 1,
-       do: fields == %{} and text_part?(parts, 65_536)
-
-  defp valid_representation?(%{
-         kind: "editor.lifecycle",
-         representation: "editor.text",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(
-           fields,
-           %{"operation" => {:enum, ~w(save_notified closed)}, "version" => :nonnegative},
-           %{}
-         )
-
-  defp valid_representation?(%{
-         kind: "editor.change",
-         representation: "editor.measured",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(
-           fields,
-           %{"operation" => {:enum, ~w(open change save close)}, "version" => :nonnegative},
-           %{}
-         )
-
-  defp valid_representation?(%{
-         kind: "desktop.window",
-         representation: rep,
-         fields: fields,
-         parts: []
-       })
-       when rep in ~w(desktop.measured desktop.events desktop.content),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "transition" => {:enum, ~w(open close focus geometry display unknown)}
-           },
-           %{"application" => :id, "title" => :text}
-         )
-
-  defp valid_representation?(%{
-         kind: "desktop.accessibility",
-         representation: rep,
-         fields: fields,
-         parts: []
-       })
-       when rep in ~w(desktop.measured desktop.events desktop.content),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "control" => :id,
-             "role" => {:enum, ~w(invoke blocker queue_ack interaction unknown)},
-             "protected" => {:enum, [false]}
-           },
-           %{"target" => :id, "name" => :text, "value" => :text}
-         )
-
-  defp valid_representation?(%{
-         kind: "desktop.text",
-         representation: "desktop.content",
-         fields: fields,
-         parts: parts
-       }),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "control" => :id,
-             "mechanism" => {:enum, ~w(uia_name uia_value uia_text)},
-             "protected" => {:enum, [false]},
-             "coverage" => {:enum, ~w(complete partial)}
-           },
-           %{"target" => :id, "control_type" => :id}
-         ) and text_part?(parts, 16_384)
-
-  defp valid_representation?(%{
-         kind: "desktop.lifecycle",
-         representation: rep,
-         fields: fields,
-         parts: []
-       })
-       when rep in ~w(desktop.measured desktop.events desktop.content),
-       do:
-         fields?(
-           fields,
-           %{
-             "state" =>
-               {:enum, ~w(armed paused locked suspended source_restart withheld unavailable)}
-           },
-           %{}
-         )
-
-  defp valid_representation?(%{
-         kind: "desktop.pointer",
-         representation: "desktop.measured",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "count" => :positive,
-             "duration_us" => :nonnegative,
-             "interaction" => {:enum, ~w(move button scroll unknown)}
-           },
-           %{
-             "first_x" => :integer,
-             "first_y" => :integer,
-             "last_x" => :integer,
-             "last_y" => :integer
-           }
-         )
-
-  defp valid_representation?(%{
-         kind: "desktop.key",
-         representation: "desktop.measured",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "transition" => {:enum, ~w(press release repeat)},
-             "class" => {:enum, ~w(edit navigation shortcut other unknown)}
-           },
-           %{}
-         )
-
-  # Durable input uses desktop.measured classifications, never raw key codes.
-  defp valid_representation?(%{
-         kind: "desktop.pointer",
-         representation: "desktop.events",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "flags" => :u16,
-             "button_flags" => :u16,
-             "button_data" => :u16,
-             "x" => :integer,
-             "y" => :integer,
-             "basis" => {:enum, ~w(relative absolute desktop window)}
-           },
-           %{}
-         )
-
-  defp valid_representation?(%{
-         kind: "activitywatch.event",
-         representation: "activitywatch.event",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(fields, %{"bucket" => :id, "duration_us" => :nonnegative}, %{
-           "application" => :id,
-           "title" => :text,
-           "url" => :url,
-           "activity" => {:enum, ~w(active afk unknown)}
-         })
-
-  defp valid_representation?(%{
-         kind: "bookmark.record",
-         representation: "bookmark.record",
-         fields: fields,
-         parts: []
-       }),
-       do: fields?(fields, %{"url" => :url, "title" => :text}, %{"folder" => :text})
-
-  defp valid_representation?(%{
-         kind: "runner.case",
-         representation: "runner.report",
-         fields: fields,
-         parts: []
-       }),
-       do:
-         fields?(
-           fields,
-           %{
-             "run" => :id,
-             "case" => :text,
-             "outcome" => {:enum, ~w(passed failed skipped error unknown)}
-           },
-           %{"duration_us" => :nonnegative, "suite" => :text, "revision" => :id}
-         )
-
-  defp valid_representation?(%{
-         kind: "archive.import",
-         representation: "archive.text",
-         fields: fields,
-         parts: parts
-       }),
-       do:
-         fields?(
-           fields,
-           %{"format" => {:enum, ~w(text markdown transcript)}, "offset" => :nonnegative},
-           %{}
-         ) and
-           archive_part?(parts, fields["offset"])
-
-  # No command line, environment variables, clipboard, or arbitrary terminal
-  # bytes are part of a guest grant. A reported result is not inferred success.
-  defp valid_representation?(%{
-         kind: "workspace.event",
-         representation: "workspace.events",
-         fields: f,
-         parts: []
-       }) do
-    fields?(
-      f,
-      %{
-        "workspace" => :id,
-        "resource" => :id,
-        "revision" => :id,
-        "operation" => {:enum, ~w(checkout edit save run_start run_result)},
-        "coverage" => {:enum, ~w(complete partial)}
-      },
-      %{"run" => :id, "outcome" => {:enum, ~w(passed failed cancelled unknown)}}
-    ) and
-      case f["operation"] do
-        "run_start" -> Map.has_key?(f, "run") and not Map.has_key?(f, "outcome")
-        "run_result" -> Map.has_key?(f, "run") and Map.has_key?(f, "outcome")
-        _ -> not Map.has_key?(f, "run") and not Map.has_key?(f, "outcome")
-      end
-  end
-
-  defp valid_representation?(_), do: false
-
-  defp text_part?(
-         [
-           %{key: "text", media: "text/plain", fidelity: "source_text", bytes: text, extent: nil} =
-             p
-         ],
-         max
-       ),
-       do: map_size(p) == 5 and is_binary(text) and byte_size(text) <= max and String.valid?(text)
-
-  defp text_part?(_, _), do: false
-
-  defp archive_part?(
-         [
-           %{
-             key: "text",
-             media: "text/plain",
-             fidelity: "source_text",
-             bytes: text,
-             extent: [offset, stop]
-           } = p
-         ],
-         offset
-       ),
-       do:
-         map_size(p) == 5 and is_binary(text) and byte_size(text) in 1..16_384 and
-           String.valid?(text) and stop == offset + byte_size(text)
-
-  defp archive_part?(_, _), do: false
-
-  defp fields?(fields, required, optional) when is_map(fields) do
-    allowed = Map.merge(required, optional)
-
-    Enum.all?(Map.keys(required), &Map.has_key?(fields, &1)) and
-      Enum.all?(fields, fn {k, v} -> value?(allowed[k], v) end)
-  end
-
-  defp fields?(_, _, _), do: false
-  defp value?({:enum, allowed}, value), do: value in allowed
-  defp value?(:integer, value), do: is_integer(value) and value in -2_147_483_648..2_147_483_647
-
-  defp value?(:nonnegative, value),
-    do: is_integer(value) and value in 0..9_223_372_036_854_775_807
-
-  defp value?(:positive, value), do: value?(:nonnegative, value) and value > 0
-  defp value?(:u16, value), do: is_integer(value) and value in 0..65_535
-
-  defp value?(:id, value),
-    do:
-      is_binary(value) and byte_size(value) in 1..255 and String.valid?(value) and
-        not String.contains?(value, <<0>>)
-
-  defp value?(:text, value),
-    do:
-      is_binary(value) and byte_size(value) <= 4096 and String.valid?(value) and
-        not String.contains?(value, <<0>>)
-
-  defp value?(:url, value) when is_binary(value) and byte_size(value) <= 2048 do
-    case URI.new(value) do
-      {:ok, %URI{scheme: scheme, host: host, userinfo: nil}}
-      when scheme in ["http", "https"] and is_binary(host) ->
-        true
-
-      _ ->
-        false
-    end
-  end
-
-  defp value?(_, _), do: false
 end

@@ -30,7 +30,6 @@ defmodule Jarvis.CapacityTest do
     assert_receive {:capacity_changed, ^capacity}
     assert %{model_busy: false, model_quarantined: true} = Capacity.status(capacity)
     assert {:error, :busy} = Capacity.acquire(capacity, :model, self(), "third", :interpret)
-    assert :ok = Capacity.acquire(capacity, :projection, self(), "projection", :project)
   end
 
   test "confirmed provider return permits a new execution" do

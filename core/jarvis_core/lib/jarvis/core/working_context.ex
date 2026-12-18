@@ -113,22 +113,7 @@ defmodule Jarvis.Core.WorkingContext do
       for [ord, id, kind, _, _, time, _, _] <- rows,
           do: %{"original" => id, "ord" => ord, "kind" => kind, "occurred_us" => time}
 
-    transitions =
-      rows
-      |> Enum.chunk_every(2, 1, :discard)
-      |> Enum.flat_map(fn
-        [
-          [_, a, "editor.change", s, rep, t, _, resource],
-          [_, b, "editor.change", s, rep, u, _, resource]
-        ]
-        when is_integer(t) and is_integer(u) and u >= t ->
-          [%{"kind" => "observed_editor_revisions", "originals" => [a, b], "elapsed_us" => u - t}]
-
-        _ ->
-          []
-      end)
-
-    %{"events" => events, "transitions" => transitions, "observations" => length(rows)}
+    %{"events" => events, "observations" => length(rows)}
   end
 
   # A gap prevents asserting a continuous episode. Unknown times cannot join.
@@ -276,113 +261,22 @@ defmodule Jarvis.Core.WorkingContext do
           not is_nil(ref),
           do: Map.put(Map.drop(event, ["original", "ord"]), "ref", ref)
 
-    transitions =
-      for transition <- Map.get(features, "transitions", []),
-          ids = Map.get(transition, "originals", []),
-          ids != [],
-          Enum.all?(ids, &Map.has_key?(by_id, &1)),
-          do: Map.put(Map.delete(transition, "originals"), "refs", Enum.map(ids, &by_id[&1]))
-
     complete =
       Map.get(measured, "coverage") == "observed_members" and
         length(events) == length(Map.get(features, "events", []))
 
-    sequence = activity_events(packet.refs, events)
-    activity = if complete, do: supported_activity(sequence), else: []
-
     timeline = %{
       "events" => events,
-      "transitions" => transitions,
-      "coverage" => if(complete, do: "observed_members", else: "partial"),
-      "relations" => activity
+      "coverage" => if(complete, do: "observed_members", else: "partial")
     }
 
-    model = measurement_model(packet, timeline, sequence)
+    model = Map.put(packet.model, "measured_timeline", timeline)
 
     if byte_size(JSON.encode!(model)) <= @max_bytes - 128 do
-      packet |> Map.put(:relations, activity) |> Map.put(:model, model)
+      %{packet | model: model}
     else
-      packet
-      |> Map.put(:relations, [])
-      |> put_in([:model, "measured_timeline"], %{"coverage" => "omitted", "relations" => []})
+      put_in(packet.model["measured_timeline"], %{"coverage" => "omitted"})
     end
-  end
-
-  # Opaque controls support only narrow relations. Give the model all included
-  # rows in order, without private IDs, prior hypotheses or expected labels.
-  defp measurement_model(packet, timeline, sequence) do
-    if sequence != [] and Enum.all?(sequence, &opaque_button?(&1, packet.refs)) do
-      %{
-        "purpose" => "interpret_buttons",
-        "schema" => 1,
-        "events" => Jarvis.Core.ActivitySupport.model_rows(sequence),
-        "coverage" => packet.model["coverage"]
-      }
-    else
-      Map.put(packet.model, "measured_timeline", timeline)
-    end
-  end
-
-  # Explicit source-provided operation identities are required. Unidentified
-  # inputs, omissions, and gaps cannot establish a repeated operation.
-  defp opaque_button?(nil, _), do: false
-
-  defp opaque_button?(event, refs) do
-    entry = refs[event.ref]
-
-    entry.representation == "desktop.measured" and
-      Map.has_key?(entry.fields, "control") and map_size(entry.fields) == 5
-  end
-
-  defp activity_events(refs, events) do
-    alias Jarvis.Core.ActivitySupport.Event
-
-    Enum.map(events, fn %{"ref" => ref} ->
-      entry = refs[ref]
-
-      case {entry.kind, Map.get(entry, :fields, %{})} do
-        {"desktop.accessibility",
-         %{"window" => window, "role" => role, "target" => target, "protected" => false}}
-        when role in ["invoke", "blocker", "queue_ack", "interaction"] ->
-          %Event{
-            ref: ref,
-            occurrence: entry.id,
-            context: {"retained", window, 1},
-            role:
-              Map.fetch!(
-                %{
-                  "invoke" => :invoke,
-                  "blocker" => :blocker,
-                  "queue_ack" => :queue_ack,
-                  "interaction" => :interaction
-                },
-                role
-              ),
-            target: target,
-            basis: :observed
-          }
-
-        _ ->
-          nil
-      end
-    end)
-  end
-
-  defp supported_activity(normalized) do
-    alias Jarvis.Core.ActivitySupport
-
-    # Do not bridge an unclassified observation. Keep the exact intervening
-    # sequence visible to the same sufficiency predicate used for live activity.
-    normalized
-    |> Enum.chunk_by(&is_nil/1)
-    |> Enum.reject(&Enum.any?(&1, fn e -> is_nil(e) end))
-    |> Enum.flat_map(fn sequence ->
-      for {relation, n} <- [retry: 3, queued: 2],
-          window <- Enum.chunk_every(sequence, n, 1, :discard),
-          selected = Enum.map(window, & &1.ref),
-          {:ok, _} <- [ActivitySupport.check(relation, selected, hd(window).context, sequence)],
-          do: %{"kind" => Atom.to_string(relation), "refs" => selected}
-    end)
   end
 
   @doc "Exact non-content manifest of a frozen model decision."
@@ -408,7 +302,6 @@ defmodule Jarvis.Core.WorkingContext do
             "current_revision" => c.current_revision,
             "current_artifact" => c.current_artifact,
             "claims" => Map.get(c, :inputs, []),
-            "retry_original" => Map.get(c, :retry_original),
             "evidence" => c.evidence
           }
 

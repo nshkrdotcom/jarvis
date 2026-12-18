@@ -1,13 +1,11 @@
 defmodule Jarvis.Journal.Query do
-  @moduledoc "Bounded authorized views, lexical and attributable semantic retrieval."
+  @moduledoc "Bounded authorized views, lexical retrieval and explicit synthesis."
   import Jarvis.Journal.SQL
   import Jarvis.Journal.Evidence
   alias Jarvis.{Journal, Core.EvidencePassage, Core.TimelineCursor}
   alias Jarvis.Journal.Tasks
 
   def current(p, scope, grants) do
-    p = Jarvis.Journal.Retention.sample(p, scope)
-
     snapshot(p.db, fn ->
       fence!(p, scope)
 
@@ -40,8 +38,7 @@ defmodule Jarvis.Journal.Query do
         frontiers: coverage,
         gaps: gaps,
         tasks: Tasks.list(p, scope, grants),
-        editable: p[:read_mode] != :saved,
-        memory_enabled: p[:memory_enabled] == true
+        editable: p[:read_mode] != :saved
       })
       |> Map.merge(
         aggregates(p, scope, length(allowed) == in_scope, in_scope == map_size(streams))
@@ -49,7 +46,7 @@ defmodule Jarvis.Journal.Query do
     end)
   end
 
-  @doc "Content-free counts of currently authorized permanent/pinned originals and recorded gaps."
+  @doc "Content-free counts of currently authorized permanent originals and recorded gaps."
   def collection(p, scope, grants) do
     snapshot(p.db, fn ->
       fence!(p, scope)
@@ -106,7 +103,6 @@ defmodule Jarvis.Journal.Query do
       collecting: collecting,
       budget: if(whole_profile, do: Journal.Budget.usage(p)),
       retention: Journal.Retention.status(p, scope),
-      memory: query(p.db, "memory_counts", [scope]),
       aggregate_coverage: :scope
     }
   end
@@ -117,50 +113,38 @@ defmodule Jarvis.Journal.Query do
       collecting: nil,
       budget: nil,
       retention: [],
-      memory: [],
       aggregate_coverage: :restricted
     }
   end
 
-  # Exact lexical and locally resolved semantic discovery. Remote summaries
-  # are not evidence and never reach the owner result.
-  def answer(p, scope, grants, question, options \\ %{})
+  # Local authorized lexical evidence, never inferred facts.
+  def answer(p, scope, grants, question), do: answer_at(p, scope, grants, question, nil)
 
-  def answer(p, scope, grants, question, options)
-      when is_binary(question) and byte_size(question) in 1..1024 do
-    p = Jarvis.Journal.Retention.sample(p, scope)
-
+  defp answer_at(p, scope, grants, question, requested_cut)
+       when is_binary(question) and byte_size(question) in 1..1024 do
     snapshot(p.db, fn ->
       fence!(p, scope)
       unless String.valid?(question), do: fail(:invalid_question)
       terms = EvidencePassage.terms(question)
       [[latest]] = query(p.db, "scope_cut", [scope])
-      cut = min(latest, Map.get(options, :cut, latest))
+      cut = if is_nil(requested_cut), do: latest, else: min(latest, requested_cut)
       {entries, coverage} = lexical_entries(p, scope, grants, terms, cut)
-
-      semantic = semantic_entries(p, scope, grants, cut, terms, Map.get(options, :semantic, []))
-      entries = Enum.uniq_by(entries ++ semantic, &{&1.id, &1.part, &1.extent}) |> Enum.take(12)
 
       %{
         status: if(entries == [], do: :insufficient_evidence, else: :evidence_only),
         cut: cut,
         entries: entries,
         lexical_coverage: coverage,
-        memory: Map.get(options, :memory, :not_requested),
-        memory_coverage: Map.get(options, :memory_coverage),
-        basis:
-          "authorized original extents; semantic candidates resolved locally; not an inferred answer"
+        basis: "authorized original extents; local text search; not an inferred answer"
       }
     end)
   end
 
-  def answer(_, _, _, _, _), do: {:error, :invalid_question}
+  defp answer_at(_, _, _, _, _), do: {:error, :invalid_question}
 
   # Only an explicitly requested synthesis uses the enrolled local route.
   # Answer/display grants alone do not authorize model disclosure.
   def synthesis_packet(p, scope, grants, question, answer) do
-    p = Jarvis.Journal.Retention.sample(p, scope)
-
     snapshot(p.db, fn ->
       fence!(p, scope)
 
@@ -189,54 +173,6 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
-  defp semantic_entries(p, scope, grants, cut, terms, groups) do
-    hits =
-      groups
-      |> Stream.take(32)
-      |> Stream.flat_map(&verified_group(&1, p, scope, cut, grants))
-      |> Stream.uniq()
-      |> Stream.flat_map(fn selection ->
-        for support <- query(p.db, "selection_support", [scope, selection]),
-            entry <- supported_entry(p, scope, grants, cut, terms, support, :semantic_candidate),
-            do: {selection, entry}
-      end)
-      |> Stream.uniq_by(fn {_, e} -> {e.id, e.part, e.extent} end)
-      |> Enum.take(8)
-
-    # Follow only a current owner link on a task with a verified hit. A local
-    # association is never an additional match from the remote service.
-    direct = Enum.map(hits, &elem(&1, 1))
-
-    linked =
-      hits
-      |> Enum.map(&elem(&1, 0))
-      |> Enum.uniq()
-      |> Enum.take(8)
-      |> Enum.flat_map(&linked_passage(p, scope, grants, cut, terms, &1))
-
-    Enum.uniq_by(direct ++ linked, &{&1.id, &1.part, &1.extent}) |> Enum.take(8)
-  end
-
-  defp verified_group({generation, documents}, p, scope, cut, grants)
-       when is_list(documents) and length(documents) in 1..16 do
-    candidates =
-      Enum.map(Enum.uniq(documents), &semantic_candidate(p, scope, generation, &1, cut, grants))
-
-    # Reject an observation as a whole if any contributor is missing.
-    if nil in candidates, do: [], else: candidates
-  end
-
-  defp verified_group(_, _, _, _, _), do: []
-
-  defp linked_passage(p, scope, grants, cut, terms, selection) do
-    with [[claim | support]] <- query(p.db, "linked_task_passage", [scope, selection, cut]),
-         true <- authorized?(p, scope, claim, grants, "answer") do
-      supported_entry(p, scope, grants, cut, terms, support, :owner_link)
-    else
-      _ -> []
-    end
-  end
-
   def timeline(
         p,
         scope,
@@ -248,7 +184,6 @@ defmodule Jarvis.Journal.Query do
     kind = Map.get(request, :kind, "all")
 
     if kind in ~w(all filesystem.events process.events) do
-      p = Journal.Retention.sample(p, scope)
       snapshot(p.db, fn -> read_timeline(p, scope, actor, from, until, cursor, grants, kind) end)
     else
       {:error, :invalid_cursor}
@@ -257,29 +192,62 @@ defmodule Jarvis.Journal.Query do
 
   def timeline(_, _, _, _), do: {:error, :invalid_cursor}
 
+  # Deterministic current work is a read of canonical retained originals. It
+  # does not require a job, cursor, episode, or copy of the observation.
   defp working_head(p, scope, grants) do
-    case query(p.db, "working_head", [scope]) do
-      [[measured, interpreted, mt, it, rev]] ->
-        measurement = visible(p, scope, measured, grants)
-        interpretation = visible(p, scope, interpreted, grants)
+    row =
+      Journal.streams(p)
+      |> Enum.flat_map(fn {{s, source, _} = key, d} ->
+        if s == scope and stream_allowed?(d, grants[key], "extract") and
+             stream_allowed?(d, grants[key], "owner_display") do
+          Journal.assert_read_stream!(d)
 
-        %{
-          measured: measurement,
-          interpreted: interpretation,
-          measured_through: if(measurement, do: mt, else: 0),
-          interpreted_through: if(interpretation, do: it, else: 0),
-          revision: rev
-        }
+          case query(p.db, "latest_measurement", [scope, source, d.representation]) do
+            [[_, _, _, _, _, _, _, resource] = row] ->
+              if Jarvis.Core.SourceItem.resource_allowed?(d.representation, d.locator, resource),
+                do: [row],
+                else: fail(:integrity)
 
-      _ ->
-        %{
-          measured: nil,
-          interpreted: nil,
-          measured_through: 0,
-          interpreted_through: 0,
-          revision: 0
-        }
-    end
+            [] ->
+              []
+          end
+        else
+          []
+        end
+      end)
+      |> Enum.max_by(&hd/1, fn -> nil end)
+
+    {measurement, mt} =
+      case row do
+        [ord, id | _] ->
+          with %{bytes: bytes} <- verified_part(p.db, scope, id, "fields"),
+               {:ok, fields} when is_map(fields) <- JSON.decode(bytes) do
+            {Jarvis.Core.WorkingContext.measured(row, fields), ord}
+          else
+            _ -> fail(:integrity)
+          end
+
+        nil ->
+          {nil, 0}
+      end
+
+    {interpretation, it, revision} =
+      case query(p.db, "working_head", [scope]) do
+        [[_, interpreted, _, it, rev]] when it <= mt ->
+          result = visible(p, scope, interpreted, grants)
+          {result, if(result, do: it, else: 0), rev}
+
+        _ ->
+          {nil, 0, 0}
+      end
+
+    %{
+      measured: measurement,
+      interpreted: interpretation,
+      measured_through: mt,
+      interpreted_through: it,
+      revision: max(mt, revision)
+    }
   end
 
   defp lexical_entries(_, _, _, [], _), do: {[], :no_terms}
@@ -292,13 +260,7 @@ defmodule Jarvis.Journal.Query do
 
     expression = Enum.map_join(terms, " OR ", &~s("#{&1}"))
 
-    clock =
-      case p.retention_sample do
-        {:ok, utc} -> utc
-        _ -> nil
-      end
-
-    rows = query(p.db, "answer_candidates", [expression, scope, cut, JSON.encode!(lanes), clock])
+    rows = query(p.db, "answer_candidates", [expression, scope, cut, JSON.encode!(lanes)])
 
     matches =
       rows
@@ -308,7 +270,6 @@ defmodule Jarvis.Journal.Query do
 
     coverage =
       cond do
-        match?({:error, _}, p.retention_sample) -> :clock_uncertain
         length(rows) > 64 or length(matches) > 8 -> :limited
         true -> :within_budget
       end
@@ -370,7 +331,7 @@ defmodule Jarvis.Journal.Query do
 
             with {:ok, proposed} <- result,
                  true <- permit.(),
-                 {:ok, ^answer} <- answer(p, scope, grants, question, %{cut: answer.cut}),
+                 {:ok, ^answer} <- answer_at(p, scope, grants, question, answer.cut),
                  {:ok, ^packet} <- synthesis_packet(p, scope, grants, question, answer),
                  true <- permit.() do
               claims =
@@ -522,18 +483,6 @@ defmodule Jarvis.Journal.Query do
         }
   end
 
-  defp semantic_candidate(p, scope, generation, doc, cut, grants) do
-    case query(p.db, "memory_candidate", [scope, generation, doc, cut]) do
-      [[id]] ->
-        if authorized?(p, scope, id, grants, "answer") and
-             authorized?(p, scope, id, grants, "project"),
-           do: id
-
-      _ ->
-        nil
-    end
-  end
-
   defp build_answer_packet(selected, question, answer) do
     case selected do
       [{route, _} | _] ->
@@ -572,41 +521,6 @@ defmodule Jarvis.Journal.Query do
            verified_excerpt(p.db, scope, e.id, e.part, e.extent),
          true <- e.bytes == bytes and fidelity == e.fidelity do
       [{route, e}]
-    else
-      _ -> []
-    end
-  end
-
-  defp supported_entry(p, scope, grants, cut, terms, [id, part, lo, hi], discovery) do
-    with [[ord, ^id, kind, _, _, time, _, _] = row] <-
-           query(p.db, "original_info", [scope, id]),
-         true <- ord <= cut,
-         {_, _} <- descriptor(p, scope, row, grants, "answer"),
-         %{
-           bytes: original,
-           full_bytes: full_bytes,
-           fidelity: fidelity,
-           source_extent: source_extent
-         } <-
-           verified_excerpt(p.db, scope, id, part, [lo, hi]),
-         %{bytes: excerpt, extent: [a, b]} <-
-           EvidencePassage.matching(original, terms, 2048) ||
-             EvidencePassage.prefix(original, 2048) do
-      [
-        %{
-          id: id,
-          ord: ord,
-          kind: kind,
-          occurred_us: time,
-          part: part,
-          extent: [lo + a, lo + b],
-          bytes: excerpt,
-          fidelity: fidelity,
-          source_extent: source_extent,
-          complete: lo + a == 0 and lo + b == full_bytes,
-          discovery: discovery
-        }
-      ]
     else
       _ -> []
     end

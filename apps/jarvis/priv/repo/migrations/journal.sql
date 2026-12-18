@@ -42,6 +42,8 @@ CREATE INDEX artifact_time ON artifact(scope,occurred_us,id);
 -- statement
 CREATE INDEX artifact_cut ON artifact(scope,ord);
 -- statement
+CREATE INDEX artifact_measurement ON artifact(scope,source,representation,ord DESC) WHERE origin='observed';
+-- statement
 CREATE TABLE part (
  scope TEXT NOT NULL, artifact TEXT NOT NULL, key TEXT NOT NULL, media TEXT NOT NULL,
  fidelity TEXT NOT NULL CHECK(fidelity IN ('bytes','source_text','structured','partial','redacted','derived')),
@@ -52,9 +54,10 @@ CREATE TABLE part (
 CREATE TABLE receipt (
  scope TEXT NOT NULL, source TEXT NOT NULL, stream TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0),
  end_seq INTEGER NOT NULL CHECK(end_seq>=seq), digest BLOB, artifact TEXT,
- state TEXT NOT NULL CHECK(state IN ('accepted','gap','retired')),
+ state TEXT NOT NULL CHECK(state IN ('accepted','gap','checkpoint','retired')),
  CHECK((state='accepted' AND artifact IS NOT NULL AND seq=end_seq AND digest IS NOT NULL AND length(digest)=32)
     OR (state='gap' AND artifact IS NULL AND digest IS NOT NULL AND length(digest)=32)
+    OR (state='checkpoint' AND artifact IS NULL AND seq=end_seq AND length(digest)=32 AND digest IS NOT NULL)
     OR (state='retired' AND artifact IS NULL AND digest IS NULL)),
  PRIMARY KEY(scope,source,stream,seq),
  FOREIGN KEY(scope,source,stream) REFERENCES stream(scope,source,id),
@@ -84,19 +87,9 @@ CREATE TABLE gap (
 -- statement
 CREATE TABLE tombstone (
  scope TEXT NOT NULL, source TEXT NOT NULL, native_key BLOB NOT NULL, native_rev BLOB NOT NULL,
- reason TEXT NOT NULL DEFAULT 'forgotten' CHECK(reason IN ('forgotten','expired')),
+ reason TEXT NOT NULL DEFAULT 'forgotten' CHECK(reason='forgotten'),
  PRIMARY KEY(scope,source,native_key,native_rev), FOREIGN KEY(scope,source) REFERENCES binding(scope,id)
 ) STRICT;
--- statement
-CREATE TRIGGER tombstone_no_downgrade BEFORE UPDATE OF reason ON tombstone
- WHEN OLD.reason='forgotten' AND NEW.reason<>'forgotten'
- BEGIN SELECT RAISE(ABORT,'forget_marker_immutable'); END;
--- statement
-CREATE TRIGGER tombstone_no_replace_downgrade BEFORE INSERT ON tombstone
- WHEN NEW.reason='expired' AND EXISTS (
-   SELECT 1 FROM tombstone WHERE scope=NEW.scope AND source=NEW.source
-    AND native_key=NEW.native_key AND native_rev=NEW.native_rev AND reason='forgotten')
- BEGIN SELECT RAISE(ABORT,'forget_marker_immutable'); END;
 -- statement
 CREATE TABLE resource_member (
  scope TEXT NOT NULL, resource_id TEXT NOT NULL, artifact TEXT NOT NULL,
@@ -104,6 +97,8 @@ CREATE TABLE resource_member (
  FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id) ON DELETE CASCADE,
  FOREIGN KEY(scope,basis) REFERENCES artifact(scope,id) ON DELETE CASCADE
 ) STRICT;
+-- statement
+CREATE INDEX resource_original ON resource_member(scope,artifact,relation,resource_id);
 -- statement
 CREATE TABLE owner_version (
  scope TEXT NOT NULL, subject TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0),
@@ -184,45 +179,6 @@ CREATE TABLE active_attempt (
 ) STRICT;
 -- statement
 CREATE UNIQUE INDEX accepted_once ON attempt(scope,work_id) WHERE outcome='accepted';
--- statement
-CREATE TABLE generation (
- scope TEXT NOT NULL REFERENCES scope(id), id TEXT NOT NULL, engine TEXT NOT NULL,
- fingerprint TEXT NOT NULL, scope_epoch INTEGER NOT NULL, partition_id TEXT NOT NULL, cut INTEGER NOT NULL CHECK(cut>=0),
- state TEXT NOT NULL CHECK(state IN ('building','ready','dirty','retiring','retired')),
- selected INTEGER NOT NULL CHECK(selected IN (0,1)), PRIMARY KEY(scope,id), CHECK(selected=0 OR state='ready')
-) STRICT;
--- statement
-CREATE UNIQUE INDEX selected_generation ON generation(scope,engine,partition_id) WHERE selected=1;
--- statement
-CREATE TABLE feed (
- scope TEXT NOT NULL, generation TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0),
- selection_key TEXT NOT NULL, artifact TEXT, external_id TEXT, operation TEXT,
- state TEXT NOT NULL CHECK(state IN ('pending','issued','applied','unknown','withdrawn')),
- CHECK(state='withdrawn' OR (artifact IS NOT NULL AND external_id IS NOT NULL)),
- PRIMARY KEY(scope,generation,seq), UNIQUE(scope,generation,external_id),
- FOREIGN KEY(scope,generation) REFERENCES generation(scope,id),
- FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id)
-) STRICT;
--- statement
-CREATE INDEX feed_selection ON feed(scope,selection_key,generation,seq);
--- statement
-CREATE TABLE selection_state (
- scope TEXT NOT NULL REFERENCES scope(id), selection_key TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>0), artifact TEXT NOT NULL,
- state TEXT NOT NULL CHECK(state IN ('current','superseded','retracted')),
- decision_artifact TEXT NOT NULL, decision_ord INTEGER NOT NULL CHECK(decision_ord>0),
- PRIMARY KEY(scope,selection_key,revision), UNIQUE(scope,artifact),
- FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id),
- FOREIGN KEY(scope,decision_artifact) REFERENCES artifact(scope,id)
-) STRICT;
--- statement
-CREATE UNIQUE INDEX selection_current ON selection_state(scope,selection_key) WHERE state='current';
--- statement
-CREATE TABLE generation_use (
- scope TEXT NOT NULL, consumer TEXT NOT NULL, generation TEXT NOT NULL, cut INTEGER NOT NULL,
- PRIMARY KEY(scope,consumer,generation), FOREIGN KEY(scope,consumer) REFERENCES artifact(scope,id) ON DELETE CASCADE,
- FOREIGN KEY(scope,generation) REFERENCES generation(scope,id)
-) STRICT;
 -- statement
 CREATE TABLE working_head (
  scope TEXT PRIMARY KEY REFERENCES scope(id),
@@ -405,8 +361,8 @@ CREATE TABLE origin_block (
 CREATE TABLE retention_policy (
  scope TEXT NOT NULL REFERENCES scope(id), class TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK(revision>0),
- ttl_us INTEGER CHECK(ttl_us IS NULL), byte_budget INTEGER NOT NULL CHECK(byte_budget>0),
- cap_mode TEXT NOT NULL CHECK(cap_mode IN ('pause','rolling')),
+ byte_budget INTEGER NOT NULL CHECK(byte_budget>0),
+ cap_mode TEXT NOT NULL CHECK(cap_mode='pause'),
  used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0),
  item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count>=0),
  PRIMARY KEY(scope,class)
@@ -415,7 +371,6 @@ CREATE TABLE retention_policy (
 CREATE TABLE retention_entry (
  scope TEXT NOT NULL, artifact TEXT NOT NULL, class TEXT NOT NULL,
  policy_revision INTEGER NOT NULL CHECK(policy_revision>0),
- expires_us INTEGER CHECK(expires_us IS NULL), pinned INTEGER NOT NULL CHECK(pinned IN (0,1)),
  bytes INTEGER NOT NULL CHECK(bytes>=0),
  PRIMARY KEY(scope,artifact),
  FOREIGN KEY(scope,artifact) REFERENCES artifact(scope,id) ON DELETE CASCADE,
@@ -439,8 +394,6 @@ BEGIN
  SELECT RAISE(ABORT,'immutable_retention_entry');
 END;
 -- statement
-CREATE INDEX retention_due ON retention_entry(scope,expires_us,artifact) WHERE pinned=0 AND expires_us IS NOT NULL;
--- statement
 CREATE TABLE operation (
  id TEXT PRIMARY KEY, kind TEXT NOT NULL, scope TEXT REFERENCES scope(id), owner_key BLOB NOT NULL,
  digest BLOB, phase TEXT NOT NULL, guard_next TEXT, payload BLOB, result_ref TEXT, updated_us INTEGER NOT NULL
@@ -454,14 +407,8 @@ CREATE TABLE restriction_target (
 -- statement
 CREATE INDEX owner_target ON owner_version(scope,target,artifact) WHERE target IS NOT NULL;
 -- statement
-CREATE INDEX feed_artifact ON feed(scope,artifact,generation) WHERE artifact IS NOT NULL;
--- statement
-CREATE INDEX generation_consumers ON generation_use(scope,generation,consumer);
--- statement
 CREATE VIEW dependency_edge(scope,original,consumer) AS
 SELECT scope,original,consumer FROM input
-UNION ALL SELECT scope,target,artifact FROM owner_version WHERE target IS NOT NULL
-UNION ALL SELECT f.scope,f.artifact,u.consumer FROM feed f
-JOIN generation_use u ON u.scope=f.scope AND u.generation=f.generation WHERE f.artifact IS NOT NULL;
+UNION ALL SELECT scope,target,artifact FROM owner_version WHERE target IS NOT NULL;
 -- statement
 CREATE VIRTUAL TABLE search_fts USING fts5(scope UNINDEXED,artifact UNINDEXED,part UNINDEXED,body,tokenize='unicode61');

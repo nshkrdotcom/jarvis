@@ -79,13 +79,6 @@ DELETE FROM duplicate_position AS d WHERE d.scope=? AND EXISTS
 UPDATE receipt SET state='retired',digest=NULL,artifact=NULL WHERE scope=? AND artifact=?;
 -- purge
 DELETE FROM artifact WHERE scope=? AND id=?;
--- history
-SELECT a.id,a.occurred_us,a.recorded_us,p.bytes,p.digest FROM resource_member r
-JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact
-JOIN part p ON p.scope=a.scope AND p.artifact=a.id AND p.key='text'
-WHERE r.scope=?1 AND a.source=?3 AND ((r.resource_id=?2 AND a.kind='editor.change')
-OR (?4='desktop.content' AND a.kind='desktop.text'))
-ORDER BY a.occurred_us DESC,a.ord DESC LIMIT 8;
 -- selection
 SELECT config_rev,config_digest FROM profile WHERE singleton=1 AND profile_id=? AND store_id=? AND guard_token=?;
 -- activate
@@ -99,18 +92,8 @@ VALUES(?,'settings',CAST(? AS BLOB),CAST(? AS BLOB),'committed',?,?);
 SELECT CASE WHEN kind='settings' AND owner_key=CAST(?2 AS BLOB)
 AND digest=CAST(?3 AS BLOB) AND phase='committed' THEN result_ref END
 FROM operation WHERE id=?1;
--- index_text
-INSERT INTO search_fts(scope,artifact,part,body) VALUES(?,?,'text',?);
 -- unindex
 DELETE FROM search_fts WHERE scope=? AND artifact=?;
--- search
-SELECT a.id,a.occurred_us,a.recorded_us,p.bytes,p.digest FROM search_fts f
-JOIN artifact a ON a.scope=f.scope AND a.id=f.artifact
-JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
-JOIN part p ON p.scope=a.scope AND p.artifact=a.id AND p.key=f.part
-WHERE search_fts MATCH ? AND a.scope=? AND r.resource_id=? AND a.source=?
-AND a.kind='editor.change' AND f.part='text' AND p.fidelity='source_text'
-ORDER BY a.occurred_us DESC,a.id DESC LIMIT 8;
 -- want_extract
 INSERT INTO stage_cursor(scope,stage,version,wanted,scanned)
 SELECT scope,'extract','1',ord,0 FROM artifact WHERE scope=? AND id=?
@@ -125,6 +108,10 @@ WHERE c.id=? AND c.epoch=? AND c.state='enabled' AND p.store_id=? AND p.gate_epo
 AND p.config_rev=? AND p.mode='disarmed';
 -- extract_cursor
 SELECT wanted,scanned FROM stage_cursor WHERE scope=? AND stage='extract' AND version='1';
+-- discovery_pending
+SELECT EXISTS(SELECT 1 FROM stage_cursor WHERE scope=?1 AND stage='extract' AND version='1' AND wanted>scanned)
+    OR EXISTS(SELECT 1 FROM context_demand WHERE scope=?1)
+    OR EXISTS(SELECT 1 FROM interpretation_unit WHERE scope=?1 AND state='pending');
 -- extract_scan
 SELECT a.ord,a.id,a.kind,a.source,a.representation,a.occurred_us,a.recorded_us,r.resource_id
 FROM artifact a JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
@@ -157,6 +144,12 @@ ON CONFLICT(scope) DO UPDATE SET measured=excluded.measured,measured_through=exc
 revision=working_head.revision+1 WHERE working_head.measured_through<excluded.measured_through;
 -- artifact_part
 SELECT p.bytes,p.digest,p.media,p.fidelity,p.extent FROM part p WHERE p.scope=? AND p.artifact=? AND p.key=?;
+-- latest_measurement
+SELECT a.ord,a.id,a.kind,a.source,a.representation,a.occurred_us,a.recorded_us,r.resource_id
+FROM artifact a JOIN retention_entry t ON t.scope=a.scope AND t.artifact=a.id
+JOIN resource_member r INDEXED BY resource_original ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
+WHERE a.scope=? AND a.source=? AND a.representation=? AND a.origin='observed'
+ORDER BY a.ord DESC LIMIT 1;
 -- original_info
 SELECT a.ord,a.id,a.kind,a.source,a.representation,a.occurred_us,a.recorded_us,r.resource_id
 FROM artifact a JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
@@ -274,7 +267,7 @@ SELECT p.source,p.stream,count(*),sum(CASE WHEN a.recorded_us>=?1 THEN 1 ELSE 0 
        max(a.recorded_us),max(a.occurred_us),sum(r.bytes)
 FROM positions p JOIN artifact a ON a.scope=p.scope AND a.id=p.artifact
 JOIN retention_entry r ON r.scope=a.scope AND r.artifact=a.id
-WHERE a.origin='observed' AND (r.expires_us IS NULL OR r.pinned=1)
+WHERE a.origin='observed'
 GROUP BY p.source,p.stream;
 -- collection_gaps
 SELECT source,stream,reason,count(*) FROM gap WHERE scope=? GROUP BY source,stream,reason;
@@ -310,12 +303,6 @@ WHERE a.scope=?4 AND a.origin='observed';
 -- closure
 WITH RECURSIVE affected(id) AS (SELECT value FROM json_each(?2) UNION SELECT e.consumer FROM dependency_edge e JOIN affected a ON e.scope=?1 AND e.original=a.id LIMIT 4097)
 SELECT a.id,a.source,a.ord FROM affected x CROSS JOIN artifact a ON a.id=x.id AND a.scope=?1 ORDER BY a.ord DESC;
--- withdraw_generation
-UPDATE generation SET selected=0,state='retiring' WHERE scope=?1 AND id IN (SELECT generation FROM feed WHERE scope=?1 AND artifact=?2) AND state<>'retired';
--- withdraw_feed
-UPDATE feed SET artifact=NULL,external_id=NULL,operation=NULL,state='withdrawn' WHERE scope=? AND artifact=?;
--- remove_selection
-DELETE FROM selection_state WHERE scope=?1 AND (artifact=?2 OR decision_artifact=?2);
 -- remove_owner_target
 DELETE FROM owner_version WHERE scope=?1 AND target=?2;
 -- remove_work
@@ -342,7 +329,11 @@ DELETE FROM current_task_claim WHERE scope=? AND artifact=?;
 UPDATE stage_cursor SET scanned=0 WHERE scope=? AND stage='extract' AND version='1';
 -- measured_exists
 SELECT 1 FROM context_demand WHERE scope=?1 AND original_ord=?2
-UNION ALL SELECT 1 FROM interpretation_member m JOIN interpretation_unit u ON u.scope=m.scope AND u.unit_ord=m.unit_ord WHERE m.scope=?1 AND m.original_ord=?2 AND u.manifest IS NOT NULL LIMIT 1;
+UNION ALL SELECT 1 FROM artifact o JOIN input i ON i.scope=o.scope AND i.original=o.id
+JOIN artifact m ON m.scope=i.scope AND m.id=i.consumer AND m.kind='context.measured'
+JOIN part b ON b.scope=m.scope AND b.artifact=m.id AND b.key='body'
+WHERE o.scope=?1 AND o.ord=?2
+AND EXISTS(SELECT 1 FROM json_each(CAST(b.bytes AS TEXT),'$.primary') WHERE value=o.id) LIMIT 1;
 -- demand_create
 INSERT INTO context_demand(scope,original_ord,original) VALUES(?,?,?);
 -- demand_rows
@@ -355,43 +346,37 @@ DELETE FROM context_demand WHERE scope=? AND original_ord=?;
 -- demand_count
 SELECT count(*) FROM context_demand WHERE scope=?;
 -- restore_measured
-UPDATE working_head SET measured=(SELECT manifest FROM interpretation_unit WHERE scope=?1 AND state<>'excluded' AND manifest IS NOT NULL ORDER BY last_ord DESC LIMIT 1), measured_through=coalesce((SELECT max(last_ord) FROM interpretation_unit WHERE scope=?1 AND state<>'excluded' AND manifest IS NOT NULL),0),revision=revision+1 WHERE scope=?1 AND measured IS NULL AND EXISTS(SELECT 1 FROM interpretation_unit WHERE scope=?1 AND state<>'excluded' AND manifest IS NOT NULL);
+WITH latest AS (
+ SELECT m.id, max(o.ord) AS through
+ FROM artifact m JOIN input i ON i.scope=m.scope AND i.consumer=m.id
+ JOIN artifact o ON o.scope=i.scope AND o.id=i.original AND o.origin='observed'
+ WHERE m.scope=?1 AND m.kind='context.measured'
+ GROUP BY m.id,m.ord ORDER BY through DESC,m.ord DESC LIMIT 1
+)
+UPDATE working_head SET measured=(SELECT id FROM latest),measured_through=(SELECT through FROM latest),revision=revision+1
+WHERE scope=?1 AND measured IS NULL AND EXISTS(SELECT 1 FROM latest);
 -- restore_interpreted
 UPDATE working_head SET interpreted=(SELECT result FROM interpretation_unit WHERE scope=?1 AND result IS NOT NULL AND last_ord<=working_head.measured_through ORDER BY last_ord DESC LIMIT 1), interpreted_through=coalesce((SELECT max(last_ord) FROM interpretation_unit WHERE scope=?1 AND result IS NOT NULL AND last_ord<=working_head.measured_through),0),revision=revision+1 WHERE scope=?1 AND interpreted IS NULL AND EXISTS(SELECT 1 FROM interpretation_unit WHERE scope=?1 AND result IS NOT NULL AND last_ord<=working_head.measured_through);
 -- retention_policy
-INSERT INTO retention_policy(scope,class,revision,ttl_us,byte_budget,cap_mode) VALUES(?,?,1,?,?,'pause');
+INSERT INTO retention_policy(scope,class,revision,byte_budget,cap_mode) VALUES(?,?,1,?,'pause');
 -- retention_capacity
-SELECT revision,ttl_us,byte_budget,used_bytes FROM retention_policy WHERE scope=? AND class=?;
+SELECT revision,byte_budget,used_bytes FROM retention_policy WHERE scope=? AND class=?;
 -- storage_usage
 SELECT page_count*page_size,freelist_count*page_size,coalesce((SELECT sum(used_bytes) FROM retention_policy),0)
 FROM pragma_page_count,pragma_freelist_count,pragma_page_size;
 -- artifact_bytes
 SELECT coalesce(sum(length(bytes)),0) FROM part WHERE scope=? AND artifact=?;
 -- retention_record
-INSERT INTO retention_entry(scope,artifact,class,policy_revision,expires_us,pinned,bytes) VALUES(?,?,?,?,?,0,?);
--- retention_deadline
-SELECT expires_us,pinned FROM retention_entry WHERE scope=? AND artifact=?;
+INSERT INTO retention_entry(scope,artifact,class,policy_revision,bytes) VALUES(?,?,?,?,?);
+-- retained_original
+SELECT 1 FROM retention_entry WHERE scope=? AND artifact=?;
 -- retention_baseline
 SELECT scope,class,used_bytes FROM retention_policy;
 -- retention_status
-SELECT class,ttl_us,byte_budget,cap_mode,used_bytes,item_count FROM retention_policy WHERE scope=? ORDER BY class;
--- next_deadline
-SELECT min(expires_us) FROM retention_entry WHERE scope=? AND pinned=0 AND expires_us IS NOT NULL;
--- retention_due
-SELECT artifact FROM retention_entry WHERE scope=? AND pinned=0 AND expires_us<=? ORDER BY expires_us,artifact LIMIT 64;
--- mark_expired
-INSERT OR IGNORE INTO tombstone SELECT scope,source,native_key,native_rev,'expired' FROM artifact WHERE scope=? AND id=?;
+SELECT class,byte_budget,cap_mode,used_bytes,item_count FROM retention_policy WHERE scope=? ORDER BY class;
 -- stopped_basis
 SELECT gate_epoch,coalesce((SELECT seq FROM sqlite_sequence WHERE name='artifact'),0)
 FROM profile WHERE profile_id=? AND store_id=? AND config_rev=? AND guard_token=? AND config_digest=CAST(? AS BLOB) AND mode='disarmed';
--- expiry_affected
-WITH RECURSIVE affected(scope,id) AS (
- SELECT scope,artifact FROM retention_entry WHERE pinned=0 AND expires_us<=?
- UNION SELECT e.scope,e.consumer FROM dependency_edge e JOIN affected a ON e.scope=a.scope AND e.original=a.id
-)
-SELECT count(*) FROM affected;
--- expiry_preview
-SELECT scope,class,count(*),sum(bytes) FROM retention_entry WHERE pinned=0 AND expires_us<=? GROUP BY scope,class ORDER BY scope,class;
 -- task_current_create
 INSERT INTO current_task(scope,task,revision,status) VALUES(?,?,1,'unresolved');
 -- task_question_create
@@ -406,71 +391,11 @@ JOIN part p ON p.scope=a.scope AND p.artifact=a.id AND p.key=f.part
 JOIN retention_entry t ON t.scope=a.scope AND t.artifact=a.id
 WHERE search_fts MATCH ?1 AND a.scope=?2 AND a.ord<=?3 AND p.fidelity IN ('source_text','structured')
 AND (a.source,a.representation) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?4))
-AND (t.expires_us IS NULL OR t.pinned=1 OR t.expires_us>?5)
 ORDER BY bm25(search_fts),a.occurred_us DESC,a.ord DESC,f.part LIMIT 65;
 -- index_fields
 INSERT INTO search_fts(scope,artifact,part,body) VALUES(?,?,'fields',?);
 -- task_selected_revision
 SELECT t.revision,r.artifact FROM current_task t JOIN task_revision r ON r.scope=t.scope AND r.task=t.task AND r.revision=t.revision WHERE t.scope=? AND t.task=?;
--- memory_selection
-SELECT revision,artifact,decision_artifact FROM selection_state WHERE scope=? AND selection_key=? AND state='current';
--- memory_next_revision
-SELECT coalesce(max(revision),0)+1 FROM selection_state WHERE scope=? AND selection_key=?;
--- memory_select
-INSERT INTO selection_state(scope,selection_key,revision,artifact,state,decision_artifact,decision_ord) VALUES(?,?,?,?,'current',?,?);
--- memory_supersede
-UPDATE selection_state SET state='superseded' WHERE scope=? AND selection_key=? AND state='current';
--- memory_withdraw_selection
-UPDATE generation SET state='retiring',selected=0 WHERE scope=?1 AND state<>'retired' AND EXISTS (SELECT 1 FROM feed f WHERE f.scope=generation.scope AND f.generation=generation.id AND f.selection_key=?2);
--- memory_retire
-SELECT id FROM generation WHERE scope=? AND fingerprint=? AND state='retiring' ORDER BY cut LIMIT 1;
--- memory_pending
-SELECT g.id,f.seq,f.selection_key,f.artifact,f.external_id,f.operation,f.state FROM generation g JOIN feed f ON f.scope=g.scope AND f.generation=g.id WHERE g.scope=? AND g.fingerprint=? AND g.state='building' AND f.state IN ('pending','issued','unknown') ORDER BY g.cut,f.seq LIMIT 1;
--- memory_segment_count
-SELECT count(*) FROM generation WHERE scope=? AND state<>'retired';
--- memory_unfed
-SELECT s.selection_key,s.artifact,s.decision_ord FROM selection_state s WHERE s.scope=? AND s.state='current' AND NOT EXISTS(SELECT 1 FROM feed f JOIN generation g ON g.scope=f.scope AND g.id=f.generation WHERE f.scope=s.scope AND f.artifact=s.artifact AND g.fingerprint=? AND g.state IN ('building','ready','retiring')) ORDER BY s.decision_ord LIMIT 64;
--- memory_generation
-INSERT INTO generation(scope,id,engine,fingerprint,scope_epoch,partition_id,cut,state,selected) SELECT ?,?,'hindsight',?,epoch,?,?,'building',0 FROM scope WHERE id=? AND state='enabled' AND id=?;
--- memory_feed
-INSERT INTO feed(scope,generation,seq,selection_key,artifact,external_id,operation,state) VALUES(?,?,?,?,?,?,?,'pending');
--- memory_issue
-UPDATE feed SET state='issued' WHERE scope=? AND generation=? AND seq=? AND state IN ('pending','issued','unknown');
--- memory_retiring
-UPDATE generation SET selected=0,state='retiring' WHERE scope=? AND id=? AND state<>'retired';
--- memory_feed_state
-SELECT g.state,f.state,s.state FROM feed f
-JOIN generation g ON g.scope=f.scope AND g.id=f.generation
-LEFT JOIN selection_state s ON s.scope=f.scope AND s.artifact=f.artifact
-WHERE f.scope=? AND f.generation=? AND f.seq=? AND f.artifact=? AND f.operation=? AND f.external_id=?;
--- memory_applied
-UPDATE feed SET state='applied' WHERE scope=? AND generation=? AND seq=? AND operation=? AND state='issued';
--- memory_ready
-UPDATE generation SET state='ready',selected=1 WHERE scope=?1 AND id=?2 AND state='building' AND EXISTS(SELECT 1 FROM feed f WHERE f.scope=?1 AND f.generation=?2) AND NOT EXISTS(SELECT 1 FROM feed f LEFT JOIN selection_state s ON s.scope=f.scope AND s.artifact=f.artifact WHERE f.scope=?1 AND f.generation=?2 AND (f.state<>'applied' OR s.state IS NOT 'current'));
--- memory_outstanding
-SELECT count(*) FROM feed WHERE scope=? AND generation=? AND state<>'applied';
--- memory_unknown
-UPDATE feed SET state='unknown' WHERE scope=? AND generation=? AND seq=? AND operation=? AND state='issued';
--- memory_retired
-UPDATE generation SET state='retired',selected=0 WHERE scope=? AND id=? AND state='retiring';
--- memory_ready_generations
-SELECT id FROM generation WHERE scope=? AND fingerprint=? AND cut<=? AND state='ready' AND selected=1 ORDER BY cut DESC,id LIMIT 32;
--- memory_generation_members
-SELECT artifact FROM feed WHERE scope=? AND generation=? AND state='applied' ORDER BY seq LIMIT 9;
--- memory_candidate
-SELECT f.artifact FROM feed f JOIN generation g ON g.scope=f.scope AND g.id=f.generation JOIN selection_state s ON s.scope=f.scope AND s.artifact=f.artifact WHERE f.scope=? AND g.id=? AND f.external_id=? AND g.cut<=? AND g.state='ready' AND g.selected=1 AND f.state='applied' AND s.state='current';
--- selection_support
-SELECT x.original,x.part,x.lo,x.hi FROM selection_state s JOIN support x ON x.scope=s.scope AND x.consumer=s.decision_artifact WHERE s.scope=? AND s.artifact=? AND s.state='current' ORDER BY x.original,x.part,x.lo LIMIT 16;
--- linked_task_passage
-SELECT a.id,x.original,x.part,x.lo,x.hi FROM selection_state s
-JOIN current_task_claim c ON c.scope=s.scope AND c.artifact=s.decision_artifact
-JOIN current_task_claim link ON link.scope=c.scope AND link.task=c.task AND link.claim='resource'
-JOIN artifact a ON a.scope=link.scope AND a.id=link.artifact
-JOIN support x ON x.scope=a.scope AND x.consumer=a.id AND x.claim='resource'
-WHERE s.scope=? AND s.artifact=? AND s.state='current' AND c.claim<>'resource'
-AND a.origin='declared' AND a.ord<=? LIMIT 1;
--- memory_counts
-SELECT state,count(*) FROM generation WHERE scope=? GROUP BY state;
 -- task_revision_next
 INSERT INTO task_revision(scope,task,revision,artifact) VALUES(?,?,?,?);
 -- task_current_advance
@@ -578,8 +503,6 @@ SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='artifact'),0);
 SELECT scope,count(*) FROM artifact GROUP BY scope ORDER BY scope;
 -- backup_streams
 SELECT scope,source,id,writer_generation,next_seq,checkpoint,retired_through FROM stream ORDER BY scope,source,id;
--- backup_banks
-SELECT scope,id,engine,fingerprint,partition_id,cut FROM generation WHERE state<>'retired' ORDER BY scope,id;
 -- backup_tombstones
 SELECT scope,source,native_key,native_rev,reason FROM tombstone ORDER BY scope,source,native_key,native_rev LIMIT 100001;
 -- restore_identity
@@ -588,22 +511,11 @@ UPDATE profile SET store_id=?,gate_epoch=gate_epoch+1,mode='disarmed' WHERE prof
 UPDATE stream SET writer_generation=?,next_seq=?,checkpoint=CAST(? AS BLOB),retired_through=max(retired_through,?) WHERE scope=? AND source=? AND id=? AND next_seq=?;
 -- restore_marker
 INSERT INTO tombstone(scope,source,native_key,native_rev,reason) VALUES(?,?,CAST(? AS BLOB),CAST(? AS BLOB),?)
-ON CONFLICT(scope,source,native_key,native_rev) DO UPDATE SET reason=CASE WHEN tombstone.reason='forgotten' THEN 'forgotten' ELSE excluded.reason END;
+ON CONFLICT(scope,source,native_key,native_rev) DO NOTHING;
 -- restore_marker_victims
 SELECT a.scope,a.id,t.reason FROM artifact a JOIN tombstone t ON t.scope=a.scope AND t.source=a.source AND t.native_key=a.native_key AND t.native_rev=a.native_rev ORDER BY a.ord LIMIT 64;
 -- restore_pending_work
 DELETE FROM work WHERE state<>'accepted';
--- restore_withdraw_banks
-UPDATE generation SET state='retiring',selected=0 WHERE state<>'retired';
--- restore_bank
-INSERT INTO generation(scope,id,engine,fingerprint,scope_epoch,partition_id,cut,state,selected)
-SELECT ?,?,?,?,epoch,?,?,'retiring',0 FROM scope WHERE id=?
-ON CONFLICT(scope,id) DO UPDATE SET state='retiring',selected=0;
--- restore_opaque_consumers
-SELECT scope,consumer FROM generation_use LIMIT 64;
--- restore_scopes
-SELECT id FROM scope ORDER BY id;
-
 -- restore_ordinal
 UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='artifact';
 -- restore_ordinal_seed

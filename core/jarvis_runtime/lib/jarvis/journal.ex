@@ -4,7 +4,7 @@ defmodule Jarvis.Journal do
   Creation is separate from ordinary open; Gate owns boot and writer fences.
   """
   alias Jarvis.Contracts.{Canonical, EvidenceIdentity, RetainedReceipt}
-  alias Jarvis.Contracts.EvidenceIdentity.Gap
+  alias Jarvis.Contracts.EvidenceIdentity.{Gap, Checkpoint}
   alias Jarvis.Core.SourceItem
   alias Jarvis.Journal.Budget
 
@@ -40,7 +40,7 @@ defmodule Jarvis.Journal do
        ) do
     case JSON.decode(rules) do
       {:ok, decoded} ->
-        SourceItem.representation?(adapter, rep) and SourceItem.rules?(decoded, locator, adapter)
+        SourceItem.representation?(rep) and SourceItem.rules?(decoded, locator)
 
       _ ->
         false
@@ -212,7 +212,9 @@ defmodule Jarvis.Journal do
   @max_seq 9_223_372_036_854_775_807
 
   @doc "Admit one sealed, ordered batch under the current writer and read deadline."
-  def admit(p, generation, first, previous, following, items, recorded_us, deadline) do
+  def admit(p, generation, first, previous, following, items, recorded_us, deadline, interpret?)
+      when is_boolean(interpret?) do
+    p = Map.put(p, :interpret_admission, interpret? and SourceItem.allowed?(p, "extract"))
     span = Jarvis.Journal.Telemetry.start(p, :admission)
     reserve = Budget.verify_reserve(p)
 
@@ -294,10 +296,10 @@ defmodule Jarvis.Journal do
   end
 
   defp acknowledge({:ok, {receipt, replay}}, p) do
-    # Only newly retained originals or gaps can change discovery. Replayed
-    # receipts and duplicate-only pages do not advance the wanted frontier.
-    # Lost notifications are still repaired by the existing durable queue.
-    if not replay and Enum.any?(receipt.dispositions, &(&1.status in [:accepted, :gap])) do
+    # The durable interpretation frontier is created only for a granted route.
+    # Neither gap-only pages nor exact/occurrence replays need new discovery.
+    if p.interpret_admission and not replay and
+         Enum.any?(receipt.dispositions, &(&1.status == :accepted)) do
       Jarvis.WorkQueue.notify(p, elem(p.stream, 0))
     end
 
@@ -332,6 +334,11 @@ defmodule Jarvis.Journal do
             %Gap{} ->
               gap_identity(scope, source, stream, seq, item)
 
+            %Checkpoint{} ->
+              unless p.representation == "filesystem.events", do: fail(:invalid_item)
+              {:ok, digest} = EvidenceIdentity.checkpoint_identity(scope, source, stream, seq)
+              {%{digest: digest}, 1}
+
             _ ->
               validate_source_item(item, p)
 
@@ -343,6 +350,12 @@ defmodule Jarvis.Journal do
       end)
 
     {plan, next - 1}
+  end
+
+  defp admit_entry(p, %{item: %Checkpoint{}, identity: identity, seq: seq, last: seq}, _) do
+    key = Tuple.to_list(p.stream) ++ [seq]
+    write(p.db, "receipt", key ++ [seq, identity.digest, nil, "checkpoint"])
+    %{seq: seq, end_seq: seq, status: :checkpoint, artifact: nil}
   end
 
   defp admit_entry(p, %{item: %Gap{} = gap, identity: identity, seq: seq, last: last}, _) do
@@ -439,6 +452,9 @@ defmodule Jarvis.Journal do
     {%{seq: seq, end_seq: last, status: :gap, artifact: nil, reason: reason}, last + 1}
   end
 
+  defp replay_position([seq, seq, "checkpoint", nil, nil, nil], seq),
+    do: {%{seq: seq, end_seq: seq, status: :checkpoint, artifact: nil}, seq + 1}
+
   defp replay_position(_, _), do: fail(:integrity)
 
   defp insert(p, identity, item, recorded_us) do
@@ -514,21 +530,6 @@ defmodule Jarvis.Journal do
       if allowed_index?(p), do: write(p.db, "index_fields", [scope, id, bytes])
     end
 
-    for entry <- item.parts do
-      Jarvis.Journal.SQL.part(
-        p.db,
-        scope,
-        id,
-        entry.key,
-        entry.media,
-        entry.fidelity,
-        entry.bytes,
-        entry.extent
-      )
-
-      index_part(entry, p, scope, id)
-    end
-
     for [domain, first, last, occurrence, from, until] <- item.origins do
       opaque =
         case occurrence do
@@ -541,51 +542,11 @@ defmodule Jarvis.Journal do
 
     write(p.db, "resource", [scope, item.resource, id])
     Jarvis.Journal.Retention.record(p, scope, id, recorded_us)
-    write(p.db, "want_extract", [scope, id])
+    if p.interpret_admission, do: write(p.db, "want_extract", [scope, id])
     {:accepted, id}
   end
 
-  def history(p), do: originals(p, "history", [])
-
-  def search(p, text) when is_binary(text) and byte_size(text) in 1..256 do
-    with true <- String.valid?(text),
-         true <- allowed_index?(p),
-         tokens when length(tokens) in 1..8 <- String.split(text),
-         true <- Enum.all?(tokens, &Regex.match?(~r/\A[\p{L}\p{N}]{1,48}\z/u, &1)) do
-      expression = Enum.map_join(tokens, " AND ", fn word -> "\"" <> word <> "\"" end)
-      originals(p, "search", [expression])
-    else
-      _ -> {:error, :invalid_search}
-    end
-  end
-
-  def search(_, _), do: {:error, :invalid_search}
-
   defp allowed_index?(p), do: SourceItem.allowed?(p, "index")
-
-  defp originals(p, name, args) do
-    {scope, source, _} = p.stream
-    p = Jarvis.Journal.Retention.sample(p, scope)
-
-    snapshot(p.db, fn ->
-      assert_read_stream!(p)
-      unless SourceItem.allowed?(p, "owner_display"), do: fail(:denied)
-
-      query(
-        p.db,
-        name,
-        args ++
-          [scope, p.locator, source] ++ if(name == "history", do: [p.representation], else: [])
-      )
-      |> Enum.filter(fn [id | _] -> Jarvis.Journal.Retention.visible?(p, scope, id) end)
-      |> Enum.map(&verified_original/1)
-    end)
-  end
-
-  defp verified_original([id, occurred, recorded, bytes, digest]) do
-    unless :crypto.hash(:sha256, bytes) == digest, do: fail(:integrity)
-    %{id: id, occurred_us: occurred, recorded_us: recorded, text: bytes}
-  end
 
   defp scope_epochs(db) do
     Map.new(query(db, "scope_epochs", []), fn [scope, value] -> {scope, value} end)
@@ -604,16 +565,6 @@ defmodule Jarvis.Journal do
       {:ok, identity} -> {identity, 1}
       _ -> fail(:invalid_item)
     end
-  end
-
-  defp index_part(entry, p, scope, id) do
-    if entry.key in ["text", "fields"] and entry.fidelity == "source_text" and allowed_index?(p),
-      do:
-        write(p.db, if(entry.key == "text", do: "index_text", else: "index_fields"), [
-          scope,
-          id,
-          entry.bytes
-        ])
   end
 
   defp require_admission(p) do

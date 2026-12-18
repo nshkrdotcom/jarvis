@@ -29,9 +29,6 @@ defmodule Jarvis do
   def correct_task(i, scope, task, expected, correction),
     do: GenServer.call(i, {:correct_task, scope, task, expected, correction})
 
-  def select_memory(i, scope, task, revision, claim),
-    do: GenServer.call(i, {:select_memory, scope, task, revision, claim})
-
   def resume_task(i, scope, task, cut, until_us),
     do: GenServer.call(i, {:resume_task, scope, task, cut, until_us})
 
@@ -56,15 +53,11 @@ defmodule Jarvis do
   end
 
   defp view_request({kind, scope, question}, actor, nonce)
-       when kind in [:semantic_answer, :synthesize_answer] do
+       when kind in [:synthesize_answer] do
     {kind, scope, question, actor, nonce}
   end
 
   defp view_request({:correct_task, _, _, _, _} = handle, _actor, _nonce) do
-    handle
-  end
-
-  defp view_request({:select_memory, _, _, _, _} = handle, _actor, _nonce) do
     handle
   end
 
