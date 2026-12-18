@@ -141,7 +141,7 @@ defmodule Jarvis.WorkstationTest do
   end
 
   defp control(gate, controller, frame),
-    do: Agent.get(controller, fn _ -> Jarvis.collection_state(gate, frame) end)
+    do: Jarvis.TestController.control(controller, gate, frame)
 
   defp arm(gate, controller, epoch) do
     assert :confirm_arm = control(gate, controller, {:arming, @boot, epoch})
@@ -216,7 +216,7 @@ defmodule Jarvis.WorkstationTest do
     on_exit(fn -> assert :ok = Database.seal(path) end)
     session = principal()
     manager = principal()
-    controller = principal()
+    controller = start_supervised!({Jarvis.TestController, self()})
     gate = start_gate(%{p | db: database(path)}, session, manager, controller)
     assert {:error, :denied} = offer(gate, manager, file.stream, self())
     arm(gate, controller, 1)
@@ -266,10 +266,12 @@ defmodule Jarvis.WorkstationTest do
 
     held = ticket(gate, fresh, file)
     assert {:error, :persistence_pending} = control(gate, controller, :stop)
+    assert_receive {:jarvis_authority_closed, ^gate}, 2_000
     wait_until_clear(gate, :persistence_pending)
     assert %{phase: :closed, storage_busy: true, usage: %{pages: 1}} = Jarvis.gate_health(gate)
     assert {:error, :denied} = Jarvis.maintenance_enter(gate)
     assert :ok = Jarvis.release_page(gate, held)
+    assert_receive {:jarvis_authority_drained, ^gate}, 2_000
     wait_until_clear(gate, :storage_busy)
     assert :ok = Jarvis.maintenance_enter(gate)
     assert :ok = Jarvis.maintenance_leave(gate)

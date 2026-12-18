@@ -59,3 +59,27 @@ defmodule Jarvis.TestEvents do
     end
   end
 end
+
+# Real controller principal: execute public transitions in the monitored
+# process, and forward authority notifications to the integration test.
+defmodule Jarvis.TestController do
+  @moduledoc false
+  use GenServer
+
+  def start_link(test), do: GenServer.start_link(__MODULE__, test)
+  def control(pid, gate, frame), do: GenServer.call(pid, {gate, frame})
+
+  @impl true
+  def init(test), do: {:ok, test}
+
+  @impl true
+  def handle_call({gate, frame}, _, test),
+    do: {:reply, Jarvis.collection_state(gate, frame), test}
+
+  @impl true
+  def handle_info({event, _gate} = message, test)
+      when event in [:jarvis_authority_closed, :jarvis_authority_drained] do
+    send(test, message)
+    {:noreply, test}
+  end
+end

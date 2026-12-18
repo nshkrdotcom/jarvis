@@ -193,11 +193,12 @@ defmodule Jarvis.JournalTest do
   @boot String.duplicate("b", 32)
 
   defp intake_gate(p) do
-    [session, manager, native] =
-      for _ <- 1..3 do
+    [session, manager] =
+      for _ <- 1..2 do
         start_supervised!(Supervisor.child_spec({Agent, fn -> nil end}, id: make_ref()))
       end
 
+    native = start_supervised!({Jarvis.TestController, self()})
     streams = Enum.map(p.additional_streams, & &1.stream)
     grants = Map.new(streams, &{&1, %{capture: @edit_spec, retain: true}})
     cap = :crypto.strong_rand_bytes(32)
@@ -220,7 +221,7 @@ defmodule Jarvis.JournalTest do
       Jarvis.open_source(gate, offer)
     end
 
-    control = fn frame -> Agent.get(native, fn _ -> Jarvis.collection_state(gate, frame) end) end
+    control = fn frame -> Jarvis.TestController.control(native, gate, frame) end
     {gate, streams, open, control}
   end
 
