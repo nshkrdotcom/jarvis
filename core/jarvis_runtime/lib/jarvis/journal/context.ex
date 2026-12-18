@@ -19,12 +19,10 @@ defmodule Jarvis.Journal.Context do
       rows =
         if scanned < wanted, do: query(p.db, "extract_scan", [scope, scanned, wanted]), else: []
 
-      ready = rows
-
       # Recorder boundaries advance the cursor and remain on the timeline.
       # They cannot replace an action in current work or form an episode.
       fresh =
-        for [ord | _] = row <- ready,
+        for [ord | _] = row <- rows,
             work_observation?(row),
             query(p.db, "measured_exists", [scope, ord]) == [],
             do: row
@@ -37,7 +35,7 @@ defmodule Jarvis.Journal.Context do
         end)
 
       through =
-        scan_progress(scanned, wanted, ready, rows)
+        scan_progress(scanned, wanted, rows)
 
       if through > scanned, do: write(p.db, "extract_advance", [through, scope, scanned, through])
       # Seal from the durable demand, never from the current extraction page.
@@ -62,14 +60,12 @@ defmodule Jarvis.Journal.Context do
       %{
         scanned: through,
         wanted: wanted,
-        count: length(ready),
+        count: length(rows),
         collecting: remaining,
-        lifecycle: Enum.count(ready, &(not work_observation?(&1))),
+        lifecycle: Enum.count(rows, &(not work_observation?(&1))),
         eligible: eligible,
         excluded: length(fresh) - eligible,
-        sealed: sealed,
-        expiry_pending: false,
-        expired: 0
+        sealed: sealed
       }
     end)
   end
@@ -244,10 +240,9 @@ defmodule Jarvis.Journal.Context do
     end
   end
 
-  defp scan_progress(scanned, wanted, ready, rows) do
+  defp scan_progress(scanned, wanted, rows) do
     cond do
       scanned >= wanted -> scanned
-      length(ready) < length(rows) -> if(ready == [], do: scanned, else: hd(List.last(ready)))
       length(rows) < 8 -> wanted
       true -> hd(List.last(rows))
     end

@@ -293,8 +293,14 @@ defmodule Jarvis.Journal do
     acknowledge(result, p)
   end
 
-  defp acknowledge({:ok, {receipt, _}}, p) do
-    Jarvis.WorkQueue.notify(p, elem(p.stream, 0))
+  defp acknowledge({:ok, {receipt, replay}}, p) do
+    # Only newly retained originals or gaps can change discovery. Replayed
+    # receipts and duplicate-only pages do not advance the wanted frontier.
+    # Lost notifications are still repaired by the existing durable queue.
+    if not replay and Enum.any?(receipt.dispositions, &(&1.status in [:accepted, :gap])) do
+      Jarvis.WorkQueue.notify(p, elem(p.stream, 0))
+    end
+
     {:ok, receipt}
   end
 

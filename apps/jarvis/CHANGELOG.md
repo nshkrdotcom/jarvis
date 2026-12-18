@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Contract 0.3.0: remove dormant visual/audio representations and unused
+  enrichment and workspace-linking prototypes. Preserve the current retained
+  process, filesystem and text evidence paths. Journal/evidence/receipt remain 1.
+- Wake discovery only for new originals or gaps; remove unreachable expiry
+  bookkeeping while retaining explicit retention and durable recovery.
+- Include private contract and schema inputs in the preserved package layout.
+
 - Remove unused RAM-only admission and retired workstation publisher schemas.
   The current process and filesystem streams remain journal-backed; hosts own
   acquisition-kind translation. Package contract 0.2.0; journal, evidence and

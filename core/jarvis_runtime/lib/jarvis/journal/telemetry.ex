@@ -71,7 +71,6 @@ defmodule Jarvis.Journal.Telemetry do
        :scanned,
        :count,
        :collecting,
-       :expired,
        :lifecycle,
        :eligible,
        :excluded,

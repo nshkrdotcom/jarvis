@@ -5,9 +5,8 @@ defmodule Jarvis.Core.SourceItem do
   @purposes ~w(capture retain owner_display saved_read index extract interpret project answer)
   @representations %{
     "editor" => ~w(editor.text editor.measured),
-    "desktop" => ~w(desktop.measured desktop.events desktop.content desktop.visual),
+    "desktop" => ~w(desktop.measured desktop.events desktop.content),
     "workspace" => ~w(workspace.events),
-    "audio" => ~w(audio.chunks),
     "activitywatch" => ~w(activitywatch.event),
     "bookmark" => ~w(bookmark.record),
     "runner" => ~w(runner.report),
@@ -53,7 +52,7 @@ defmodule Jarvis.Core.SourceItem do
     locator <> ":" <> Base.encode16(digest, case: :lower)
   end
 
-  @desktop ~w(desktop.measured desktop.events desktop.content desktop.visual)
+  @desktop ~w(desktop.measured desktop.events desktop.content)
   def resource_allowed?(representation, locator, resource)
       when representation in @desktop and is_binary(locator) and is_binary(resource) do
     case String.split(resource, ":", parts: 2) do
@@ -300,26 +299,6 @@ defmodule Jarvis.Core.SourceItem do
          )
 
   defp valid_representation?(%{
-         kind: "desktop.frame",
-         representation: "desktop.visual",
-         fields: fields,
-         parts: parts
-       }),
-       do:
-         fields?(
-           fields,
-           %{
-             "window" => :id,
-             "width" => :positive,
-             "height" => :positive,
-             "mechanism" => {:enum, ~w(wgc)},
-             "protected" => {:enum, [false]},
-             "coverage" => {:enum, ~w(complete partial)}
-           },
-           %{}
-         ) and image_part?(parts) and frame_dimensions?(parts, fields)
-
-  defp valid_representation?(%{
          kind: "activitywatch.event",
          representation: "activitywatch.event",
          fields: fields,
@@ -398,40 +377,6 @@ defmodule Jarvis.Core.SourceItem do
       end
   end
 
-  # Explicitly enrolled audio only; bounded lossless source chunks. Speech
-  # recognition produces derived text, never a source_text original.
-  defp valid_representation?(%{
-         kind: "audio.chunk",
-         representation: "audio.chunks",
-         fields: f,
-         parts: parts
-       }) do
-    fields?(
-      f,
-      %{
-        "device" => :id,
-        "incarnation" => :id,
-        "first_sample" => :nonnegative,
-        "sample_count" => :positive,
-        "sample_rate" => {:enum, [8000, 16_000, 22_050, 24_000, 44_100, 48_000, 96_000]},
-        "channels" => {:enum, [1, 2]},
-        "sample_format" => {:enum, ~w(s16le s24le s32le f32le)},
-        "protected" => {:enum, [false]}
-      },
-      %{}
-    ) and f["sample_count"] <= f["sample_rate"] and
-      case parts do
-        [%{key: "audio", media: "audio/pcm", fidelity: "bytes", bytes: b, extent: nil} = p] ->
-          size = %{"s16le" => 2, "s24le" => 3, "s32le" => 4, "f32le" => 4}[f["sample_format"]]
-
-          map_size(p) == 5 and is_binary(b) and byte_size(b) <= 32_768 and
-            byte_size(b) == f["sample_count"] * f["channels"] * size
-
-        _ ->
-          false
-      end
-  end
-
   defp valid_representation?(_), do: false
 
   defp text_part?(
@@ -462,25 +407,6 @@ defmodule Jarvis.Core.SourceItem do
            String.valid?(text) and stop == offset + byte_size(text)
 
   defp archive_part?(_, _), do: false
-
-  # A real PNG decoder must additionally check the bounded decoded allocation,
-  # CRCs, full stream and device target. Header agreement alone is not trust.
-  defp frame_dimensions?(
-         [%{bytes: <<137, 80, 78, 71, 13, 10, 26, 10, 13::32, "IHDR", w::32, h::32, _::binary>>}],
-         %{"width" => w, "height" => h}
-       ),
-       do: w in 1..8192 and h in 1..8192 and w * h <= 16_777_216
-
-  defp frame_dimensions?(_, _), do: false
-
-  defp image_part?([
-         %{key: "frame", media: "image/png", fidelity: "bytes", bytes: bytes, extent: nil} = p
-       ]),
-       do:
-         map_size(p) == 5 and is_binary(bytes) and byte_size(bytes) in 8..245_760 and
-           match?(<<137, 80, 78, 71, 13, 10, 26, 10, _::binary>>, bytes)
-
-  defp image_part?(_), do: false
 
   defp fields?(fields, required, optional) when is_map(fields) do
     allowed = Map.merge(required, optional)

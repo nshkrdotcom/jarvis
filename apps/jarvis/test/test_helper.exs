@@ -1,4 +1,4 @@
-ExUnit.start(exclude: [:live, :slow, :deferred_acquisition])
+ExUnit.start(exclude: [:live, :slow])
 
 defmodule Jarvis.TestInference do
   @moduledoc false

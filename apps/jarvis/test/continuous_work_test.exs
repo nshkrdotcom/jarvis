@@ -4,14 +4,11 @@ defmodule Jarvis.ContinuousWorkTest do
   alias Jarvis.Contracts.EvidenceIdentity.Gap
   alias Jarvis.Core.{ContinuousWork, SourceItem}
   alias Jarvis.Journal
-  alias Jarvis.Journal.{Database, Context, Interpretation, Query, Enrichment, Continuity}
+  alias Jarvis.Journal.{Database, Context, Interpretation, Query, Continuity}
 
   @window String.duplicate("a", 32)
   @control String.duplicate("b", 32)
   @scope "desktop"
-  @png Base.decode64!(
-         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9RcAAAAASUVORK5CYII="
-       )
 
   defp parameters(rep, adapter, locator) do
     %{
@@ -118,24 +115,6 @@ defmodule Jarvis.ContinuousWorkTest do
       "role" => role,
       "protected" => false
     })
-  end
-
-  defp frame(pos) do
-    item(
-      "desktop.frame",
-      "desktop.visual",
-      "desktop:" <> @window,
-      pos,
-      %{
-        "window" => @window,
-        "mechanism" => "wgc",
-        "width" => 1,
-        "height" => 1,
-        "protected" => false,
-        "coverage" => "complete"
-      },
-      [%{key: "frame", media: "image/png", fidelity: "bytes", bytes: @png, extent: nil}]
-    )
   end
 
   @tag :tmp_dir
@@ -278,63 +257,6 @@ defmodule Jarvis.ContinuousWorkTest do
   end
 
   @tag :tmp_dir
-  @tag :sprint
-  @tag :deferred_acquisition
-  test "pixel-only source survives exact admission and OCR cannot cite a different frame", %{
-    tmp_dir: dir
-  } do
-    {p, gen, _} = open(dir, parameters("desktop.visual", "desktop", "desktop"))
-    bad_frame = frame(1)
-
-    assert {:error, :invalid_item} =
-             admit(p, gen, 1, nil, "bad", [put_in(bad_frame.fields["width"], 2)])
-
-    assert {:ok, %{dispositions: [%{artifact: original}]}} =
-             admit(p, gen, 1, nil, "one", [frame(1)])
-
-    assert {:ok, %{bytes: @png}} =
-             Journal.SQL.snapshot(p.db, fn ->
-               Journal.Evidence.verified_part(p.db, @scope, original, "frame")
-             end)
-
-    assert {:error, :denied} = Enrichment.prepare(p, @scope, %{}, original, :ocr)
-    assert {:ok, job} = Enrichment.prepare(p, @scope, grants(p), original, :ocr)
-    region = %{x: 0, y: 0, width: 1, height: 1}
-
-    assert {:error, :unsupported} =
-             Enrichment.settle(p, @scope, grants(p), job, %{
-               original: "different",
-               text: "Export",
-               region: region
-             })
-
-    assert {:ok, result} =
-             Enrichment.settle(p, @scope, grants(p), job, %{
-               original: original,
-               text: "Export",
-               region: region
-             })
-
-    assert result != original
-
-    assert {:ok, %{entries: [%{id: ^original} | _]}} =
-             Query.answer(p, @scope, grants(p), "Export")
-  end
-
-  test "cross-environment association requires exact owner binding and resource revision" do
-    windows = %{workspace: "win", resource: "editor-1", revision: "rev1"}
-    guest = %{workspace: "guest", resource: "repo-1", revision: "rev1"}
-    binding = [{"win", "editor-1", "guest", "repo-1"}]
-    assert {:error, :unproven_identity} = ContinuousWork.link_workspace(windows, guest, [])
-
-    assert {:error, :unproven_identity} =
-             ContinuousWork.link_workspace(windows, %{guest | revision: "rev2"}, binding)
-
-    assert {:ok, {"win", "editor-1", "guest", "repo-1", "rev1"}} =
-             ContinuousWork.link_workspace(windows, guest, binding)
-  end
-
-  @tag :tmp_dir
   test "guest-native reported test result is bound to the enrolled workspace, not a shell string",
        %{tmp_dir: dir} do
     {p, gen, _} = open(dir, parameters("workspace.events", "workspace", "guest"))
@@ -358,63 +280,6 @@ defmodule Jarvis.ContinuousWorkTest do
              admit(p, gen, 1, nil, "bad", [put_in(row.fields["command"], "not a source field")])
 
     assert {:ok, %{next_seq: 2}} = admit(p, gen, 1, nil, "one", [row])
-  end
-
-  @tag :tmp_dir
-  @tag :sprint
-  @tag :deferred_acquisition
-  test "audio originals are explicit, transcription is derived and has exact time support", %{
-    tmp_dir: dir
-  } do
-    {p, gen, _} = open(dir, parameters("audio.chunks", "audio", "audio"))
-
-    row =
-      item(
-        "audio.chunk",
-        "audio.chunks",
-        "audio",
-        1,
-        %{
-          "device" => "mic",
-          "incarnation" => "device-epoch",
-          "first_sample" => 0,
-          "sample_count" => 160,
-          "sample_rate" => 16_000,
-          "channels" => 1,
-          "sample_format" => "s16le",
-          "protected" => false
-        },
-        [
-          %{
-            key: "audio",
-            media: "audio/pcm",
-            fidelity: "bytes",
-            bytes: :binary.copy(<<0>>, 320),
-            extent: nil
-          }
-        ]
-      )
-
-    assert {:ok, %{dispositions: [%{artifact: original}]}} = admit(p, gen, 1, nil, "one", [row])
-    assert {:ok, job} = Enrichment.prepare(p, @scope, grants(p), original, :transcribe)
-
-    assert {:error, :unsupported} =
-             Enrichment.settle(p, @scope, grants(p), job, %{
-               original: original,
-               text: "words",
-               first_sample: 0,
-               end_sample: 161
-             })
-
-    assert {:ok, derived} =
-             Enrichment.settle(p, @scope, grants(p), job, %{
-               original: original,
-               text: "words",
-               first_sample: 0,
-               end_sample: 160
-             })
-
-    assert derived != original
   end
 
   @tag :sprint

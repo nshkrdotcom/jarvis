@@ -6,9 +6,7 @@ defmodule Jarvis.Journal.Retention do
   # Class budgets pause admission; they never evict committed originals.
   def policy("desktop.events"), do: {"native-events", nil, 16 * @gib}
   def policy("desktop.content"), do: {"native-content", nil, 4 * @gib}
-  def policy("desktop.visual"), do: {"native-visual", nil, 16 * @gib}
   def policy("workspace.events"), do: {"guest-work", nil, 4 * @gib}
-  def policy("audio.chunks"), do: {"audio-originals", nil, 4 * @gib}
   def policy("desktop.measured"), do: {"native-measured", nil, 2 * @gib}
   def policy("editor.text"), do: {"editor-snapshots", nil, 2 * @gib}
   def policy("editor.measured"), do: {"editor-measured", nil, @gib}
@@ -121,7 +119,4 @@ defmodule Jarvis.Journal.Retention do
     [[count]] = query(db, "expiry_affected", [cut])
     count
   end
-
-  @doc "Ordinary processing never withdraws originals."
-  def expire(_p, _scope), do: {:ok, %{expired: 0, expiry_pending: false}}
 end

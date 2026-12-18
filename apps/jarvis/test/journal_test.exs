@@ -1317,12 +1317,15 @@ defmodule Jarvis.JournalTest do
       assert {:ok, %{generation: next, next_seq: 2, checkpoint: "a"}} = Journal.handoff(a)
       assert {:error, :stale_writer} = admit(a, gen, 1, nil, "a", [one], 11)
       assert {:ok, %{dispositions: [%{artifact: ^id}]}} = admit(a, next, 1, nil, "a", [one], 11)
+      refute_received {:journal_wake, "fixture", _}
 
       assert {:error, :identity_conflict} =
                admit(a, next, 2, "a", "b", [edit("r1", 1, "timeout=5")], 12)
 
       assert {:ok, %{dispositions: [%{artifact: ^id, status: :duplicate}]}} =
                admit(a, next, 2, "a", "b", [one], 13)
+
+      refute_received {:journal_wake, "fixture", _}
 
       two = edit("r2", 2, "timeout=5")
       three = edit("r3", 3, "timeout=3")
@@ -1356,6 +1359,7 @@ defmodule Jarvis.JournalTest do
               }} =
                admit(a, next, 3, "b", "d", [two, three], 15)
 
+      assert_received {:journal_wake, "fixture", _}
       assert second != third
       assert {:error, :replay_conflict} = admit(a, next, 3, "b", "c", [two], 16)
       assert {:error, :replay_conflict} = admit(a, next, 4, "c", "d", [three], 16)

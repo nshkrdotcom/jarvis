@@ -42,25 +42,17 @@ defmodule Jarvis.Core.ActivitySupportTest do
     assert {:error, _} = ActivitySupport.check(:verified, ~w(a b), @context, events)
   end
 
-  test "a visual finding carries its actual frame and loses support on rebind, duplicate or a coverage gap" do
+  test "a retained relation loses support on rebind, duplicate or a coverage gap" do
     first = event("a", :invoke)
-    frame = event("f", :frame)
-    blocker = %{event("b", :blocker) | basis: {:vision, "f"}, occurrence: frame.occurrence}
+    blocker = event("b", :blocker)
     last = event("c", :invoke)
-    events = [first, frame, blocker, last]
-
-    assert {:ok, %{frame_refs: ["f"], class: :inferred}} =
-             ActivitySupport.check(:retry, ~w(a b c), @context, events)
 
     for bad <- [
-          [first, blocker, frame, last],
-          [first, %{frame | context: {"personal", "window-8", 3}}, blocker, last],
-          [first, frame, %{blocker | occurrence: "other-frame"}, last],
-          [first, frame, blocker, %{last | occurrence: first.occurrence}],
-          [first, frame, blocker, event("x", :gap), last],
-          [first, frame, blocker, event("x", :queue_ack), last],
-          [first, frame, blocker, %{last | context: {"personal", "window-7", 4}}],
-          [first, frame, blocker, %{last | target: "different-control"}]
+          [first, blocker, %{last | occurrence: first.occurrence}],
+          [first, blocker, event("x", :gap), last],
+          [first, blocker, event("x", :queue_ack), last],
+          [first, blocker, %{last | context: {"personal", "window-7", 4}}],
+          [first, blocker, %{last | target: "different-control"}]
         ] do
       assert {:error, :insufficient_evidence} =
                ActivitySupport.check(:retry, ~w(a b c), @context, bad)
