@@ -2,10 +2,10 @@ defmodule Jarvis do
   @moduledoc "Platform-neutral, explicitly hosted cognitive runtime. This trusted in-VM API is not a wire protocol or security sandbox."
   @type server :: GenServer.server()
 
-  def register_host(i, cap, sessions, sources, native),
-    do: GenServer.call(i, {:register, cap, sessions, sources, native})
+  def register_host(i, cap, sessions, sources, controller),
+    do: GenServer.call(i, {:register, cap, sessions, sources, controller})
 
-  def native_state(i, frame), do: GenServer.call(i, {:native, frame})
+  def collection_state(i, frame), do: GenServer.call(i, {:controller, frame})
   def gate_health(i), do: GenServer.call(i, :health)
 
   def delegate_source(i, pid, scope, source, stream),

@@ -56,9 +56,7 @@ defmodule Jarvis.ProfileGate do
        grants: grants,
        phase: :closed,
        binding: nil,
-       deadline: nil,
        saved_binding: nil,
-       saved_deadline: nil,
        intake: %Intake{},
        offers: %{},
        leases: %{},
@@ -237,7 +235,7 @@ defmodule Jarvis.ProfileGate do
     case result do
       {:ok, bytes} when is_map(bytes) and s.phase == :preparing and s.binding == key ->
         reply(from, :confirm_arm)
-        %{s | phase: :arming, deadline: now() + 2_000, arm_baseline: bytes}
+        %{s | phase: :arming, arm_baseline: bytes}
 
       _ ->
         reply(from, {:error, :denied})
@@ -332,13 +330,13 @@ defmodule Jarvis.ProfileGate do
   defp finish_db(s, %{action: :disarm}, _error), do: close(s)
 
   defp dispatch(
-         {:register, cap, sessions, sources, native},
+         {:register, cap, sessions, sources, controller},
          owner,
          %{owner: owner, cap: cap} = s,
          _
        )
        when is_binary(cap) do
-    ps = %{sessions: sessions, sources: sources, native: native}
+    ps = %{sessions: sessions, sources: sources, controller: controller}
     all = [owner | Map.values(ps)]
 
     if self() not in all and Enum.uniq(all) == all and Enum.all?(all, &local?/1) do
@@ -366,28 +364,28 @@ defmodule Jarvis.ProfileGate do
        when map_size(readers) == 0 and map_size(discoveries) == 0 do
     if active_capacity?(s),
       do: deny(s),
-      else: {:reply, :ok, %{s | maintenance: true, saved_binding: nil, saved_deadline: nil}}
+      else: {:reply, :ok, %{s | maintenance: true, saved_binding: nil}}
   end
 
   defp dispatch(:maintenance_leave, owner, %{owner: owner, maintenance: true} = s, _),
     do: {:reply, :ok, %{s | maintenance: false}}
 
   defp dispatch(
-         {:native, {state, _, _}},
+         {:controller, {state, _, _}},
          pid,
-         %{principals: %{native: pid}, maintenance: true} = s,
+         %{principals: %{controller: pid}, maintenance: true} = s,
          _
        )
-       when state in [:arming, :armed, :confirmed], do: deny(s)
+       when state in [:arming, :confirmed], do: deny(s)
 
-  defp dispatch({:native, :stop}, pid, %{principals: %{native: pid}} = s, _),
+  defp dispatch({:controller, :stop}, pid, %{principals: %{controller: pid}} = s, _),
     do: stopped(close(s))
 
-  defp dispatch({:native, {state, boot, epoch}}, pid, %{principals: %{native: pid}} = s, t)
+  defp dispatch({:controller, {state, boot, epoch}}, pid, %{principals: %{controller: pid}} = s, t)
        when is_binary(boot) and byte_size(boot) == 32 and is_integer(epoch) and
               epoch in 1..9_223_372_036_854_775_807 do
     if Regex.match?(~r/\A[0-9a-f]{32}\z/, boot) and boot != String.duplicate("0", 32) do
-      native_transition(state, {boot, epoch}, s, t)
+      collection_transition(state, {boot, epoch}, s, t)
     else
       deny(close(s))
     end
@@ -950,7 +948,7 @@ defmodule Jarvis.ProfileGate do
   defp newer_binding?(%{binding: {boot, old}}, {boot, epoch}), do: epoch > old
   defp newer_binding?(s, _), do: s.phase == :closed
 
-  defp native_transition(:arming, key, s, t) do
+  defp collection_transition(:arming, key, s, _t) do
     newer = newer_binding?(s, key)
     s = close(s)
 
@@ -959,18 +957,18 @@ defmodule Jarvis.ProfileGate do
         deny(s)
 
       is_nil(s.journal) ->
-        {:reply, :confirm_arm, %{s | phase: :arming, binding: key, deadline: t + 2_000}}
+        {:reply, :confirm_arm, %{s | phase: :arming, binding: key}}
 
       true ->
         p = s.journal
 
         {:defer, {:arm, key}, fn -> Journal.arm(p) end,
-         %{s | phase: :preparing, binding: key, deadline: t + 2_000}}
+         %{s | phase: :preparing, binding: key}}
     end
   end
 
-  defp native_transition(:confirmed, key, %{phase: :arming, binding: key} = s, t) do
-    next = %{s | phase: :armed, deadline: t + 2_000}
+  defp collection_transition(:confirmed, key, %{phase: :arming, binding: key} = s, t) do
+    next = %{s | phase: :armed}
     # On an otherwise idle arm, resume durable backlog immediately. This task
     # contains no payload, and maintenance waits for its monitored settlement.
     next =
@@ -985,26 +983,18 @@ defmodule Jarvis.ProfileGate do
     {:reply, :ok, next}
   end
 
-  defp native_transition(:armed, key, %{phase: :armed, binding: key} = s, t),
-    do: {:reply, :ok, %{s | deadline: t + 2_000}}
-
-  defp native_transition(:disarmed, key, s, t) do
+  defp collection_transition(:disarmed, key, s, _t) do
     binding = if newer_binding?(s, key) or s.binding == key, do: key, else: s.binding
     s = %{close(s) | binding: binding}
 
     if binding == key and not s.persistence_pending and is_nil(s.db_job) and not s.maintenance do
-      stopped(%{s | saved_binding: key, saved_deadline: t + 2_000})
+      stopped(%{s | saved_binding: key})
     else
       stopped(s)
     end
   end
 
-  defp native_transition(state, key, s, _) when state in [:locked, :stopping] do
-    binding = if newer_binding?(s, key), do: key, else: s.binding
-    stopped(%{close(s) | binding: binding})
-  end
-
-  defp native_transition(_, _, s, _), do: deny(close(s))
+  defp collection_transition(_, _, s, _), do: deny(close(s))
 
   defp schedule(s, stream, entry, _events, _) do
     # Volatile views are observations only. Semantic interpretation belongs to
@@ -1108,12 +1098,9 @@ defmodule Jarvis.ProfileGate do
          phase: :closed,
          persistence_pending: false,
          maintenance: false,
-         saved_binding: binding,
-         saved_deadline: deadline
+         saved_binding: binding
        })
-       when not is_nil(binding) and is_integer(deadline) do
-    if now() < deadline, do: {:saved, binding}
-  end
+       when not is_nil(binding), do: {:saved, binding}
 
   defp read_key(_), do: nil
 
@@ -1137,10 +1124,8 @@ defmodule Jarvis.ProfileGate do
       s
       | phase: :closed,
         arm_baseline: nil,
-        deadline: nil,
-        saved_binding: nil,
-        saved_deadline: nil,
-        offers: %{},
+         saved_binding: nil,
+         offers: %{},
         persistence_pending: persist?
     }
 
@@ -1359,8 +1344,8 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp sweep_authority(s, t) do
-    if s.persistence_pending || (s.deadline && t >= s.deadline) || !local?(s.owner) ||
+  defp sweep_authority(s, _t) do
+    if s.persistence_pending || !local?(s.owner) ||
          Enum.any?(s.principals, fn {_, p} -> !local?(p) end), do: close(s), else: s
   end
 

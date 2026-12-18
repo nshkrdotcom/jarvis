@@ -52,9 +52,9 @@ defmodule Jarvis.ProfileGateTest do
       as_pid(manager, fn -> Jarvis.delegate_source(gate, reader, "scope", "desktop", "events") end)
     end
 
-    assert :confirm_arm = as_pid(native, fn -> Jarvis.native_state(gate, {:arming, @boot, 7}) end)
+    assert :confirm_arm = as_pid(native, fn -> Jarvis.collection_state(gate, {:arming, @boot, 7}) end)
     assert {:error, _} = open.()
-    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, {:confirmed, @boot, 7}) end)
+    assert :ok = as_pid(native, fn -> Jarvis.collection_state(gate, {:confirmed, @boot, 7}) end)
     {gate, session, native, open}
   end
 
@@ -72,10 +72,10 @@ defmodule Jarvis.ProfileGateTest do
     assert {:error, _} = Jarvis.observe_live(gate, ticket, 1, %{})
     assert :ok = Jarvis.release_page(gate, ticket)
     assert %{usage: %{pages: 0}} = Jarvis.gate_health(gate)
-    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
+    assert :ok = as_pid(native, fn -> Jarvis.collection_state(gate, :stop) end)
 
     assert {:error, _} =
-             as_pid(native, fn -> Jarvis.native_state(gate, {:confirmed, @boot, 7}) end)
+             as_pid(native, fn -> Jarvis.collection_state(gate, {:confirmed, @boot, 7}) end)
   end
 
   test "independent action pages form a retry only within one uninterrupted window" do
@@ -147,7 +147,7 @@ defmodule Jarvis.ProfileGateTest do
     :ok = Jarvis.release_page(gate, second)
     assert {:ok, %{model: :disabled}} = as_pid(session, fn -> Jarvis.live_view(gate, next) end)
 
-    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
+    assert :ok = as_pid(native, fn -> Jarvis.collection_state(gate, :stop) end)
     assert {:error, _} = view.()
   end
 
@@ -185,7 +185,7 @@ defmodule Jarvis.ProfileGateTest do
 
     assert {:error, :unavailable_range} = send_page.(1, [a, b])
     assert {:error, :denied} = as_pid(session, fn -> Jarvis.live_view(gate, handle) end)
-    assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
+    assert :ok = as_pid(native, fn -> Jarvis.collection_state(gate, :stop) end)
   end
 
   for {name, roles, target, proposal, expected} <- [
@@ -241,7 +241,7 @@ defmodule Jarvis.ProfileGateTest do
                end)
 
       assert status == :not_applicable
-      assert :ok = as_pid(native, fn -> Jarvis.native_state(gate, :stop) end)
+      assert :ok = as_pid(native, fn -> Jarvis.collection_state(gate, :stop) end)
       assert {:error, :denied} = view.()
     end
   end

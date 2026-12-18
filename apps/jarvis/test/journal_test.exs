@@ -221,7 +221,7 @@ defmodule Jarvis.JournalTest do
       Jarvis.open_source(gate, offer)
     end
 
-    control = fn frame -> Agent.get(native, fn _ -> Jarvis.native_state(gate, frame) end) end
+    control = fn frame -> Agent.get(native, fn _ -> Jarvis.collection_state(gate, frame) end) end
     {gate, streams, open, control}
   end
 
