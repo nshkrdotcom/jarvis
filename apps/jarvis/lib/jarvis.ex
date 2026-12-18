@@ -12,7 +12,11 @@ defmodule Jarvis do
     do: GenServer.call(i, {:delegate, pid, {scope, source, stream}})
 
   def open_source(i, token), do: GenServer.call(i, {:open, token})
-  def reserve_page(i, lease, spec), do: GenServer.call(i, {:reserve, lease, spec})
+
+  @doc "Reserve the declared page bounds before I/O. A lease owner may nominate the local process that will actually read the raw input."
+  def reserve_page(i, lease, spec, input \\ self()),
+    do: GenServer.call(i, {:reserve, lease, spec, input})
+
   def begin_read(i, ticket), do: GenServer.call(i, {:begin_read, ticket})
   def release_page(i, ticket), do: GenServer.call(i, {:release, ticket})
 

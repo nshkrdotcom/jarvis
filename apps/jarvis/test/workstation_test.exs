@@ -264,13 +264,19 @@ defmodule Jarvis.WorkstationTest do
 
     assert Enum.sort(Enum.map(async_records, & &1.id)) == ids
 
-    held = ticket(gate, fresh, file)
+    input = principal()
+    assert {:ok, held} = Jarvis.reserve_page(gate, fresh, specification(file), input)
+    assert {:error, :stale_ticket} = Jarvis.begin_read(gate, held)
+    assert :ok = Agent.get(input, fn _ -> Jarvis.begin_read(gate, held) end)
     assert {:error, :persistence_pending} = control(gate, controller, :stop)
     assert_receive {:jarvis_authority_closed, ^gate}, 2_000
     wait_until_clear(gate, :persistence_pending)
     assert %{phase: :closed, storage_busy: true, usage: %{pages: 1}} = Jarvis.gate_health(gate)
     assert {:error, :denied} = Jarvis.maintenance_enter(gate)
     assert :ok = Jarvis.release_page(gate, held)
+    assert %{storage_busy: true, usage: %{pages: 1}} = Jarvis.gate_health(gate)
+    assert {:error, :denied} = Jarvis.maintenance_enter(gate)
+    assert :ok = Agent.get(input, fn _ -> Jarvis.release_page(gate, held) end)
     assert_receive {:jarvis_authority_drained, ^gate}, 2_000
     wait_until_clear(gate, :storage_busy)
     assert :ok = Jarvis.maintenance_enter(gate)

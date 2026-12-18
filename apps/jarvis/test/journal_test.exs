@@ -279,7 +279,7 @@ defmodule Jarvis.JournalTest do
       gap = %Gap{reason: "overflow", count: 6, start_us: nil, end_us: 50}
       admission = :gen_server.send_request(gate, {:admit, first, 1, nil, "next", [gap]})
       assert_receive {:held, writer}, 2_000
-      pending = :gen_server.send_request(gate, {:reserve, List.last(leases), @edit_spec})
+      pending = :gen_server.send_request(gate, {:reserve, List.last(leases), @edit_spec, self()})
 
       assert %{
                storage_busy: true,

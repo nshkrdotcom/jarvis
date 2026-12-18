@@ -3,7 +3,7 @@ defmodule Jarvis.IntakeTest do
   alias Jarvis.Intake
 
   defp request(state, lease, wire, decoded, now) do
-    Intake.request(state, lease, lease, {self(), lease}, wire, decoded, now)
+    Intake.request(state, lease, lease, {self(), lease}, self(), wire, decoded, now)
   end
 
   defp grant(state, leases, now) do
@@ -91,5 +91,25 @@ defmodule Jarvis.IntakeTest do
 
     assert Intake.usage(Intake.expire(closed, 9_999)).wire == 16
     assert Intake.usage(Intake.owner_down(closed, self())).pages == 0
+  end
+
+  test "an expired in-flight raw request holds credit through lease revocation" do
+    lease = make_ref()
+    input = start_supervised!({Agent, fn -> nil end})
+
+    {:ok, pending} =
+      Intake.request(%Intake{}, lease, lease, {self(), lease}, input, 524_288, 131_072, 0)
+
+    {s, [{{_, ^lease}, {:ok, ticket}}]} = grant(pending, [lease], 0)
+    assert {:error, :stale_ticket, ^s} = Intake.begin_read(s, ticket, self(), 0)
+    assert {:ok, s} = Intake.begin_read(s, ticket, input, 0)
+    assert Intake.expire(s, 5_001) == s
+    closed = s |> Intake.invalidate(lease) |> Intake.release(ticket, self())
+    assert Intake.usage(closed) == %{pages: 1, wire: 524_288, decoded: 131_072}
+    other = make_ref()
+    {:ok, waiting} = request(closed, other, 524_288, 131_072, 5_001)
+    assert {^waiting, []} = grant(waiting, [other], 5_002)
+    {next, [{{_, ^other}, {:ok, _}}]} = grant(Intake.owner_down(waiting, input), [other], 5_003)
+    assert Intake.usage(next).pages == 1
   end
 end

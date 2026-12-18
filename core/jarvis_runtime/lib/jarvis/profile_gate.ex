@@ -76,8 +76,8 @@ defmodule Jarvis.ProfileGate do
       {:reply, reply, next} ->
         {:reply, reply, transition(s, drive_persistence(next))}
 
-      {:reserve, stream, lease, wire, decoded} ->
-        case Intake.request(current.intake, stream, lease, from, wire, decoded, time) do
+      {:reserve, stream, lease, input, wire, decoded} ->
+        case Intake.request(current.intake, stream, lease, from, input, wire, decoded, time) do
           {:ok, intake} ->
             {:noreply, transition(s, drive_persistence(%{current | intake: intake}))}
 
@@ -159,7 +159,7 @@ defmodule Jarvis.ProfileGate do
   defp service_credit(s, t) do
     {intake, replies} = Intake.dispatch(s.intake, s.leases, t)
     Enum.each(replies, fn {from, result} -> reply(from, result) end)
-    %{s | intake: intake}
+    reconcile(%{s | intake: intake})
   end
 
   # The gate serializes authority-changing writes only. Database readers and
@@ -456,12 +456,13 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp dispatch({:reserve, lease, spec}, pid, %{phase: :armed} = s, _) do
+  defp dispatch({:reserve, lease, spec, input}, pid, %{phase: :armed} = s, _) do
     with {stream, _} <- Enum.find(s.leases, fn {_, who} -> who == {pid, lease} end),
          %{capture: ^spec} = grant <- s.grants[stream],
          true <- authorized?(grant, s, stream),
+         true <- local?(input),
          %{wire: wire, decoded: decoded} <- spec do
-      {:reserve, stream, lease, wire, decoded}
+      {:reserve, stream, lease, input, wire, decoded}
     else
       _ -> deny(s)
     end
@@ -469,8 +470,8 @@ defmodule Jarvis.ProfileGate do
 
   defp dispatch({:begin_read, id}, pid, %{phase: :armed} = s, t) do
     case Intake.begin_read(s.intake, id, pid, t) do
-      {:ok, intake} -> {:reply, :ok, %{s | intake: intake}}
-      {:error, reason, intake} -> {:reply, {:error, reason}, %{s | intake: intake}}
+      {:ok, intake} -> {:reply, :ok, reconcile(%{s | intake: intake})}
+      {:error, reason, intake} -> {:reply, {:error, reason}, reconcile(%{s | intake: intake})}
     end
   end
 
@@ -959,7 +960,7 @@ defmodule Jarvis.ProfileGate do
       (Map.values(s.principals) ++
          Enum.map(s.offers, &elem(&1, 1).pid) ++
          Enum.map(s.leases, &elem(elem(&1, 1), 0)) ++
-         Enum.map(s.intake.tickets, &elem(&1, 1).reader))
+         Enum.flat_map(s.intake.tickets, fn {_, ticket} -> [ticket.reader, ticket.input] end))
       |> Enum.filter(&is_pid/1)
 
     kept = Map.take(s.monitors, wanted)
@@ -1056,7 +1057,14 @@ defmodule Jarvis.ProfileGate do
       pid in Map.values(s.principals) ->
         cap = :crypto.strong_rand_bytes(32)
         send(s.owner, {:register_gate, self(), cap})
-        {:noreply, transition(s, drive_persistence(close(%{s | cap: cap, principals: %{}})))}
+
+        {:noreply,
+         transition(
+           s,
+           drive_persistence(
+             close(%{s | cap: cap, principals: %{}, intake: Intake.owner_down(s.intake, pid)})
+           )
+         )}
 
       true ->
         offers = Map.reject(s.offers, fn {_, o} -> o.pid == pid end)

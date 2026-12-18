@@ -10,17 +10,18 @@ defmodule Jarvis.Intake do
   defstruct tickets: %{}, waiters: []
   @wait_ms 1_000
   @read_ms 5_000
-  @page 256 * 1024
-  @budget 4 * @page
+  @wire_page 512 * 1024
+  @decoded_page 256 * 1024
+  @budget 1024 * 1024
 
   defguardp valid_page(wire, decoded)
-            when is_integer(wire) and wire in 1..@page and is_integer(decoded) and
-                   decoded in 0..@page
+            when is_integer(wire) and wire in 1..@wire_page and is_integer(decoded) and
+                   decoded in 0..@decoded_page
 
   # The gate authenticates one current lease per stream. Keep only the call
   # handle and size bounds. Never queue another request behind the same lease.
-  def request(state, stream, lease, {reader, _} = from, wire, decoded, now)
-      when is_reference(lease) and is_pid(reader) and valid_page(wire, decoded) and
+  def request(state, stream, lease, {reader, _} = from, input, wire, decoded, now)
+      when is_reference(lease) and is_pid(reader) and is_pid(input) and valid_page(wire, decoded) and
              is_integer(now) do
     if occupied?(state, lease) or Enum.any?(state.waiters, &(&1.lease == lease)) do
       {:error, :busy}
@@ -29,6 +30,7 @@ defmodule Jarvis.Intake do
         stream: stream,
         lease: lease,
         from: from,
+        input: input,
         wire: wire,
         decoded: decoded,
         deadline: now + @wait_ms
@@ -38,7 +40,7 @@ defmodule Jarvis.Intake do
     end
   end
 
-  def request(_, _, _, _, _, _, _), do: {:error, :invalid_request}
+  def request(_, _, _, _, _, _, _, _), do: {:error, :invalid_request}
 
   # Oldest eligible request wins. Smaller requests can use remaining bytes
   # while an older, larger one keeps its place. Expiry precedes reallocation.
@@ -60,7 +62,7 @@ defmodule Jarvis.Intake do
     {reader, _} = w.from
 
     cond do
-      leases[w.stream] != {reader, w.lease} ->
+      leases[w.stream] != {reader, w.lease} or not Process.alive?(w.input) ->
         {:reply, {:error, :stale_epoch}, state}
 
       w.deadline <= now ->
@@ -75,6 +77,7 @@ defmodule Jarvis.Intake do
         ticket = %{
           lease: w.lease,
           reader: reader,
+          input: w.input,
           consumer: nil,
           wire: w.wire,
           decoded: w.decoded,
@@ -90,9 +93,9 @@ defmodule Jarvis.Intake do
   defp occupied?(state, lease),
     do: Enum.any?(state.tickets, fn {_, ticket} -> ticket.lease == lease end)
 
-  def begin_read(state, token, reader, now) when is_pid(reader) and is_integer(now) do
+  def begin_read(state, token, input, now) when is_pid(input) and is_integer(now) do
     case state.tickets[token] do
-      %{phase: :reserved, reader: ^reader, deadline: deadline} = ticket when deadline > now ->
+      %{phase: :reserved, input: ^input, deadline: deadline} = ticket when deadline > now ->
         {:ok, put_in(state.tickets[token], %{ticket | phase: :reading})}
 
       %{phase: :reserved, deadline: deadline} when deadline <= now ->
@@ -117,14 +120,29 @@ defmodule Jarvis.Intake do
 
   def release(state, token, holder) when is_pid(holder) do
     case state.tickets[token] do
-      %{reader: ^holder} = ticket -> drop_holder(state, token, %{ticket | reader: nil})
-      %{consumer: ^holder} = ticket -> drop_holder(state, token, %{ticket | consumer: nil})
-      _ -> state
+      %{phase: :reserved, reader: ^holder} ->
+        forget_ticket(state, token)
+
+      %{phase: :reserved, input: ^holder} ->
+        forget_ticket(state, token)
+
+      %{reader: reader, input: input, consumer: consumer} = ticket
+      when holder == reader or holder == input or holder == consumer ->
+        # The direct source path has the same reader and input PID. The HTTP
+        # path keeps the real request PID separately across worker termination.
+        next =
+          Enum.reduce([:reader, :input, :consumer], ticket, fn key, acc ->
+            if acc[key] == holder, do: Map.put(acc, key, nil), else: acc
+          end)
+
+        if is_nil(next.reader) and is_nil(next.input) and is_nil(next.consumer),
+          do: forget_ticket(state, token),
+          else: put_in(state.tickets[token], next)
+
+      _ ->
+        state
     end
   end
-
-  defp drop_holder(state, token, %{reader: nil, consumer: nil}), do: forget_ticket(state, token)
-  defp drop_holder(state, token, ticket), do: put_in(state.tickets[token], ticket)
 
   def owner_down(state, holder) when is_pid(holder) do
     Enum.reduce(Map.keys(state.tickets), state, &release(&2, &1, holder))
