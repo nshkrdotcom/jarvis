@@ -2,132 +2,43 @@ defmodule Jarvis.WorkstationTest do
   use ExUnit.Case, async: true
   alias Jarvis.Contracts.EvidenceIdentity
   alias Jarvis.Core.{SourceItem, Workstation}
-  alias Jarvis.Journal
-  alias Jarvis.Journal.{Corpus, Database}
+  alias Jarvis.Journal.Database
 
-  @scope "desktop"
+  @scope "standalone"
   @actor String.duplicate("a", 64)
-  @text "fixture document revision"
+  @boot String.duplicate("b", 32)
+  @file_source "file-source"
+  @process "process-source"
 
-  defp cases do
-    [
-      {"chrome-navigation",
-       %{
-         "operation" => "commit",
-         "document" => "doc-1",
-         "tab" => "tab-1",
-         "url" => "https://example.test/docs"
-       }, nil},
-      {"chrome-interaction",
-       %{
-         "operation" => "invoke",
-         "document" => "doc-1",
-         "target" => "button-1",
-         "role" => "button"
-       }, nil},
-      {"chrome-document", %{"operation" => "snapshot", "document" => "doc-1", "revision" => "r1"},
-       @text},
-      {"explorer", %{"operation" => "navigate", "window" => "window-1", "folder" => "folder-1"},
-       nil},
-      {"notepad",
-       %{
-         "operation" => "revision",
-         "window" => "window-2",
-         "document" => "doc-2",
-         "revision" => "r1"
-       }, @text},
-      {"windows-processes",
-       %{
-         "operation" => "start",
-         "platform" => "windows",
-         "mechanism" => "sysmon",
-         "execution" => Workstation.digest("win-execution"),
-         "cwd" => Workstation.digest("project"),
-         "pid" => 1234,
-         "image" => Workstation.digest("git.exe"),
-         "executable" => "git.exe"
-       }, nil},
-      {"ubuntu-processes",
-       %{
-         "operation" => "terminate",
-         "platform" => "wsl",
-         "mechanism" => "tetragon",
-         "execution" => Workstation.digest("linux-execution"),
-         "cwd" => Workstation.digest("project"),
-         "pid" => 2345,
-         "image" => Workstation.digest("git"),
-         "executable" => "git",
-         "exit_code" => 37
-       }, nil},
-      {"windows-files",
-       %{"operation" => "rename", "path" => "new.txt", "previous_path" => "old.txt"}, nil},
-      {"ubuntu-files", %{"operation" => "modify", "path" => "lib/sample.ex"}, nil},
-      {"file-revisions",
-       %{
-         "operation" => "revision",
-         "path" => "sample.txt",
-         "revision" => Workstation.digest(@text)
-       }, @text},
-      {"git",
-       %{
-         "operation" => "status",
-         "repository" => "repo-1",
-         "head" => String.duplicate("a", 40),
-         "branch" => "main",
-         "dirty" => true
-       }, nil},
-      {"gh",
-       %{
-         "operation" => "pr",
-         "repository" => "repo-1",
-         "object" => "pr-1",
-         "outcome" => "pending"
-       }, nil},
-      {"runs",
-       %{
-         "operation" => "result",
-         "run" => "run-2",
-         "tool" => "mix",
-         "outcome" => "failure",
-         "exit_code" => 1
-       }, nil},
-      {"agents",
-       %{"operation" => "result", "agent" => "codex", "turn" => "turn-1", "outcome" => "success"},
-       nil}
-    ]
-  end
-
-  defp descriptor(lane) do
-    {:ok, rep} = Workstation.representation(lane)
-
+  defp descriptor(source, rep) do
     %{
-      stream: {@scope, lane, "main"},
+      stream: {@scope, source, "main"},
       adapter: "workstation",
-      locator: lane,
+      locator: source,
       representation: rep,
       policy_rev: 1,
       scope_epoch: 1,
       rules:
         JSON.encode!(
-          for purpose <- ~w(capture retain owner_display index extract),
-              do: %{"purpose" => purpose, "locator" => lane, "representation" => rep}
+          for purpose <- ~w(capture retain owner_display extract),
+              do: %{"purpose" => purpose, "locator" => source, "representation" => rep}
         )
     }
   end
 
-  defp item(lane, values, text, pos) do
-    d = descriptor(lane)
+  defp file_descriptor, do: descriptor(@file_source, "filesystem.events")
+  defp process_descriptor, do: descriptor(@process, "process.events")
 
+  defp item(d, values, pos) do
     fields =
       Map.merge(
         %{
-          "binding" => lane,
-          "environment" =>
-            if(lane in ~w(ubuntu-processes ubuntu-files), do: "ubuntu", else: "windows"),
+          "binding" => d.locator,
+          "environment" => "local",
           "session" => "fixture-session",
           "resource" => Workstation.digest("resource-1"),
-          "mechanism" => "fixture",
-          "coverage" => "complete"
+          "mechanism" => "local-observer",
+          "coverage" => "partial"
         },
         values
       )
@@ -136,21 +47,19 @@ defmodule Jarvis.WorkstationTest do
     native = Workstation.digest("fixture-#{pos}")
 
     fields =
-      if process? do
-        Map.merge(fields, %{
-          "native_event" => native,
-          "resource" => fields["execution"] || native,
-          "coverage" => "partial"
-        })
-      else
-        fields
-      end
+      if process?,
+        do:
+          Map.merge(fields, %{
+            "native_event" => native,
+            "resource" => fields["execution"] || native
+          }),
+        else: fields
 
     %EvidenceIdentity{
       kind: d.representation,
       schema: 1,
       representation: d.representation,
-      resource: Workstation.resource_id(lane, fields),
+      resource: Workstation.resource_id(d.locator, fields),
       upstream_key: if(process?, do: native, else: "fixture-#{pos}"),
       upstream_rev: "1",
       occurred_us: pos,
@@ -168,41 +77,128 @@ defmodule Jarvis.WorkstationTest do
               pos + 1
             ]
           ],
-          else: [["fixture-session", 1, 1, nil, pos, pos + 1]]
+          else: [["fixture-session", pos, pos, nil, pos, pos + 1]]
         ),
       fields: fields,
-      parts:
-        if(text,
-          do: [
-            %{key: "text", media: "text/plain", fidelity: "source_text", bytes: text, extent: nil}
-          ],
-          else: []
-        )
+      parts: []
     }
   end
 
-  defp collect(p, grants, cursor \\ nil, acc \\ []) do
-    assert {:ok, page} =
-             Corpus.page(p, @scope, grants, %{
-               from_us: 0,
-               until_us: 100,
-               actor: @actor,
-               cursor: cursor
-             })
-
-    if page.next,
-      do: collect(p, grants, page.next, acc ++ page.records),
-      else: acc ++ page.records
+  defp file_event do
+    item(
+      file_descriptor(),
+      %{"operation" => "rename", "path" => "new.txt", "previous_path" => "old.txt"},
+      1
+    )
   end
 
+  defp process_event do
+    item(
+      process_descriptor(),
+      %{
+        "operation" => "terminate",
+        "platform" => "linux",
+        "execution" => Workstation.digest("execution"),
+        "cwd" => Workstation.digest("project"),
+        "pid" => 2345,
+        "image" => Workstation.digest("git"),
+        "executable" => "git",
+        "exit_code" => 37
+      },
+      2
+    )
+  end
+
+  defp specification(d) do
+    %{
+      scope: @scope,
+      locator: d.locator,
+      representation: d.representation,
+      wire: 65_536,
+      decoded: 131_072,
+      items: 32
+    }
+  end
+
+  defp principal do
+    start_supervised!(Supervisor.child_spec({Agent, fn -> nil end}, id: make_ref()))
+  end
+
+  defp start_gate(p, session, manager, controller) do
+    cap = :crypto.strong_rand_bytes(32)
+
+    grants =
+      Map.new([file_descriptor(), process_descriptor()], fn d ->
+        {d.stream, %{capture: specification(d), retain: true, owner_display: true, extract: true}}
+      end)
+
+    gate =
+      start_supervised!({Jarvis, %{owner: self(), capability: cap, grants: grants, journal: p}})
+
+    assert :ok = Jarvis.register_host(gate, cap, session, manager, controller)
+    assert {:error, :denied} = Jarvis.register_host(gate, cap, session, manager, controller)
+    gate
+  end
+
+  defp control(gate, controller, frame),
+    do: Agent.get(controller, fn _ -> Jarvis.collection_state(gate, frame) end)
+
+  defp arm(gate, controller, epoch) do
+    assert :confirm_arm = control(gate, controller, {:arming, @boot, epoch})
+    assert :ok = control(gate, controller, {:confirmed, @boot, epoch})
+  end
+
+  defp offer(gate, manager, {scope, source, stream}, reader) do
+    Agent.get(manager, fn _ -> Jarvis.delegate_source(gate, reader, scope, source, stream) end)
+  end
+
+  defp open(gate, manager, d) do
+    assert {:ok, token} = offer(gate, manager, d.stream, self())
+    assert {:error, :denied} = Jarvis.open_source(gate, make_ref())
+    assert {:ok, lease, cursor} = Jarvis.open_source(gate, token)
+    assert {:error, :denied} = Jarvis.open_source(gate, token)
+    {lease, cursor}
+  end
+
+  defp ticket(gate, lease, d) do
+    assert {:ok, ticket} = Jarvis.reserve_page(gate, lease, specification(d))
+    assert :ok = Jarvis.begin_read(gate, ticket)
+    ticket
+  end
+
+  defp deliver(gate, lease, d, seq, previous, following, evidence) do
+    ticket = ticket(gate, lease, d)
+    result = Jarvis.admit(gate, ticket, seq, previous, following, [evidence])
+    assert :ok = Jarvis.release_page(gate, ticket)
+    result
+  end
+
+  defp wait_until_clear(gate, field) do
+    Jarvis.TestEvents.after_event(gate, [:jarvis, :profile_gate, :drain], fn ->
+      if Map.fetch!(Jarvis.gate_health(gate), field), do: :wait, else: {:done, :ok}
+    end)
+  end
+
+  defp request, do: %{from_us: 0, until_us: 100, actor: @actor, cursor: nil}
+
+  defp records(gate, session) do
+    assert {:ok, %{records: records, next: nil}} =
+             Agent.get(session, fn _ -> Jarvis.corpus(gate, @scope, request()) end)
+
+    records
+  end
+
+  defp database(path),
+    do: start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [path]}})
+
   @tag :tmp_dir
-  test "all workstation lanes admit, replay and export exact evidence without inference", %{
-    tmp_dir: dir
-  } do
-    [primary | extra] = Enum.map(cases(), fn {lane, _, _} -> descriptor(lane) end)
+  test "standalone public admission, exact replay, fencing, authorized export and restart without a model",
+       %{tmp_dir: dir} do
+    file = file_descriptor()
+    process = process_descriptor()
 
     p =
-      Map.merge(primary, %{
+      Map.merge(file, %{
         profile: "p",
         store: "s",
         guard: "g",
@@ -212,106 +208,88 @@ defmodule Jarvis.WorkstationTest do
         limits: Jarvis.Contracts.ProfileLimits.defaults(),
         available_bytes: fn -> {:ok, 4_294_967_296} end,
         db: nil,
-        additional_streams: extra
+        additional_streams: [process]
       })
 
     path = Path.join(dir, "journal.db")
     assert :ok = Database.create(path, p)
     on_exit(fn -> assert :ok = Database.seal(path) end)
-    db = start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [path]}})
-    assert {:ok, p} = Journal.boot(%{p | db: db})
-    assert {:ok, _} = Journal.arm(p)
+    session = principal()
+    manager = principal()
+    controller = principal()
+    gate = start_gate(%{p | db: database(path)}, session, manager, controller)
+    assert {:error, :denied} = offer(gate, manager, file.stream, self())
+    arm(gate, controller, 1)
+    assert {:error, :denied} = Jarvis.delegate_source(gate, self(), @scope, @file_source, "main")
+    assert {:error, :denied} = offer(gate, manager, {@scope, "unregistered", "main"}, self())
+    assert {:error, :denied} = Jarvis.corpus(gate, @scope, request())
 
-    grants =
-      Map.new(Journal.streams(p), fn {key, _} -> {key, %{retain: true, owner_display: true}} end)
+    {lease, %{next_seq: 1, checkpoint: nil}} = open(gate, manager, file)
 
-    ids =
-      for {{lane, values, text}, n} <- Enum.with_index(cases(), 1) do
-        stream = Journal.streams(p)[descriptor(lane).stream]
-        assert {:ok, %{generation: gen, next_seq: 1}} = Journal.handoff(stream)
-        ev = item(lane, values, text, n)
-        deadline = System.monotonic_time(:millisecond) + 5_000
+    assert {:ok, %{dispositions: [%{artifact: file_id}], next_seq: 2}} =
+             deliver(gate, lease, file, 1, nil, "file-1", file_event())
 
-        assert {:ok, %{dispositions: [%{artifact: id}], next_seq: 2}} =
-                 Journal.admit(stream, gen, 1, nil, "one", [ev], n, deadline)
+    stale_ticket = ticket(gate, lease, file)
+    {fresh, %{next_seq: 2, checkpoint: "file-1"}} = open(gate, manager, file)
+    assert fresh != lease
+    assert %{usage: %{pages: 1}} = Jarvis.gate_health(gate)
 
-        assert {:ok, %{dispositions: [%{artifact: ^id}], next_seq: 2}} =
-                 Journal.admit(stream, gen, 1, nil, "one", [ev], n, deadline)
+    assert {:error, :denied} =
+             Jarvis.admit(gate, stale_ticket, 2, "file-1", "file-2", [file_event()])
 
-        if lane in ~w(windows-processes ubuntu-processes) do
-          assert {:ok, %{dispositions: [%{artifact: ^id, status: :duplicate}], next_seq: 3}} =
-                   Journal.admit(stream, gen, 2, "one", "two", [ev], n + 1, deadline)
-        end
+    assert :ok = Jarvis.release_page(gate, stale_ticket)
+    assert %{usage: %{pages: 0}} = Jarvis.gate_health(gate)
 
-        id
-      end
+    {proc_lease, %{next_seq: 1}} = open(gate, manager, process)
+    event = process_event()
 
-    rows = collect(p, grants)
-    [nav, click, _, explorer | _] = ids
-    assert {:ok, %{resource: key}} = Journal.Continuity.associate(p, @scope, grants, nav, click)
-    assert Enum.find(rows, &(&1.id == nav)).association == key
-    assert {:error, :unproven_identity} = Journal.Continuity.associate(p, @scope, %{}, nav, click)
+    assert {:ok, %{dispositions: [%{artifact: process_id}], next_seq: 2}} =
+             deliver(gate, proc_lease, process, 1, nil, "proc-1", event)
 
-    assert {:error, :unproven_identity} =
-             Journal.Continuity.associate(p, @scope, grants, nav, explorer)
+    assert {:ok, %{dispositions: [%{artifact: ^process_id}], next_seq: 2}} =
+             deliver(gate, proc_lease, process, 1, nil, "proc-1", event)
 
-    assert Enum.sort(Enum.map(rows, & &1.id)) == Enum.sort(ids)
+    assert {:ok, %{dispositions: [%{artifact: ^process_id, status: :duplicate}], next_seq: 3}} =
+             deliver(gate, proc_lease, process, 2, "proc-1", "proc-2", event)
 
-    assert 3 ==
-             Enum.count(rows, fn row ->
-               Enum.any?(
-                 row.parts,
-                 &(&1.key == "text" and Base.decode64!(&1.bytes_base64) == @text)
-               )
-             end)
+    ids = Enum.sort([file_id, process_id])
+    assert Enum.sort(Enum.map(records(gate, session), & &1.id)) == ids
+    assert {:error, :persistence_pending} = control(gate, controller, :stop)
+    wait_until_clear(gate, :persistence_pending)
+    wait_until_clear(gate, :storage_busy)
+    assert {:error, :denied} = Jarvis.reserve_page(gate, fresh, specification(file))
 
-    assert [] == collect(p, %{})
+    assert {:error, :denied} =
+             Agent.get(session, fn _ -> Jarvis.corpus(gate, @scope, request()) end)
+
+    stop_supervised!(Jarvis)
     stop_supervised!(Database)
     assert :ok = Database.seal(path)
-    db = start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [path]}})
-    assert {:ok, p} = Journal.boot(%{p | db: db})
-    assert {:ok, _} = Journal.arm(p)
-    assert Enum.sort(Enum.map(collect(p, grants), & &1.id)) == Enum.sort(ids)
+    gate = start_gate(%{p | db: database(path)}, session, manager, controller)
+    arm(gate, controller, 2)
+    assert Enum.sort(Enum.map(records(gate, session), & &1.id)) == ids
+    assert {_, %{next_seq: 3, checkpoint: "proc-2"}} = open(gate, manager, process)
   end
 
-  test "typed records reject raw input, unsafe URL components, false outcomes and forged revision identity" do
-    {lane, values, text} = hd(cases())
-    e = item(lane, values, text, 1)
-    assert SourceItem.valid?(e, descriptor(lane))
+  test "portable semantics reject unscoped paths, raw fields, invalid exit and forged identities" do
+    file = file_event()
+    assert SourceItem.valid?(file, file_descriptor())
+    refute SourceItem.valid?(put_in(file.fields["path"], "../private"), file_descriptor())
+    refute SourceItem.valid?(put_in(file.fields["keycode"], 65), file_descriptor())
+    refute SourceItem.valid?(%{file | resource: "other"}, file_descriptor())
+    refute SourceItem.valid?(%{file | parts: [%{bytes: "unexpected content"}]}, file_descriptor())
+    refute SourceItem.representation?("workstation", "browser.navigation")
+
+    proc = process_event()
+    assert SourceItem.valid?(proc, process_descriptor())
+    refute SourceItem.valid?(put_in(proc.fields["arguments"], "private"), process_descriptor())
+    refute SourceItem.valid?(put_in(proc.fields["signal"], "SIGTERM"), process_descriptor())
+    refute SourceItem.valid?(put_in(proc.fields["exit_code"], 256), process_descriptor())
+    refute SourceItem.valid?(%{proc | upstream_key: "forged"}, process_descriptor())
 
     refute SourceItem.valid?(
-             put_in(e.fields["url"], "https://example.test/?token=fixture"),
-             descriptor(lane)
+             %{proc | origins: [["fixture-session", 2, 2, nil, 2, 3]]},
+             process_descriptor()
            )
-
-    refute SourceItem.valid?(put_in(e.fields["keycode"], 65), descriptor(lane))
-    refute SourceItem.valid?(%{e | resource: "other"}, descriptor(lane))
-
-    {lane, fields, text} = Enum.find(cases(), fn {lane, _, _} -> lane == "ubuntu-processes" end)
-    e = item(lane, fields, text, 2)
-    assert SourceItem.valid?(e, descriptor(lane))
-    refute SourceItem.valid?(put_in(e.fields["arguments"], "private"), descriptor(lane))
-    refute SourceItem.valid?(put_in(e.fields["signal"], "SIGTERM"), descriptor(lane))
-    refute SourceItem.valid?(put_in(e.fields["exit_code"], 256), descriptor(lane))
-    refute SourceItem.valid?(%{e | upstream_key: "forged"}, descriptor(lane))
-
-    refute SourceItem.valid?(
-             %{e | origins: [["fixture-session", 2, 2, nil, 2, 3]]},
-             descriptor(lane)
-           )
-
-    e =
-      item(
-        "file-revisions",
-        %{
-          "operation" => "revision",
-          "path" => "sample.txt",
-          "revision" => Workstation.digest("wrong")
-        },
-        @text,
-        3
-      )
-
-    refute SourceItem.valid?(e, descriptor("file-revisions"))
   end
 end

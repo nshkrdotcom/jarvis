@@ -1,10 +1,10 @@
 defmodule Jarvis.ProfileGate do
-  @moduledoc "Volatile instance authority. No payloads in reservations or queued view handles."
+  @moduledoc "Instance authority for retained evidence. Reservations contain no payloads."
   use GenServer
 
   @impl true
   defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
-  alias Jarvis.{Capacity, Diagnostics, Intake, Journal, LivePacket, WorkQueue}
+  alias Jarvis.{Capacity, Diagnostics, Intake, Journal, WorkQueue}
   alias Jarvis.Core.SourceItem
   alias Jarvis.Journal.{Evidence, Query, Tasks, Memory}
 
@@ -28,7 +28,6 @@ defmodule Jarvis.ProfileGate do
           active
       end
 
-    {:ok, tasks} = Task.Supervisor.start_link(max_children: 2)
     {:ok, io_tasks} = Task.Supervisor.start_link(max_children: 5)
     queue_cap = make_ref()
 
@@ -60,15 +59,12 @@ defmodule Jarvis.ProfileGate do
        intake: %Intake{},
        offers: %{},
        leases: %{},
-       views: %{},
-       live_frontiers: %{},
        journal: journal,
        arm_baseline: nil,
        journals: if(journal, do: Journal.streams(journal), else: %{}),
        writers: %{},
        pending_writers: %{},
        persistence_pending: false,
-       tasks: tasks,
        io_tasks: io_tasks,
        queue_cap: queue_cap,
        queue: queue,
@@ -381,7 +377,12 @@ defmodule Jarvis.ProfileGate do
   defp dispatch({:controller, :stop}, pid, %{principals: %{controller: pid}} = s, _),
     do: stopped(close(s))
 
-  defp dispatch({:controller, {state, boot, epoch}}, pid, %{principals: %{controller: pid}} = s, t)
+  defp dispatch(
+         {:controller, {state, boot, epoch}},
+         pid,
+         %{principals: %{controller: pid}} = s,
+         t
+       )
        when is_binary(boot) and byte_size(boot) == 32 and is_integer(epoch) and
               epoch in 1..9_223_372_036_854_775_807 do
     if Regex.match?(~r/\A[0-9a-f]{32}\z/, boot) and boot != String.duplicate("0", 32) do
@@ -397,7 +398,8 @@ defmodule Jarvis.ProfileGate do
          %{phase: :armed, principals: %{sources: pid}} = s,
          t
        ) do
-    if reader != self() and local?(reader) and Map.has_key?(s.grants, stream) and
+    if reader != self() and local?(reader) and Map.has_key?(s.journals, stream) and
+         Map.has_key?(s.grants, stream) and
          Map.get(s.grants[stream], :reader, reader) == reader do
       token = make_ref()
       offer = %{pid: reader, token: token, until: t + 15_000}
@@ -410,22 +412,7 @@ defmodule Jarvis.ProfileGate do
   defp dispatch({:open, token}, pid, %{phase: :armed} = s, _) do
     case Enum.find(s.offers, fn {_, o} -> o.token == token and o.pid == pid end) do
       {stream, _} ->
-        if Map.has_key?(s.journals, stream) do
-          open_retained(s, stream, pid)
-        else
-          lease = make_ref()
-          s = drop_stream(s, stream)
-          {boot, epoch} = s.binding
-          binding = %{boot: boot, epoch: epoch, next_seq: 1}
-
-          next =
-            s
-            |> put_in([:live_frontiers, stream], %{next_seq: 1, acks: []})
-            |> put_in([:leases, stream], {pid, lease})
-
-          {:reply, {:ok, lease, binding},
-           reconcile(%{next | offers: Map.delete(next.offers, stream)})}
-        end
+        if Map.has_key?(s.journals, stream), do: open_retained(s, stream, pid), else: deny(s)
 
       nil ->
         deny(s)
@@ -452,82 +439,6 @@ defmodule Jarvis.ProfileGate do
 
   defp dispatch({:release, id}, pid, s, _),
     do: {:reply, :ok, reconcile(%{s | intake: Intake.release(s.intake, id, pid)})}
-
-  defp dispatch({:observe_live, id, first, packet}, pid, %{phase: :armed} = s, t) do
-    with %{
-           reader: ^pid,
-           lease: lease,
-           deadline: d,
-           revoked: false,
-           phase: :reading,
-           decoded: limit
-         }
-         when d > t <- s.intake.tickets[id],
-         {stream, _} <- Enum.find(s.leases, fn {_, v} -> v == {pid, lease} end),
-         %{
-           owner_display: true,
-           capture: %{representation: "activity.events", locator: window} = spec
-         } <-
-           s.grants[stream],
-         true <- authorized?(s.grants[stream], s, stream),
-         %{events: events} when is_list(events) and length(events) in 1..128 <-
-           packet,
-         true <- length(events) <= Map.get(spec, :items, 128),
-         true <-
-           is_integer(first) and first > 0 and first <= 9_223_372_036_854_775_807 - length(events),
-         %{next_seq: _, acks: _} = frontier <- s.live_frontiers[stream],
-         true <- :erlang.external_size(packet) <= limit,
-         :ok <- LivePacket.validate_input(packet, elem(stream, 0), elem(s.binding, 1), window),
-         {:ok, held} <- Intake.attach_consumer(s.intake, id, pid, self(), now()) do
-      last = first + length(events) - 1
-      digest = :crypto.hash(:sha256, :erlang.term_to_binary(packet, [:deterministic]))
-      s = %{s | intake: Intake.release(held, id, self())}
-
-      case live_ack(frontier, first, last, digest) do
-        :new -> publish_live(s, stream, frontier, {first, last, digest}, events, t)
-        {:ok, receipt} -> {:reply, {:ok, %{receipt | next_seq: frontier.next_seq}}, s}
-        {:error, _} = error -> {:reply, error, s}
-      end
-    else
-      _ -> deny(s)
-    end
-  end
-
-  defp dispatch({:interpret, stream, handle}, pid, %{phase: :armed} = s, t) do
-    case s.views[stream] do
-      %{handle: ^handle, worker: ^pid, timeout: d} when d > t -> {:reply, :ok, s}
-      _ -> deny(s)
-    end
-  end
-
-  defp dispatch({:live_provider, stream, handle, binding, phase}, pid, s, t) do
-    allowed =
-      phase in [:returned, :uncertain] or
-        (s.phase == :armed and s.binding == binding and
-           match?(%{handle: ^handle, worker: ^pid, timeout: d} when d > t, s.views[stream]))
-
-    if allowed,
-      do: {:reply, Capacity.phase(s.capacity, :model, pid, binding, :live, phase), s},
-      else: deny(s)
-  end
-
-  defp dispatch({:settle, stream, handle, value}, pid, %{phase: :armed} = s, t) do
-    case s.views[stream] do
-      %{handle: ^handle, worker: ^pid, timeout: d} = entry when d > t ->
-        entry = %{
-          entry
-          | value: Map.put(value, :measured, entry.value.measured),
-            worker: nil,
-            timeout: nil
-        }
-
-        :telemetry.execute([:jarvis, :live, :settled], %{}, %{instance: self()})
-        {:reply, :ok, put_in(s.views[stream], entry)}
-
-      _ ->
-        deny(s)
-    end
-  end
 
   defp dispatch(
          {:admit, id, seq, previous, following, items},
@@ -556,34 +467,6 @@ defmodule Jarvis.ProfileGate do
       {:read, {:admit, id, pid, stream, lease, d}, run, s}
     else
       _ -> deny(s)
-    end
-  end
-
-  defp dispatch(
-         {:editor_history, query},
-         pid,
-         %{principals: %{sessions: pid}, journal: %{}} = s,
-         _
-       ) do
-    key = read_key(s)
-    {p, grants} = read_context(s)
-
-    sources =
-      if key do
-        Enum.filter(Journal.streams(p), fn {stream, p} ->
-          p.representation == "editor.text" and
-            Evidence.stream_allowed?(p, grants[stream], "owner_display")
-        end)
-      else
-        []
-      end
-
-    if sources != [] do
-      run = fn -> read_histories(sources, query) end
-
-      {:read, {:history, pid, key}, run, s}
-    else
-      deny(s)
     end
   end
 
@@ -833,23 +716,6 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  defp dispatch(:current_activity, pid, %{phase: :armed, principals: %{sessions: pid}} = s, _) do
-    values =
-      s.views
-      |> Enum.sort_by(fn {_, v} -> -v.until end)
-      |> Enum.take(4)
-      |> Enum.map(fn {_, v} -> v.value end)
-
-    {:reply, {:ok, values}, s}
-  end
-
-  defp dispatch({:view, handle}, pid, %{phase: :armed, principals: %{sessions: pid}} = s, _) do
-    case Enum.find(s.views, fn {_, view} -> view.handle == handle end) do
-      {_, view} -> {:reply, {:ok, view.value}, s}
-      nil -> deny(s)
-    end
-  end
-
   defp dispatch(:health, _, s, _) do
     health = Capacity.status(s.capacity)
 
@@ -896,54 +762,6 @@ defmodule Jarvis.ProfileGate do
     h.model_busy or h.projection_busy
   end
 
-  # Only the bounded RAM-only receipt window lives here. A repeated page does
-  # not cancel or restart the current interpretation. No payload enters ACKs.
-  defp live_ack(%{next_seq: first}, first, _, _), do: :new
-
-  defp live_ack(%{next_seq: next}, first, _, _) when first > next,
-    do: {:error, :cursor_conflict}
-
-  defp live_ack(%{acks: acks, next_seq: next}, first, last, digest) do
-    case Enum.find(acks, fn {_, receipt} ->
-           first <= receipt.end_seq and last >= receipt.first_seq
-         end) do
-      {^digest, %{first_seq: ^first, end_seq: ^last} = receipt} -> {:ok, receipt}
-      nil when last < next -> {:error, :unavailable_range}
-      _ -> {:error, :replay_conflict}
-    end
-  end
-
-  defp publish_live(s, stream, frontier, {first, last, digest}, events, t) do
-    handle = make_ref()
-    previous = get_in(s.views, [stream, :history]) || []
-    {history, segment, result} = LivePacket.advance(previous, events, t)
-
-    entry = %{
-      history: history,
-      handle: handle,
-      until: elem(hd(history), 0) + 120_000,
-      value: result,
-      worker: nil,
-      timeout: nil,
-      wanted: segment
-    }
-
-    s = cancel(s, stream)
-    {s, entry} = schedule(s, stream, entry, segment, t)
-
-    receipt = %{
-      status: :volatile,
-      first_seq: first,
-      end_seq: last,
-      next_seq: last + 1,
-      handle: handle
-    }
-
-    frontier = %{next_seq: last + 1, acks: Enum.take([{digest, receipt} | frontier.acks], 8)}
-    next = s |> put_in([:views, stream], entry) |> put_in([:live_frontiers, stream], frontier)
-    {:reply, {:ok, receipt}, next}
-  end
-
   defp newer_binding?(%{binding: nil}, _), do: true
   defp newer_binding?(%{binding: {boot, old}}, {boot, epoch}), do: epoch > old
   defp newer_binding?(s, _), do: s.phase == :closed
@@ -962,8 +780,7 @@ defmodule Jarvis.ProfileGate do
       true ->
         p = s.journal
 
-        {:defer, {:arm, key}, fn -> Journal.arm(p) end,
-         %{s | phase: :preparing, binding: key}}
+        {:defer, {:arm, key}, fn -> Journal.arm(p) end, %{s | phase: :preparing, binding: key}}
     end
   end
 
@@ -996,36 +813,6 @@ defmodule Jarvis.ProfileGate do
 
   defp collection_transition(_, _, s, _), do: deny(close(s))
 
-  defp schedule(s, stream, entry, _events, _) do
-    # Volatile views are observations only. Semantic interpretation belongs to
-    # the retained, journal-fenced demand path, including after restart.
-    reason =
-      if entry.value.measured.role == :invoke and is_nil(s.grants[stream][:interpret]),
-        do: :disabled,
-        else: :not_applicable
-
-    skip_model(s, entry, reason)
-  end
-
-  defp skip_model(s, entry, reason) do
-    {s, %{entry | wanted: nil, value: Map.put(entry.value, :model, reason)}}
-  end
-
-  defp cancel(s, stream), do: %{s | views: Map.delete(s.views, stream)}
-
-  defp schedule_wanted(%{phase: :armed} = s) do
-    Enum.reduce(Enum.sort_by(s.views, fn {_, v} -> -v.until end), s, fn {stream, view}, acc ->
-      if is_list(view.wanted) and is_nil(view.worker) and view.until > now() do
-        {next, entry} = schedule(acc, stream, view, view.wanted, now())
-        put_in(next.views[stream], entry)
-      else
-        acc
-      end
-    end)
-  end
-
-  defp schedule_wanted(s), do: s
-
   defp authorized_retained?(%{capture: %{representation: rep, locator: locator}, retain: true}, p)
        when locator == p.locator,
        do:
@@ -1033,9 +820,6 @@ defmodule Jarvis.ProfileGate do
            SourceItem.allowed?(p, "capture") and SourceItem.allowed?(p, "retain")
 
   defp authorized_retained?(_, _), do: false
-
-  defp authorized?(%{capture: %{representation: "activity.events"}, live_apply: true}, s, stream),
-    do: not Map.has_key?(s.journals, stream)
 
   defp authorized?(grant, s, stream),
     do:
@@ -1048,8 +832,6 @@ defmodule Jarvis.ProfileGate do
         s
 
       {{_, lease}, leases} ->
-        s = cancel(s, stream)
-
         s =
           case Map.pop(s.writers, stream) do
             {nil, _} ->
@@ -1066,8 +848,6 @@ defmodule Jarvis.ProfileGate do
         %{
           s
           | leases: leases,
-            views: Map.delete(s.views, stream),
-            live_frontiers: Map.delete(s.live_frontiers, stream),
             intake: Intake.invalidate(s.intake, lease)
         }
     end
@@ -1124,13 +904,13 @@ defmodule Jarvis.ProfileGate do
       s
       | phase: :closed,
         arm_baseline: nil,
-         saved_binding: nil,
-         offers: %{},
+        saved_binding: nil,
+        offers: %{},
         persistence_pending: persist?
     }
 
     s = Enum.reduce(Map.keys(s.leases), s, &drop_stream(&2, &1))
-    reconcile(%{s | views: %{}, live_frontiers: %{}})
+    reconcile(s)
   end
 
   defp watch(pid, s) do
@@ -1163,26 +943,11 @@ defmodule Jarvis.ProfileGate do
         if local?(pid), do: acc, else: drop_stream(acc, stream)
       end)
 
-    s =
-      Enum.reduce(s.views, s, fn {stream, e}, acc ->
-        if e.worker && (e.timeout <= t or not local?(e.worker)) do
-          put_in(acc.views[stream], %{
-            e
-            | worker: nil,
-              timeout: nil,
-              value: Map.put(e.value, :model, :unavailable)
-          })
-        else
-          acc
-        end
-      end)
-
     expired = fn {_, e} -> e.until <= t end
 
     reconcile(%{
       s
       | offers: Map.reject(s.offers, expired),
-        views: Map.reject(s.views, expired),
         intake: Intake.expire(s.intake, t)
     })
   end
@@ -1202,7 +967,7 @@ defmodule Jarvis.ProfileGate do
 
   def handle_info(:sweep, s) do
     Process.send_after(self(), :sweep, 250)
-    {:noreply, transition(s, s |> sweep(now()) |> schedule_wanted() |> drive_persistence())}
+    {:noreply, transition(s, s |> sweep(now()) |> drive_persistence())}
   end
 
   def handle_info({:journal_result, pid, ref, result}, %{db_job: %{pid: pid, ref: ref}} = s),
@@ -1221,7 +986,7 @@ defmodule Jarvis.ProfileGate do
   end
 
   def handle_info({:capacity_changed, capacity}, %{capacity: capacity} = s),
-    do: {:noreply, transition(s, s |> sweep(now()) |> schedule_wanted() |> drive_persistence())}
+    do: {:noreply, transition(s, s |> sweep(now()) |> drive_persistence())}
 
   def handle_info({:DOWN, _, :process, owner, _}, %{owner: owner} = s), do: {:stop, :shutdown, s}
 
@@ -1252,7 +1017,7 @@ defmodule Jarvis.ProfileGate do
     end
   end
 
-  def handle_info({:EXIT, pid, _}, s) when pid in [s.queue, s.tasks, s.io_tasks, s.capacity] do
+  def handle_info({:EXIT, pid, _}, s) when pid in [s.queue, s.io_tasks, s.capacity] do
     {:stop, :service_lost, s}
   end
 
@@ -1262,7 +1027,7 @@ defmodule Jarvis.ProfileGate do
   def terminate(_, s) do
     # A normal gate exit must not leave linked supervisors running against a
     # closed repository. Local authority has already been revoked.
-    Enum.each([s.queue, s.tasks, s.io_tasks, s.capacity], &stop_service/1)
+    Enum.each([s.queue, s.io_tasks, s.capacity], &stop_service/1)
   end
 
   defp stop_service(nil), do: :ok
@@ -1284,13 +1049,6 @@ defmodule Jarvis.ProfileGate do
       p = s.journals[stream]
 
       handoff_retained(s, stream, p, pid, lease)
-    end
-  end
-
-  defp collect_history(query, p, acc) do
-    case if(is_nil(query), do: Journal.history(p), else: Journal.search(p, query)) do
-      {:ok, rows} -> {:cont, {:ok, acc ++ rows}}
-      error -> {:halt, error}
     end
   end
 
@@ -1353,19 +1111,6 @@ defmodule Jarvis.ProfileGate do
     case start_io(s, {:wake_work, key}, fn -> WorkQueue.wake(p, scope) end, nil) do
       {:ok, job, next} -> {:noreply, put_in(next.readers[job.monitor], job)}
       _ -> {:noreply, s}
-    end
-  end
-
-  defp read_histories(sources, query) do
-    Enum.reduce_while(sources, {:ok, []}, fn {_, p}, {:ok, acc} ->
-      collect_history(query, p, acc)
-    end)
-    |> case do
-      {:ok, rows} ->
-        {:ok, rows |> Enum.sort_by(&{&1.occurred_us, &1.recorded_us}, :desc) |> Enum.take(8)}
-
-      error ->
-        error
     end
   end
 

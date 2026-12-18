@@ -189,8 +189,7 @@ defmodule Jarvis.JournalTest do
     {%{p | db: open_database(file)}, file}
   end
 
-  @live_spec %{wire: 131_072, decoded: 131_072, representation: "activity.events", locator: "win"}
-  @edit_spec %{@live_spec | representation: "editor.text", locator: "file"}
+  @edit_spec %{wire: 131_072, decoded: 131_072, representation: "editor.text", locator: "file"}
   @boot String.duplicate("b", 32)
 
   defp intake_gate(p) do
@@ -199,8 +198,8 @@ defmodule Jarvis.JournalTest do
         start_supervised!(Supervisor.child_spec({Agent, fn -> nil end}, id: make_ref()))
       end
 
-    streams = for id <- 1..4, do: {"A", "desktop", Integer.to_string(id)}
-    grants = Map.new(streams, &{&1, %{capture: @live_spec, live_apply: true}})
+    streams = Enum.map(p.additional_streams, & &1.stream)
+    grants = Map.new(streams, &{&1, %{capture: @edit_spec, retain: true}})
     cap = :crypto.strong_rand_bytes(32)
 
     opts = %{
@@ -257,7 +256,8 @@ defmodule Jarvis.JournalTest do
     test "pause at admission #{phase} fences the fifth reader and preserves the frontier", %{
       tmp_dir: dir
     } do
-      {p, _} = create_database(dir, parameters())
+      additional = for id <- 1..4, do: %{stream: {"A", "source-#{id}", "main"}}
+      {p, _} = create_database(dir, Map.put(parameters(), :additional_streams, additional))
       {gate, streams, open, control} = intake_gate(p)
       assert :confirm_arm = control.({:arming, @boot, 1})
       assert :ok = control.({:confirmed, @boot, 1})
@@ -265,20 +265,20 @@ defmodule Jarvis.JournalTest do
       assert {:ok, first} = Jarvis.reserve_page(gate, editor, @edit_spec)
       assert :ok = Jarvis.begin_read(gate, first)
 
-      live =
+      leases =
         for stream <- streams do
           {:ok, lease, _} = open.(stream)
           lease
         end
 
-      for lease <- Enum.take(live, 3),
-          do: assert({:ok, _} = Jarvis.reserve_page(gate, lease, @live_spec))
+      for lease <- Enum.take(leases, 3),
+          do: assert({:ok, _} = Jarvis.reserve_page(gate, lease, @edit_spec))
 
       barrier(gate, unquote(phase))
       gap = %Gap{reason: "overflow", count: 6, start_us: nil, end_us: 50}
       admission = :gen_server.send_request(gate, {:admit, first, 1, nil, "next", [gap]})
       assert_receive {:held, writer}, 2_000
-      pending = :gen_server.send_request(gate, {:reserve, List.last(live), @live_spec})
+      pending = :gen_server.send_request(gate, {:reserve, List.last(leases), @edit_spec})
 
       assert %{
                storage_busy: true,
@@ -306,7 +306,7 @@ defmodule Jarvis.JournalTest do
                open.(p.stream)
 
       assert {:ok, fresh, _} = open.(List.last(streams))
-      assert {:ok, ticket} = Jarvis.reserve_page(gate, fresh, @live_spec)
+      assert {:ok, ticket} = Jarvis.reserve_page(gate, fresh, @edit_spec)
       :ok = Jarvis.release_page(gate, first)
       assert %{usage: %{pages: 1}} = Jarvis.gate_health(gate)
       :ok = Jarvis.release_page(gate, ticket)

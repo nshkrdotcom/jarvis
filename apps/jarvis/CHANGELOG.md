@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Remove unused RAM-only admission and retired workstation publisher schemas.
+  The current process and filesystem streams remain journal-backed; hosts own
+  acquisition-kind translation. Package contract 0.2.0; journal, evidence and
+  receipt formats remain at 1.
+
 - Add PID-bound leased host presentation cache with scope revocation,
   expiry and fail-closed polling. Prepare saved-read review atomically
   from the exact current displayed frame without granting authority.

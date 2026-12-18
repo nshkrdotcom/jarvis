@@ -237,7 +237,12 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
-  def timeline(p, scope, grants, %{from_us: from, until_us: until, cursor: cursor, actor: actor} = request)
+  def timeline(
+        p,
+        scope,
+        grants,
+        %{from_us: from, until_us: until, cursor: cursor, actor: actor} = request
+      )
       when is_integer(from) and is_integer(until) and from < until and is_binary(actor) and
              byte_size(actor) == 64 do
     kind = Map.get(request, :kind, "all")
@@ -481,13 +486,15 @@ defmodule Jarvis.Journal.Query do
 
             "filesystem.events" ->
               with %{bytes: bytes} <- verified_part(p.db, scope, id, "fields"),
-                   {:ok, %{"operation" => operation, "path" => path}} when is_binary(operation) and is_binary(path) <- JSON.decode(bytes) do
+                   {:ok, %{"operation" => operation, "path" => path}}
+                   when is_binary(operation) and is_binary(path) <- JSON.decode(bytes) do
                 [Map.put(row, :filesystem, %{operation: operation, path: path})]
               else
                 _ -> [row]
               end
 
-            _ -> [row]
+            _ ->
+              [row]
           end
         else
           []

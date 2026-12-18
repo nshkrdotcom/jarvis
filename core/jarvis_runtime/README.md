@@ -1,32 +1,10 @@
 # jarvis_runtime
 
-`Jarvis.start_link/1` selects a runtime from the shape of its argument. The host starts each profile explicitly and supplies transport, authentication and UI. OTP supervision isolates process failures within the VM. The host owns OS access controls.
+`Jarvis.start_link/1` starts the explicitly hosted `Jarvis.ProfileGate`. Loading the library starts no profile. The host owns process lifecycle, authentication, operating-system access and source enrollment. The gate controls registered principals, source leases, bounded admission credit and collection epochs.
 
-## Paired journal
+`Jarvis.Journal` uses a profile-local Ecto repository for durable originals, gaps, receipts, restart, task revisions and evidence queries. Profile creation and reopening are separate operations. Admission is journal-backed; there is no RAM-only observation route. Configured cognitive work is fenced by retained evidence and authorization.
 
-A map with `:owner` starts `Jarvis.ProfileGate`. The gate controls the active host session and source leases. `Jarvis.Journal` uses a profile-local Ecto repository for admission, retention, recovery, task revisions and evidence queries. Creating a profile and reopening it are separate operations. See the [gate tests](../../apps/jarvis/test/profile_gate_test.exs) and [journal tests](../../apps/jarvis/test/journal_test.exs).
-
-## Standalone runtime
-
-A keyword list starts `Jarvis.Runtime`. One process owns the profile and a linked `Task.Supervisor` bounds external work. The owner checks source freshness, prepares reviews, runs authorized workflows and handles deadlines, reminders and delivery through the outbox. It commits through `Jarvis.Store` using volatile memory or SQLite. Storage failure blocks new effects.
-
-### Project views and background work
-
-The explicit instance facade serves `world_model/2,3` and
-`world_scan_proposal/3`. The read model is built from the same state owner and
-ledger; source freshness is checked before the public query. The local
-world briefing uses the existing bounded cognition workers and revalidation.
-
-The runtime maintains default project projections and a bounded material
-change feed. An explicitly selected structured local background route enables
-one supervised interpretation at a time, with per-project/purpose cooldown,
-coalescing and a bounded queue. Durable knowledge is committed before exposure;
-source/route revocation cancels pending and in-flight automatic work.
-
-Source-bound resource observations and independent TTL use the same source
-generation and sequence checks. Question-linked reads revalidate at approval,
-dispatch and settlement. Runtime-managed read IDs are committed before preview
-exposure and never reused; only eligible terminal jobs are retired.
+See the [public API](../../apps/jarvis/lib/jarvis.ex), [standalone boundary test](../../apps/jarvis/test/workstation_test.exs) and [journal tests](../../apps/jarvis/test/journal_test.exs).
 
 ## License
 

@@ -16,9 +16,6 @@ defmodule Jarvis do
   def begin_read(i, ticket), do: GenServer.call(i, {:begin_read, ticket})
   def release_page(i, ticket), do: GenServer.call(i, {:release, ticket})
 
-  def observe_live(i, ticket, first, packet),
-    do: GenServer.call(i, {:observe_live, ticket, first, packet})
-
   def admit(i, ticket, seq, previous, following, items),
     do: GenServer.call(i, {:admit, ticket, seq, previous, following, items})
 
@@ -39,9 +36,6 @@ defmodule Jarvis do
   def current_work(i, scope), do: GenServer.call(i, {:current_work, scope})
   def timeline(i, scope, request), do: GenServer.call(i, {:timeline, scope, request})
   def corpus(i, scope, request), do: GenServer.call(i, {:corpus, scope, request})
-  def current_activity(i), do: GenServer.call(i, :current_activity)
-  def editor_history(i, query \\ nil), do: GenServer.call(i, {:editor_history, query})
-  def live_view(i, handle), do: GenServer.call(i, {:view, handle})
 
   def child_spec(%{owner: _} = opts),
     do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, type: :worker}
