@@ -31,7 +31,7 @@ defmodule Jarvis.Capacity do
   @impl true
   def handle_call({:acquire, lane, pid, binding, kind}, {owner, _}, %{owner: owner} = s)
       when lane == :model and is_pid(pid) do
-    if Map.has_key?(s.slots, lane) or blocked?(s, lane, kind) do
+    if Map.has_key?(s.slots, lane) or s.blocked do
       {:reply, {:error, :busy}, s}
     else
       slot = %{
@@ -88,9 +88,6 @@ defmodule Jarvis.Capacity do
   end
 
   def handle_info(_, s), do: {:noreply, s}
-
-  defp blocked?(s, :model, _), do: s.blocked
-  defp blocked?(_, _, _), do: false
 
   defp matches?(%{pid: pid, binding: binding, kind: kind}, pid, binding, kind), do: true
   defp matches?(_, _, _, _), do: false
