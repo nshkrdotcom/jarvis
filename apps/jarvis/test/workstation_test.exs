@@ -36,23 +36,28 @@ defmodule Jarvis.WorkstationTest do
          "document" => "doc-2",
          "revision" => "r1"
        }, @text},
-      {"powershell",
+      {"windows-processes",
        %{
-         "operation" => "result",
-         "shell" => "powershell",
-         "cwd" => "work-1",
-         "run" => "run-1",
-         "outcome" => "success",
-         "exit_code" => 0
+         "operation" => "start",
+         "platform" => "windows",
+         "mechanism" => "sysmon",
+         "execution" => Workstation.digest("win-execution"),
+         "cwd" => Workstation.digest("project"),
+         "pid" => 1234,
+         "image" => Workstation.digest("git.exe"),
+         "executable" => "git.exe"
        }, nil},
-      {"bash",
+      {"ubuntu-processes",
        %{
-         "operation" => "result",
-         "shell" => "bash",
-         "cwd" => "work-2",
-         "run" => "run-2",
-         "outcome" => "failure",
-         "exit_code" => 1
+         "operation" => "terminate",
+         "platform" => "wsl",
+         "mechanism" => "tetragon",
+         "execution" => Workstation.digest("linux-execution"),
+         "cwd" => Workstation.digest("project"),
+         "pid" => 2345,
+         "image" => Workstation.digest("git"),
+         "executable" => "git",
+         "exit_code" => 37
        }, nil},
       {"windows-files",
        %{"operation" => "rename", "path" => "new.txt", "previous_path" => "old.txt"}, nil},
@@ -117,7 +122,8 @@ defmodule Jarvis.WorkstationTest do
       Map.merge(
         %{
           "binding" => lane,
-          "environment" => if(lane in ~w(bash ubuntu-files), do: "ubuntu", else: "windows"),
+          "environment" =>
+            if(lane in ~w(ubuntu-processes ubuntu-files), do: "ubuntu", else: "windows"),
           "session" => "fixture-session",
           "resource" => Workstation.digest("resource-1"),
           "mechanism" => "fixture",
@@ -126,17 +132,44 @@ defmodule Jarvis.WorkstationTest do
         values
       )
 
+    process? = d.representation == "process.events"
+    native = Workstation.digest("fixture-#{pos}")
+
+    fields =
+      if process? do
+        Map.merge(fields, %{
+          "native_event" => native,
+          "resource" => fields["execution"] || native,
+          "coverage" => "partial"
+        })
+      else
+        fields
+      end
+
     %EvidenceIdentity{
       kind: d.representation,
       schema: 1,
       representation: d.representation,
       resource: Workstation.resource_id(lane, fields),
-      upstream_key: "fixture-#{pos}",
+      upstream_key: if(process?, do: native, else: "fixture-#{pos}"),
       upstream_rev: "1",
       occurred_us: pos,
       time_basis: "source_utc",
       uncertainty_us: nil,
-      origins: [["fixture-session", 1, 1, nil, pos, pos + 1]],
+      origins:
+        if(process?,
+          do: [
+            [
+              "fixture-session",
+              0,
+              0,
+              {:bytes, Base.decode16!(native, case: :lower)},
+              pos,
+              pos + 1
+            ]
+          ],
+          else: [["fixture-session", 1, 1, nil, pos, pos + 1]]
+        ),
       fields: fields,
       parts:
         if(text,
@@ -205,6 +238,11 @@ defmodule Jarvis.WorkstationTest do
         assert {:ok, %{dispositions: [%{artifact: ^id}], next_seq: 2}} =
                  Journal.admit(stream, gen, 1, nil, "one", [ev], n, deadline)
 
+        if lane in ~w(windows-processes ubuntu-processes) do
+          assert {:ok, %{dispositions: [%{artifact: ^id, status: :duplicate}], next_seq: 3}} =
+                   Journal.admit(stream, gen, 2, "one", "two", [ev], n + 1, deadline)
+        end
+
         id
       end
 
@@ -249,22 +287,18 @@ defmodule Jarvis.WorkstationTest do
     refute SourceItem.valid?(put_in(e.fields["keycode"], 65), descriptor(lane))
     refute SourceItem.valid?(%{e | resource: "other"}, descriptor(lane))
 
-    e =
-      item(
-        "powershell",
-        %{
-          "operation" => "result",
-          "shell" => "powershell",
-          "cwd" => "work",
-          "run" => "r",
-          "outcome" => "success",
-          "exit_code" => 1
-        },
-        nil,
-        2
-      )
+    {lane, fields, text} = Enum.find(cases(), fn {lane, _, _} -> lane == "ubuntu-processes" end)
+    e = item(lane, fields, text, 2)
+    assert SourceItem.valid?(e, descriptor(lane))
+    refute SourceItem.valid?(put_in(e.fields["arguments"], "private"), descriptor(lane))
+    refute SourceItem.valid?(put_in(e.fields["signal"], "SIGTERM"), descriptor(lane))
+    refute SourceItem.valid?(put_in(e.fields["exit_code"], 256), descriptor(lane))
+    refute SourceItem.valid?(%{e | upstream_key: "forged"}, descriptor(lane))
 
-    refute SourceItem.valid?(e, descriptor("powershell"))
+    refute SourceItem.valid?(
+             %{e | origins: [["fixture-session", 2, 2, nil, 2, 3]]},
+             descriptor(lane)
+           )
 
     e =
       item(

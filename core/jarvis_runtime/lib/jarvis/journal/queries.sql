@@ -288,6 +288,16 @@ FROM artifact a LEFT JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.
 WHERE a.scope=? AND a.ord<=? AND a.occurred_us>=? AND a.occurred_us<? AND a.kind NOT LIKE 'coverage.%'
 AND (a.occurred_us<? OR (a.occurred_us=? AND a.id<?))
 ORDER BY a.occurred_us DESC,a.id DESC LIMIT 65;
+-- process_execution
+SELECT a.id,a.occurred_us FROM resource_member r JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact
+WHERE r.scope=? AND r.resource_id=? AND r.relation='original' AND a.source=? AND a.representation='process.events'
+AND a.origin='observed' AND a.ord<=? ORDER BY a.occurred_us,a.id LIMIT 3;
+-- process_exit_candidates
+SELECT a.id,a.occurred_us FROM artifact a JOIN part f ON f.scope=a.scope AND f.artifact=a.id AND f.key='fields'
+WHERE a.scope=? AND a.source=? AND a.ord<=? AND a.representation='process.events' AND a.origin='observed'
+AND a.occurred_us>=? AND a.occurred_us<=? AND json_extract(CAST(f.bytes AS TEXT),'$.pid')=?
+AND json_extract(CAST(f.bytes AS TEXT),'$.image')=? AND json_extract(CAST(f.bytes AS TEXT),'$.session')=?
+ORDER BY a.occurred_us,a.id LIMIT 33;
 -- scope_cut
 SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='artifact'),0) FROM scope WHERE id=?;
 -- lineage_originals

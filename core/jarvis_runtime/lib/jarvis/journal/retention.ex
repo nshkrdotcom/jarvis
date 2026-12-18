@@ -20,7 +20,7 @@ defmodule Jarvis.Journal.Retention do
     do: {"filesystem-originals", nil, 4 * @gib}
 
   def policy(rep)
-      when rep in ~w(shell.events repository.events runner.events agent.events desktop.explorer desktop.document),
+      when rep in ~w(process.events repository.events runner.events agent.events desktop.explorer desktop.document),
       do: {"workstation-originals", nil, 4 * @gib}
 
   def policy(rep) when is_binary(rep), do: {"selected-originals", nil, 2 * @gib}

@@ -48,8 +48,10 @@ defmodule Jarvis.Journal.Continuity do
   defp domain(rep) when rep in ~w(browser.navigation browser.document browser.interaction),
     do: "document"
 
-  defp domain(rep) when rep in ~w(repository.events shell.events runner.events agent.events),
+  defp domain(rep) when rep in ~w(repository.events runner.events agent.events),
     do: "workspace"
+
+  defp domain("process.events"), do: "process"
 
   defp domain(_), do: nil
 

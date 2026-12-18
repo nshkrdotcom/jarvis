@@ -440,20 +440,41 @@ defmodule Jarvis.Journal.Query do
     shown =
       rows
       |> Enum.take(64)
-      |> Enum.flat_map(fn [ord, id, kind, origin, _, _, time, recorded, resource] ->
-        if visible?(p, scope, id, grants),
-          do: [
-            %{
-              ord: ord,
-              id: id,
-              kind: kind,
-              origin: origin,
-              occurred_us: time,
-              recorded_us: recorded,
-              resource: resource
-            }
-          ],
-          else: []
+      |> Enum.flat_map(fn [ord, id, kind, origin, source, _, time, recorded, resource] ->
+        if visible?(p, scope, id, grants) do
+          row = %{
+            ord: ord,
+            id: id,
+            kind: kind,
+            origin: origin,
+            occurred_us: time,
+            recorded_us: recorded,
+            resource: resource
+          }
+
+          if kind == "process.events" do
+            [
+              Map.put(
+                row,
+                :process,
+                Journal.ProcessObservation.describe(
+                  p,
+                  scope,
+                  grants,
+                  id,
+                  source,
+                  resource,
+                  time,
+                  cut
+                )
+              )
+            ]
+          else
+            [row]
+          end
+        else
+          []
+        end
       end)
 
     next =
