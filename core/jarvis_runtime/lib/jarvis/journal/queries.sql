@@ -287,6 +287,7 @@ SELECT a.ord,a.id,a.kind,a.origin,a.source,a.representation,a.occurred_us,a.reco
 FROM artifact a LEFT JOIN resource_member r ON r.scope=a.scope AND r.artifact=a.id AND r.relation='original'
 WHERE a.scope=? AND a.ord<=? AND a.occurred_us>=? AND a.occurred_us<? AND a.kind NOT LIKE 'coverage.%'
 AND (a.occurred_us<? OR (a.occurred_us=? AND a.id<?))
+AND (?='all' OR a.kind=?)
 ORDER BY a.occurred_us DESC,a.id DESC LIMIT 65;
 -- process_execution
 SELECT a.id,a.occurred_us FROM resource_member r JOIN artifact a ON a.scope=r.scope AND a.id=r.artifact

@@ -237,11 +237,17 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
-  def timeline(p, scope, grants, %{from_us: from, until_us: until, cursor: cursor, actor: actor})
+  def timeline(p, scope, grants, %{from_us: from, until_us: until, cursor: cursor, actor: actor} = request)
       when is_integer(from) and is_integer(until) and from < until and is_binary(actor) and
              byte_size(actor) == 64 do
-    p = Journal.Retention.sample(p, scope)
-    snapshot(p.db, fn -> read_timeline(p, scope, actor, from, until, cursor, grants) end)
+    kind = Map.get(request, :kind, "all")
+
+    if kind in ~w(all filesystem.events process.events) do
+      p = Journal.Retention.sample(p, scope)
+      snapshot(p.db, fn -> read_timeline(p, scope, actor, from, until, cursor, grants, kind) end)
+    else
+      {:error, :invalid_cursor}
+    end
   end
 
   def timeline(_, _, _, _), do: {:error, :invalid_cursor}
@@ -402,7 +408,7 @@ defmodule Jarvis.Journal.Query do
     end
   end
 
-  defp read_timeline(p, scope, actor, from, until, cursor, grants) do
+  defp read_timeline(p, scope, actor, from, until, cursor, grants, filter) do
     fence!(p, scope)
     [[cut]] = query(p.db, "scope_cut", [scope])
 
@@ -415,7 +421,8 @@ defmodule Jarvis.Journal.Query do
       to_string(Map.get(p, :read_mode, :armed)),
       actor,
       from,
-      until
+      until,
+      filter
     ]
 
     now = System.monotonic_time(:millisecond)
@@ -435,7 +442,7 @@ defmodule Jarvis.Journal.Query do
           end
       end
 
-    rows = query(p.db, "timeline", [scope, cut, from, until, t, t, key])
+    rows = query(p.db, "timeline", [scope, cut, from, until, t, t, key, filter, filter])
 
     shown =
       rows
@@ -447,30 +454,40 @@ defmodule Jarvis.Journal.Query do
             id: id,
             kind: kind,
             origin: origin,
+            source: source,
             occurred_us: time,
             recorded_us: recorded,
             resource: resource
           }
 
-          if kind == "process.events" do
-            [
-              Map.put(
-                row,
-                :process,
-                Journal.ProcessObservation.describe(
-                  p,
-                  scope,
-                  grants,
-                  id,
-                  source,
-                  resource,
-                  time,
-                  cut
+          case kind do
+            "process.events" ->
+              [
+                Map.put(
+                  row,
+                  :process,
+                  Journal.ProcessObservation.describe(
+                    p,
+                    scope,
+                    grants,
+                    id,
+                    source,
+                    resource,
+                    time,
+                    cut
+                  )
                 )
-              )
-            ]
-          else
-            [row]
+              ]
+
+            "filesystem.events" ->
+              with %{bytes: bytes} <- verified_part(p.db, scope, id, "fields"),
+                   {:ok, %{"operation" => operation, "path" => path}} when is_binary(operation) and is_binary(path) <- JSON.decode(bytes) do
+                [Map.put(row, :filesystem, %{operation: operation, path: path})]
+              else
+                _ -> [row]
+              end
+
+            _ -> [row]
           end
         else
           []
