@@ -108,3 +108,11 @@ local processes. Never bind it to a non-loopback interface. The operator does
 not need to open the UI, attach a remote BEAM shell or hand-create a fixture.
 
 Native acquisition must not modify personal shell profiles, dotfiles, linked targets, global PATH, Git/editor settings or WSL configuration. Use qualified upstream collectors, with explicitly approved OS policy and application-owned service configuration.
+
+## Collection implementation
+
+- Greenfield: remove superseded code and tests in the replacement increment; no compatibility shims or old data migrations.
+- Preserve useful functional-core and Mix composition; delete dependency islands on evidence.
+- Prefer existing upstream libraries and OS facilities. Obtain owner approval before creating generic infrastructure that should be reusable upstream. No Python collection or supervision.
+- Default tests must be fast, isolated and deterministic; no arbitrary sleeps or mandatory live qualification.
+- Identify exact scopes, privileges, retention, delivery guarantees and unqualified features before deploying collectors.

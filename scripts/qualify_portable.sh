@@ -212,7 +212,6 @@ gate hex bash -euo pipefail -c '
 '
 fi
 
-gate visual-boundary uv run --no-project --isolated --offline --python 3.12.15 scripts/qualify_visual_probe.py "$RUN"
 sha256sum -c "$RUN/locks.sha256"
 sha256sum -c "$RUN/consumer-lock.sha256"
 git diff --check
