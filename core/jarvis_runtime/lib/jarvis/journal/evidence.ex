@@ -84,6 +84,10 @@ defmodule Jarvis.Journal.Evidence do
     end)
   end
 
+  # Search is a derived query capability, not an additional persisted purpose.
+  def stream_allowed?(d, grant, "search"),
+    do: stream_allowed?(d, grant, "answer") and SourceItem.allowed?(d, "index")
+
   def stream_allowed?(d, %{retain: true} = grant, purpose) do
     grant?(grant, purpose) and SourceItem.allowed?(d, purpose) and
       (purpose != "answer" or SourceItem.allowed?(d, "owner_display")) and

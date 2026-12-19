@@ -10,4 +10,4 @@ See the [public API](../../apps/jarvis/lib/jarvis.ex), [standalone boundary test
 
 MIT - Copyright (c) 2026 nshkrdotcom. See [LICENSE](../../LICENSE).
 
-The extract frontier advances only for a newly retained original with an explicit extract grant. With no enabled interpretation route, discovery materializes the measured owner observation without episode revisions, excluded interpretation units or a cognition queue. A durable frontier check repairs missed notifications instead of unconditionally running empty discovery.
+Current contract 0.4.0 uses Journal, evidence and receipt format 2. The owner measurement is a direct authorized read of retained canonical observations. With no enabled interpretation route, recorder-only operation schedules no cognitive discovery or extraction jobs. When a route is explicitly enabled, durable interpretation demand advances only for newly retained originals with the required grants. Indexed lexical search requires both index and answer purposes and current read authority; indexing occurs at admission and does not backfill earlier evidence. Model synthesis also requires an authorized interpretation route.

@@ -38,6 +38,8 @@ defmodule Jarvis.Core.Workstation do
 
   def representation?(rep), do: Map.has_key?(@schemas, rep)
 
+  def signal?(v), do: is_binary(v) and Regex.match?(~r/\ASIG[A-Z0-9+_-]{1,24}\z/, v)
+
   def valid?(
         %EvidenceIdentity{
           kind: kind,
@@ -169,8 +171,7 @@ defmodule Jarvis.Core.Workstation do
       is_binary(v) and byte_size(v) in 1..256 and String.valid?(v) and
         not String.contains?(v, ["/", "\\", ":"]) and not Regex.match?(~r/[\x00-\x1f\x7f]/, v)
 
-  defp value?(:signal, v),
-    do: is_binary(v) and Regex.match?(~r/\ASIG[A-Z0-9+_-]{1,24}\z/, v)
+  defp value?(:signal, v), do: signal?(v)
 
   defp value?(:uint32, v), do: is_integer(v) and v in 0..4_294_967_295
   defp value?(:nonnegative, v), do: is_integer(v) and v in 0..9_223_372_036_854_775_807

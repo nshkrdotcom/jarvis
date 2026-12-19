@@ -38,7 +38,8 @@ defmodule Jarvis.Journal.Query do
         frontiers: coverage,
         gaps: gaps,
         tasks: Tasks.list(p, scope, grants),
-        editable: p[:read_mode] != :saved
+        editable: p[:read_mode] != :saved,
+        search: search_availability(p, scope, grants)
       })
       |> Map.merge(
         aggregates(p, scope, length(allowed) == in_scope, in_scope == map_size(streams))
@@ -125,10 +126,12 @@ defmodule Jarvis.Journal.Query do
     snapshot(p.db, fn ->
       fence!(p, scope)
       unless String.valid?(question), do: fail(:invalid_question)
+      lanes = search_lanes(p, scope, grants)
+      if lanes == [], do: fail(:search_unavailable)
       terms = EvidencePassage.terms(question)
       [[latest]] = query(p.db, "scope_cut", [scope])
       cut = if is_nil(requested_cut), do: latest, else: min(latest, requested_cut)
-      {entries, coverage} = lexical_entries(p, scope, grants, terms, cut)
+      {entries, coverage} = lexical_entries(p, scope, grants, lanes, terms, cut)
 
       %{
         status: if(entries == [], do: :insufficient_evidence, else: :evidence_only),
@@ -250,13 +253,31 @@ defmodule Jarvis.Journal.Query do
     }
   end
 
-  defp lexical_entries(_, _, _, [], _), do: {[], :no_terms}
+  defp search_lanes(p, scope, grants) do
+    for {{^scope, _, _} = stream, d} <- Journal.streams(p),
+        stream_allowed?(d, grants[stream], "search") do
+      Journal.assert_read_stream!(d)
+      {stream, d}
+    end
+  end
 
-  defp lexical_entries(p, scope, grants, terms, cut) do
-    lanes =
-      for {{^scope, source, _} = stream, d} <- Journal.streams(p),
-          stream_allowed?(d, grants[stream], "answer"),
-          do: [source, d.representation]
+  defp search_availability(p, scope, grants) do
+    lanes = search_lanes(p, scope, grants)
+
+    %{
+      lanes: Enum.sort(Enum.map(lanes, &elem(&1, 0))),
+      synthesis:
+        lanes
+        |> Enum.filter(fn {key, d} -> interpretation_route?(d, grants[key]) end)
+        |> Enum.map(&elem(&1, 0))
+        |> Enum.sort()
+    }
+  end
+
+  defp lexical_entries(_, _, _, _, [], _), do: {[], :no_terms}
+
+  defp lexical_entries(p, scope, grants, eligible, terms, cut) do
+    lanes = for {{_, source, _}, d} <- eligible, do: [source, d.representation]
 
     expression = Enum.map_join(terms, " OR ", &~s("#{&1}"))
 
@@ -282,7 +303,7 @@ defmodule Jarvis.Journal.Query do
       [ord, original, kind, _, _, time, _, _, key] = row
 
       with {_, %{answer: true, owner_display: true}} <-
-             descriptor(p, scope, Enum.take(row, 8), grants, "answer"),
+             descriptor(p, scope, Enum.take(row, 8), grants, "search"),
            %{fidelity: fidelity, bytes: bytes, source_extent: source_extent} <-
              verified_part(p.db, scope, original, key),
            true <- fidelity in ["source_text", "structured"],
@@ -514,9 +535,9 @@ defmodule Jarvis.Journal.Query do
   defp synthesis_entry(p, scope, grants, answer, e) do
     with [[ord, _, _, _, _, _, _, _] = row] <- query(p.db, "original_info", [scope, e.id]),
          true <- ord <= answer.cut,
-         {_, _} <- descriptor(p, scope, row, grants, "answer"),
-         {_, %{interpret: %{route: route}}} <-
-           descriptor(p, scope, row, grants, "interpret"),
+         {d, %{interpret: %{route: route}} = grant} <-
+           descriptor(p, scope, row, grants, "search"),
+         true <- interpretation_route?(d, grant),
          %{bytes: bytes, fidelity: fidelity} <-
            verified_excerpt(p.db, scope, e.id, e.part, e.extent),
          true <- e.bytes == bytes and fidelity == e.fidelity do

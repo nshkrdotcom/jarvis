@@ -301,6 +301,100 @@ defmodule Jarvis.JournalTest do
     end
   end
 
+  @tag :tmp_dir
+  test "indexed search requires both purposes and live read authority without model disclosure",
+       %{tmp_dir: dir} do
+    base = parameters()
+
+    rules = fn purposes ->
+      JSON.encode!(
+        for purpose <- ~w(capture retain owner_display extract) ++ purposes do
+          %{"purpose" => purpose, "locator" => "file", "representation" => "filesystem.events"}
+        end
+      )
+    end
+
+    authorized = {"A", "source", "main"}
+    default = {"A", "default", "main"}
+    index_only = {"A", "indexed", "main"}
+    answer_only = {"A", "answeronly", "main"}
+
+    other = [
+      %{stream: default, rules: rules.([])},
+      %{stream: index_only, rules: rules.(["index"])},
+      %{stream: answer_only, rules: rules.(["answer"])}
+    ]
+
+    {p, _} =
+      create_database(
+        dir,
+        %{base | rules: rules.(["index", "answer"])} |> Map.put(:additional_streams, other)
+      )
+
+    assert {:ok, p} = Journal.boot(p)
+    assert {:ok, _} = Journal.arm(p)
+    descriptors = Journal.streams(p)
+
+    for {key, name} <- [
+          {authorized, "authorized"},
+          {default, "default"},
+          {index_only, "indexed"},
+          {answer_only, "answeronly"}
+        ] do
+      lane = descriptors[key]
+      assert {:ok, %{generation: gen}} = Journal.handoff(lane)
+
+      assert {:ok, %RetainedReceipt{}} =
+               Journal.admit(
+                 lane,
+                 gen,
+                 1,
+                 nil,
+                 "one",
+                 [event(name, 1, "needle-#{name}")],
+                 10,
+                 System.monotonic_time(:millisecond) + 5_000,
+                 false
+               )
+    end
+
+    display = %{retain: true, owner_display: true, extract: true}
+    grants = Map.new(Map.keys(descriptors), &{&1, display})
+    assert {:error, :search_unavailable} = Query.answer(p, "A", grants, "needle")
+    assert {:ok, %{search: %{lanes: [], synthesis: []}}} = Query.current(p, "A", grants)
+
+    assert {:ok, %{entries: browsed}} =
+             Query.timeline(p, "A", grants, %{
+               actor: String.duplicate("a", 64),
+               from_us: 0,
+               until_us: 100,
+               cursor: nil
+             })
+
+    assert length(browsed) == 4
+
+    # Even a live answer grant cannot compensate for a missing persisted purpose.
+    granted = Map.new(grants, fn {key, grant} -> {key, Map.put(grant, :answer, true)} end)
+
+    assert {:ok, %{search: %{lanes: [^authorized], synthesis: []}}} =
+             Query.current(p, "A", granted)
+
+    assert {:ok, %{status: :evidence_only, entries: [entry]} = answer} =
+             Query.answer(p, "A", granted, "needle")
+
+    assert entry.bytes =~ "needle-authorized"
+    refute entry.bytes =~ "needle-indexed"
+
+    assert {:ok, %{status: :insufficient_evidence, entries: []}} =
+             Query.answer(p, "A", granted, "nonmatching")
+
+    assert {:error, :search_unavailable} =
+             Query.answer(p, "A", Map.delete(granted, authorized), "needle")
+
+    assert {:error, :no_eligible_route} =
+             Query.synthesis_packet(p, "A", granted, "needle", answer)
+  end
+
   describe "retained filesystem stream" do
     @describetag :tmp_dir
     setup %{tmp_dir: dir} = context do
